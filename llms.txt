@@ -16,6 +16,7 @@ an icon, check its transparency with local code, and deliver the accepted PNG.
 - **Try FX.** [Install the CLI](#install-and-check) and [test an image workflow offline](#plan-an-icon-and-test-it-offline).
 - **Author a workflow.** See [project setup](#a-project), [workflow syntax](#the-workflow-file)
   and [example projects](https://github.com/gridaco/fx/tree/main/examples).
+- **Generate a media asset.** [Make a video, soundtrack, 3D model or image from your coding agent or CLI](https://github.com/gridaco/fx/blob/main/docs/guide/call.md).
 - **Use a model.** Read the [spending and credential rules](#rules-for-agents) and
   [choose a route and provider](#routes-and-providers).
 - **Work with a run.** See [run, inspect and recover](#running),
@@ -185,7 +186,7 @@ For `observe` and `project`, pass that folder. Read it from `run.folder` in
 | Job | Command |
 |---|---|
 | Validate inputs and plan before running | `grida fx schema TARGET` and `grida fx plan TARGET --check --json`. Use `--check` to make planning problems fail the command. |
-| Preview one image call without a workflow | `grida fx call image.generate --prompt TEXT --dry-run`. Set `--route` when the project has no image default. An approved live call can copy the saved PNG with `--out FILE` to an unused destination. [Generate an image](https://github.com/gridaco/fx/blob/main/docs/guide/call.md). |
+| Preview one image call without a workflow | `grida fx call image.generate --prompt TEXT --dry-run`. Set `--route` when the project has no image default. An approved live call can copy the saved PNG with `--out FILE` to an unused destination. [Generate an image](https://github.com/gridaco/fx/blob/main/docs/guide/call.md#generate-an-image-from-claude-code-with-a-single-command). |
 | Run local work or admit paid calls | `grida fx run TARGET`. After approval, add `--live --max-usd N` for dollar-billed work. `--yes-up-to N` adds an approval gate for later phases. |
 | Run with simulated provider answers | `grida fx run TARGET --stand-in FILE#FUNCTION`. A stand-in runs offline, uses a separate cache, and conflicts with `--live` and `--yes-up-to`. |
 | Inspect a result and verify files | `grida fx inspect RUN --verify --json`. Use `grida fx observe FOLDER --snapshot` or `grida fx observe FOLDER --after CURSOR` to read the selected attempt's state and events. |

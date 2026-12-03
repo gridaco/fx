@@ -72,7 +72,7 @@ Answering needs no sign-in or credential setup. [Workflow contract](../../spec/w
 ## Generate one image
 
 Use `grida fx call image.generate` for a single prompt. See
-[Generate AI images from Claude Code or the terminal](call.md) for a dry run,
+[Generate an image from Claude Code with a single command](call.md#generate-an-image-from-claude-code-with-a-single-command) for a dry run,
 a live call and how to save the PNG. From [Python](#from-python) or
 [JavaScript](#from-javascript), use a one-step workflow and read its image output.
 

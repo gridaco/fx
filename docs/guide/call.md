@@ -1,65 +1,151 @@
 ---
-sidebar_label: Generate an image
+sidebar_label: Generate media
 sidebar_position: 1.5
-description: Generate a PNG from Claude Code or the terminal with Grida FX. Choose an image provider, preview the cost and save the file in your project.
+description: Generate video, music, 3D models and images from Claude Code, Codex or your terminal. Grida FX routes each request to the provider you choose and saves the result locally.
 ---
 
-# Generate AI images from Claude Code or the terminal
+# Generate video, music, 3D models and images from Claude Code or Codex
 
-Use `grida fx call image.generate` when you need one image, such as a transparent icon
-for the app you're building. Claude Code can run the command in your repo, or you can
-run it yourself. FX sends your prompt to the image provider you choose and saves a PNG.
-You can start in any directory without creating an FX workflow.
+Grida FX is a local CLI that routes media generation to the provider you choose.
+Ask your coding agent for a five-second clip, a title theme or a 3D prop, and it can
+use the same `grida fx` commands you would run yourself. FX previews the cost,
+reuses cached results and records which model produced each file.
 
-## Generate an image from Claude Code
-
-Install the Grida CLI with Node.js 24 or later:
+Install the CLI with Node.js 24 or later in the environment where your agent runs:
 
 ```sh
 npm install -g grida
 ```
 
-This example uses `imagegen@codex`. It requires [Codex installed and signed in](12-codex.md#set-up)
-on the machine where Claude Code runs. Generation uses your ChatGPT plan's quota.
-If you use an API key instead, choose a [metered image route](13-providers.md) and set a spending ceiling.
+**Try this in Codex or Claude Code:**
 
-In Claude Code, ask:
+> Make a five-second video of a brass compass needle settling on north. Use Grida FX
+> with the Grida Gateway video route below. Write the workflow and show me the cost
+> estimate first. Wait for my approval and spending limit before generating `compass.mp4`.
 
-> Use `grida fx call image.generate` with the `imagegen@codex` route to make a brass
-> compass icon with a transparent background. Show me the dry run first. Once I approve,
-> generate it and save it as `./compass.png`.
+The agent runs the CLI locally. The selected provider generates the media and bills
+the account associated with that route. You can plan the examples below before
+configuring credentials. For a single image, `grida fx call` takes a prompt directly.
+For video, music and 3D, give `grida fx plan` and `grida fx run` a workflow file.
+For live generation, [choose a provider](13-providers.md)
+and set its key in your environment or sign in to the supported local tool.
 
-## Run the same request in a terminal
+## Generate a video from Codex or the terminal
 
-Preview the resolved route and cost forecast:
+Save this as `clip.yaml`. The Grida Gateway route accepts a text prompt, so this
+example can start without a reference image.
+
+```yaml
+fx: workflow/v1
+id: compass-clip
+title: Compass needle settling on north
+steps:
+  shot:
+    uses: fx/video.generate@1
+    route: alibaba/wan-3.0@gg
+    with:
+      prompt: A brass compass needle swings once and settles on north. Overhead shot.
+      duration: 5
+      resolution: 720p
+      aspect_ratio: "16:9"
+outputs:
+  clip: ${{ steps.shot.outputs.video }}
+```
+
+```sh
+grida fx plan clip.yaml
+```
+
+The plan reports one provider call and its estimated cost. When you approve it, set
+`APPROVED_USD` to your dollar limit and make `GG_API_KEY` available to FX.
+This command generates the clip and copies the output to `compass.mp4`:
+
+```sh
+grida fx run clip.yaml --live --max-usd "$APPROVED_USD" --deliver clip=compass.mp4
+```
+
+To animate an existing illustration, see the [image-to-video example](../../examples/movie-sprite/README.md).
+
+## Generate music for a scene
+
+Save this as `theme.yaml`. Here the provider is OpenRouter and the output is audio.
+Use `OPENROUTER_API_KEY` for a live run.
+
+```yaml
+fx: workflow/v1
+id: title-theme
+title: Navigation game title theme
+steps:
+  score:
+    uses: fx/music.generate@1
+    route: google/lyria-3-pro-preview@openrouter
+    with:
+      prompt: A quiet instrumental title theme for a navigation game. Plucked strings and marimba.
+outputs:
+  theme: ${{ steps.score.outputs.audio }}
+```
+
+```sh
+grida fx plan theme.yaml
+# After approval, with APPROVED_USD set to your limit:
+grida fx run theme.yaml --live --max-usd "$APPROVED_USD" --deliver theme=theme.mp3
+```
+
+## Create a 3D model from a reference image
+
+Save this as `prop.yaml` and put your reference image beside it as `compass.png`.
+This Tripo route accepts a single image and needs `TRIPO_API_KEY` for a live run.
+
+```yaml
+fx: workflow/v1
+id: compass-prop
+title: Brass compass prop
+inputs:
+  reference: { type: file, kind: image }
+steps:
+  sculpt:
+    uses: fx/mesh.generate@1
+    route: P2-20260801@tripo
+    with:
+      image: ${{ inputs.reference }}
+outputs:
+  prop: ${{ steps.sculpt.outputs.model }}
+```
+
+```sh
+grida fx plan prop.yaml --reference ./compass.png
+# After approval, with APPROVED_USD set to your limit:
+grida fx run prop.yaml --live --max-usd "$APPROVED_USD" --deliver prop=compass.glb --reference ./compass.png
+```
+
+Starting from a description? The [text-to-3D example](../../examples/text-to-3d/README.md)
+connects image generation and mesh generation in one workflow.
+
+## Generate an image from Claude Code with a single command
+
+For one text-to-image request, `grida fx call image.generate` accepts the prompt
+directly. The example uses [Codex installed and signed in](12-codex.md#set-up) on
+the same machine and draws on your ChatGPT plan's quota. Ask Claude Code:
+
+> Use `grida fx call image.generate` with the `imagegen@codex` route to draw a brass
+> compass icon on a transparent background. Show me the cost forecast with `--dry-run`, then wait for
+> my approval before saving the PNG as `./compass.png`.
+
+The same request from a terminal:
 
 ```sh
 grida fx call image.generate --route imagegen@codex --prompt "A brass compass icon" \
   --background transparent --dry-run
-```
-
-When you're ready to use your plan, run:
-
-```sh
+# After approval:
 grida fx call image.generate --route imagegen@codex --prompt "A brass compass icon" \
   --background transparent --out ./compass.png --live
 ```
 
-Open `compass.png` in the current directory. Choose an unused filename for `--out`.
-FX also keeps the image as `outputs/image.png` in the run folder it prints.
+Choose an unused filename for `--out`. FX keeps a copy in the run folder and can
+replay a cached image. Add `--fresh` to the live command for another generation,
+or `--json` to read the output path in a script. For a metered image route, set a
+ceiling with `--max-usd` or the project's `budget.max_usd`. [One-shot call reference](../../spec/call.md)
 
-## Switch providers, get a new image or use the result in a script
-
-- **Choose a provider.** Set `--route` to your model and provider, or omit it to use
-  `routes.image.generate` from the nearest `fx.yaml`. For a dollar-billed route, set
-  a ceiling with `--max-usd` or the project's `budget.max_usd`. [Image providers](13-providers.md)
-- **Get a new image from the same prompt.** FX can replay a cached image. Add `--fresh`
-  to the live command and choose a new output filename to request another generation.
-- **Use the result in a script.** Add `--json` and check the exit status. On success,
-  `output` gives the image path and `run` identifies the run folder for `grida fx inspect`.
-  For offline tests, `--stand-in FILE#FUNCTION` supplies the result in place of a live provider.
-  [Call flags, result fields and exit codes](../../spec/call.md)
-
-For video generation from a coding agent such as Codex, use an FX workflow with
-`fx/video.generate@1`. The [movie sprite example](../../examples/movie-sprite/README.md)
-shows how to animate a still image with a video provider and process the clip locally.
+To see which models your installation can route to, run `grida fx nodes video.generate`
+(or `music.generate`, `mesh.generate` or `image.generate`). A project can also keep
+its preferred routes in `fx.yaml`. [Model and provider selection](13-providers.md#choose-a-model-and-a-provider)

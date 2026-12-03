@@ -50,7 +50,7 @@ grida fx call image.generate --route imagegen@codex --prompt "A brass compass ic
 With `routes.image.generate` set to `imagegen@codex` in the nearest `fx.yaml`, omit `--route`.
 Use `--dry-run` in place of `--live` and `--out` to check the request without using your plan.
 For a live smoke test of the adapter, add `--fresh` to bypass replay. Omit `--out` to use the
-PNG saved in the run's `outputs/` folder. See [Generate one image](call.md).
+PNG saved in the run's `outputs/` folder. See [Generate one image](call.md#generate-an-image-from-claude-code-with-a-single-command).
 
 ## Draw images in a workflow
 
