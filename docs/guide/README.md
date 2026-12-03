@@ -18,6 +18,8 @@ source behavior: check your installed version's help before using them.
 Custom step pages remain planned. Portable recorded-run exports are described in
 the sharing chapter; check installed help for these source capabilities.
 
+For a single asset, [generate an image from Claude Code or the terminal](call.md).
+
 ## How FX is built
 
 FX is a workflow engine for asset pipelines, implemented in Rust. YAML declares the dependency

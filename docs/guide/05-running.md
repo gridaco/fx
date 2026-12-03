@@ -71,30 +71,10 @@ Answering needs no sign-in or credential setup. [Workflow contract](../../spec/w
 
 ## Generate one image
 
-`grida fx call` runs a single `image.generate` from a literal prompt. It uses the nearest
-`fx.yaml`'s `routes.image.generate` by default. Supply `--route` to override it or to select
-a built-in route from a directory without a project.
-
-```sh
-grida fx call image.generate --route imagegen@codex --prompt "A brass compass icon" --dry-run
-grida fx call image.generate --route imagegen@codex --prompt "A brass compass icon" \
-  --background transparent --out ./compass.png --live
-```
-
-`--dry-run` resolves and checks the request and reports the forecast and any configured ceiling
-without dispatching a generation or creating a run. `--live` admits dispatch, including use of
-your Codex or Grok Build subscription quota. Dollar-billed routes require `--max-usd` or
-`budget.max_usd` in `fx.yaml`.
-For offline execution, use `--stand-in FILE#FUNCTION` instead of `--live`.
-
-FX can replay a cached image. To exercise the selected provider or stand-in again, add `--fresh`.
-The command saves the image as `outputs/image.png` in its run folder and reports the path.
-`--out` also copies the image to an unused UTF-8 filename under an existing writable directory.
-Use `--json` for structured results, and `inspect` with the reported run folder for recorded
-attempts. See the [call contract](../../spec/call.md) for flag combinations and delivery behavior.
-
-From Python or JavaScript, use `run` with a one-step workflow or builder and read the image
-from its outputs. See [From Python](#from-python) and [From JavaScript](#from-javascript).
+Use `grida fx call image.generate` for a single prompt. See
+[Generate AI images from Claude Code or the terminal](call.md) for a dry run,
+a live call and how to save the PNG. From [Python](#from-python) or
+[JavaScript](#from-javascript), use a one-step workflow and read its image output.
 
 ## Name a run or continue it
 

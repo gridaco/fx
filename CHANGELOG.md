@@ -12,6 +12,10 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 ## [Unreleased]
 
+### Added
+
+- A [guide to generating a single PNG from Claude Code or the terminal](docs/guide/call.md) with `grida fx call`.
+
 ## [0.13.0] - 2026-11-25
 
 ### Added
