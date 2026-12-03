@@ -12,6 +12,10 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 ## [Unreleased]
 
+### Added
+
+- A [guide to generating video, music, 3D models and images from Claude Code, Codex or the terminal](docs/guide/call.md), with one-step workflows for video, music and 3D and a direct call for images.
+
 ## [0.13.0] - 2026-11-25
 
 ### Added

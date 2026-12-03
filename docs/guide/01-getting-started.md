@@ -6,6 +6,8 @@ FX builds generated assets the way a build system builds code:
 - It **runs** only what changed.
 - Every result is kept with a record of how it was made.
 
+Need a clip, soundtrack, 3D prop or image? [Generate media from Claude Code, Codex or your terminal](call.md).
+
 ## Install
 
 ```bash
