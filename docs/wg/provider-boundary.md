@@ -134,6 +134,9 @@ diagnostic text, retry eligibility and settlement are separate facts. An
 ambiguous submit remains uncertain even if an error body looks informative.
 Collection never resubmits. These rules hold equally on the native path.
 
+The [failure diagnostics research](failure-diagnostics.md) compares workflow and model tools
+and examines local troubleshooting capture as a follow-up to this contract.
+
 ### Validation serves a declared guarantee
 
 Keep checks needed for canonical identity, readable files, serialization,
