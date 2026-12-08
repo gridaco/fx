@@ -12,10 +12,10 @@ A build system for generated assets.
 
 - **Priced before it spends.** The whole run is priced up front, and a live run reserves each call
   against its ceiling before making it.
-- **Reuse completed work.** FX caches results and paid calls by content and saves progress
-  so you can pause and resume a run.
-- **Review and revisit results.** Pick an image in the viewer or supply a typed value from a
-  script. Rerun under the same run ID and open any recorded attempt from its history.
+- **Generate one image from Node.js.** Use [`HostedCalls`](js/fx/README.md#one-shot-image-calls)
+  to preview the cost, start with an approved ceiling, and retrieve the result by request ID.
+- **Reuse and review completed work.** FX caches results and paid calls by content. Pause and
+  resume a run, review its outputs in the viewer, or open an earlier attempt from its history.
 - **Any model, or your own subscription.** Switch providers per step, or draw on your Codex or
   Grok plan.
 - **One native engine.** No Docker, no server: YAML in git, from your laptop to CI.
@@ -25,7 +25,7 @@ A build system for generated assets.
 ```sh
 npm install -g grida     # FX as `grida fx` (Node.js 24+; macOS, Linux, Windows through WSL 2)
 pip install grida        # the Python SDK, for nodes in Python
-npm install @grida/fx    # the TypeScript SDK, for nodes in TypeScript
+npm install @grida/fx    # the TypeScript SDK, for workflows and hosted image calls
 ```
 
 For a pinned executable in CI, see [Standalone downloads](docs/guide/17-standalone-downloads.md).

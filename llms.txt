@@ -3,7 +3,7 @@
 > Grida FX is a workflow engine for generating and processing assets. It combines model calls
 > for images, video, audio, 3D and structured text with local code. The command is `grida fx`.
 
-Version: 0.13.0
+Version: 0.14.0
 
 An FX project keeps its settings in `fx.yaml`. A workflow wires inputs, steps and outputs in YAML
 or through a Python or TypeScript builder. Planning resolves the steps and model routes and
@@ -21,6 +21,7 @@ an icon, check its transparency with local code, and deliver the accepted PNG.
   [choose a route and provider](#routes-and-providers).
 - **Work with a run.** See [run, inspect and recover](#running),
   [viewer and SDK access](#viewer-and-sdks) and [troubleshooting](#when-something-fails).
+- **Generate one image from Node.js.** [Prepare an approved call and retrieve its result by request ID](https://github.com/gridaco/fx/blob/main/js/fx/README.md#one-shot-image-calls).
 - **Look up details.** Use the [guide index](https://github.com/gridaco/fx/blob/main/docs/guide/README.md)
   for tasks and the [spec index](https://github.com/gridaco/fx/blob/main/spec/README.md) for contracts.
 
@@ -234,6 +235,13 @@ before using `grida fx jobs --forget KEY`. See
   to get each attempt's exact folder. Recovery uses `recover=True` or `recover: true` with
   live mode and the existing run selector. See the [SDK guide](https://github.com/gridaco/fx/blob/main/docs/guide/09-sdk-runs.md) and
   [SDK contract](https://github.com/gridaco/fx/blob/main/spec/sdk.md).
+- For a single image in a Node.js app, use `HostedCalls` from `@grida/fx`. Call `prepare`
+  with an exact route and prompt to get a forecast without generating. After approval, call
+  `start` with the approved `maxUsd` and a caller-generated `requestId` of 32 lowercase
+  hexadecimal characters. Save the ID before starting and use `status(requestId)` with
+  the same private directory and authority to retrieve the recorded result after a restart.
+  See the [Node.js example](https://github.com/gridaco/fx/blob/main/js/fx/README.md#one-shot-image-calls)
+  and [one-shot SDK contract](https://github.com/gridaco/fx/blob/main/spec/sdk.md#one-shot-image-calls).
 
 ## Recipes
 
@@ -323,7 +331,7 @@ export.
 
 ```json
 // package.json
-{ "type": "module", "private": true, "dependencies": { "@grida/fx": "0.13.0" } }
+{ "type": "module", "private": true, "dependencies": { "@grida/fx": "0.14.0" } }
 ```
 
 ```ts
