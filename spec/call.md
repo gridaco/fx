@@ -167,9 +167,10 @@ The `route` has two forms:
   select an application-owned request adapter. The entry serves
   `image.generate` with a qualified `model@provider` and a forecast. The model
   has up to 256 ASCII letters, digits, dots, underscores, hyphens, slashes or
-  colons. The entry has no `extends`. FX supplies `host#adapter` and the
-  declared version for its adapter identity. A successful declaration check
-  reports `setup: "verified"`.
+  colons. The entry has no `extends`. FX reports `invalid_forecast` when it
+  rejects the route's `price`. FX supplies `host#adapter` and the declared
+  version for its adapter identity. A successful declaration check reports
+  `setup: "verified"`.
 
 The peer listens on `adapter.sock` relative to the private working directory
 by default. `prepare` and `start` can instead take `adapter_socket`, an
@@ -188,6 +189,7 @@ and answers with the specified version, `{ "image.generate": "request" }` as
 its capabilities, and an empty source closure. FX allows up to five seconds
 for the connection and declaration check. The peer implements
 `adapter.send`, `shutdown` and `exit`. FX provides no `fetch` grant.
+An image returned by the adapter may be at most 64 MiB.
 No request, route, adapter response or diagnostic carries credentials.
 An adapter that can definitively decline before sending uses the existing `refused` outcome. `not_received` means no work
 reached the provider and permits resends within the same attempt. FX does not

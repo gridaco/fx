@@ -145,16 +145,21 @@ replies. FX owns the selected route, planning, admission and run records. See
 - `prepare({ route, prompt, background?, size? })` accepts an FX
   `model@provider` selector and returns a typed preview with the resolved route,
   forecast and setup status. FX resolves a supported built-in route from its
-  installed table. Optional `credentials: { provider, apiKey }` must match the
-  provider in the selector. The key goes to that engine process's provider
-  environment slot. A configured key establishes local setup. The provider
-  verifies account eligibility and balance at admission. Preparation makes no
-  generation request.
+  installed table. Supply the key explicitly through
+  `credentials: { provider, apiKey }`, using the provider in the selector.
+  The SDK passes it in the selected engine process's provider environment slot.
+  Ambient keys, `.env`, and saved keys are outside this binding. A configured
+  key establishes local setup. The provider verifies account eligibility and
+  balance during its exchange after FX records acceptance. Preparation makes
+  no generation request.
 - `start(preview, { requestId, maxUsd, onAccepted?, signal? })` uses a planned
   preview from this client. The application retains its unique request ID before
   starting the call. The optional callback reports the original run and
   invocation once FX has saved acceptance. The result distinguishes a completed
   image from refusal, failure, cancellation and an uncertain outcome.
+  An aborted signal or an error thrown by `onAccepted` can reject `start`
+  after acceptance. Use the retained request ID with `status(requestId)`
+  to recover the original operation in either case.
 - `status(requestId)` can recover the result after restart using the same
   directory and authority. Result paths are absolute local paths. Retry a lost
   reply by looking up the original request or starting with the same ID and

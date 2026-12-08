@@ -242,6 +242,7 @@ pub struct AdapterHost {
     loaded: LoadedAdapter,
     launch: Arc<dyn Launch>,
     setup_timeout: Option<Duration>,
+    file_size_limit: Option<usize>,
     /// The declaration's client: the transport, its credential and key, base URL and download
     /// hosts, and the redactor over every key of the invocation.
     client: Client,
@@ -304,6 +305,7 @@ impl AdapterHost {
             loaded,
             launch,
             setup_timeout: None,
+            file_size_limit: None,
             client,
             secrets: secrets.into_iter().filter(|s| !s.is_empty()).collect(),
             calls: Arc::new(Calls::default()),
@@ -322,6 +324,12 @@ impl AdapterHost {
     /// Bounds launch and declaration verification for an externally managed peer.
     pub fn with_setup_timeout(mut self, timeout: Duration) -> Self {
         self.setup_timeout = Some(timeout);
+        self
+    }
+
+    /// Limits each output file from an externally managed peer to the caller's recovery limit.
+    pub fn with_file_size_limit(mut self, bytes: usize) -> Self {
+        self.file_size_limit = Some(bytes);
         self
     }
 
@@ -593,12 +601,7 @@ impl AdapterHost {
             cost(wire.cost_usd).map_err(|place| Refusal::Unreadable { place, cost: None })?;
         let mut files = IndexMap::with_capacity(wire.files.len());
         for (name, file) in wire.files {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(file.base64.as_bytes())
-                .map_err(|_| Refusal::Unreadable {
-                    place: format!("files.{name}: its bytes are not base64 with padding"),
-                    cost,
-                })?;
+            let bytes = decode_answer_file(&name, &file.base64, self.file_size_limit, cost)?;
             files.insert(
                 name,
                 StandInFile {
@@ -783,6 +786,35 @@ impl AdapterHost {
             None => outcome,
         }
     }
+}
+
+fn decode_answer_file(
+    name: &str,
+    encoded: &str,
+    limit: Option<usize>,
+    cost: Option<Usd>,
+) -> Result<Vec<u8>, Refusal> {
+    let too_large = |limit| Refusal::Shape {
+        reason: format!("an adapter output file exceeds {limit} bytes"),
+        cost,
+    };
+    if let Some(limit) = limit
+        && base64::encoded_len(limit, true).is_some_and(|max| encoded.len() > max)
+    {
+        return Err(too_large(limit));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.as_bytes())
+        .map_err(|_| Refusal::Unreadable {
+            place: format!("files.{name}: its bytes are not base64 with padding"),
+            cost,
+        })?;
+    if let Some(limit) = limit
+        && bytes.len() > limit
+    {
+        return Err(too_large(limit));
+    }
+    Ok(bytes)
 }
 
 impl Runtime for AdapterHost {
@@ -1321,6 +1353,24 @@ fn exchange(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn capped_adapter_files_allow_exact_size_and_preserve_cost_when_larger() {
+        let cost = Some(Usd(10_000));
+        assert!(
+            matches!(decode_answer_file("image", "AQ==", Some(1), cost), Ok(bytes) if bytes == [1])
+        );
+        // Both encodings fit one base64 quartet, but only the padded byte fits the limit.
+        for encoded in ["AQI=", "AQIDBA=="] {
+            assert!(matches!(
+                decode_answer_file("image", encoded, Some(1), cost),
+                Err(Refusal::Shape { cost: reported, .. }) if reported == cost
+            ));
+        }
+        assert!(
+            matches!(decode_answer_file("image", "AQI=", None, cost), Ok(bytes) if bytes == [1, 2])
+        );
+    }
 
     #[test]
     fn costs_and_waits_are_read_or_refused() {

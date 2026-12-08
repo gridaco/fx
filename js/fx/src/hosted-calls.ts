@@ -14,6 +14,8 @@ const REQUEST_ID = /^[0-9a-f]{32}$/;
 const AUTHORITY = /^[A-Za-z0-9_-]{1,128}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const INVOCATION_ID = /^[0-9a-f]{16}$/;
+// Rust trims Unicode White_Space and uses an ASCII case-insensitive comparison.
+const NETWORK_OFF = /^\p{White_Space}*[Oo][Ff][Ff]\p{White_Space}*$/u;
 const CALL_RESULT = "fx-host-call-result-v1";
 const CALL_ACCEPTED = "fx-host-call-accepted-v1";
 const PROVIDER_KEYS: Readonly<Record<HostedCallCredentials["provider"], string>> = Object.freeze({
@@ -144,6 +146,8 @@ export type HostedCallResult = CallObservation & (
     readonly run: string;
     readonly invocationId: string;
     readonly attempt: number;
+    readonly route: string;
+    readonly ceilingUsd: number;
     /** Absolute local path of the artifact verified by FX. */
     readonly artifact: string;
     readonly error: null;
@@ -173,51 +177,51 @@ export class HostedCalls {
   readonly #prepared = new WeakMap<HostedCallPlan, PreparedRequest>();
 
   constructor(options: HostedCallsOptions) {
-    if (typeof options.directory !== "string" || options.directory === "") {
+    const { directory, authority, credentials, adapter, env } = options;
+    if (typeof directory !== "string" || directory === "") {
       throw new TypeError("directory is a private directory for the call records");
     }
-    if (typeof options.authority !== "string" || !AUTHORITY.test(options.authority)) {
+    if (typeof authority !== "string" || !AUTHORITY.test(authority)) {
       throw new TypeError("authority is a nonsecret funding identifier of 1 to 128 letters, digits, hyphens or underscores");
     }
-    const credentials = options.credentials;
-    if (credentials !== undefined &&
-        (options.adapter !== undefined || !Object.hasOwn(PROVIDER_KEYS, credentials.provider) ||
-          typeof credentials.apiKey !== "string" || !/^[\x21-\x7e]{1,4096}$/.test(credentials.apiKey.trim()))) {
-      throw new TypeError("credentials supply an API key for one built-in FX provider");
+    if (credentials !== undefined) {
+      const { provider, apiKey } = credentials;
+      const key = typeof apiKey === "string" ? apiKey.trim() : "";
+      if (adapter !== undefined || !Object.hasOwn(PROVIDER_KEYS, provider) ||
+          !/^[\x21-\x7e]{1,4096}$/.test(key)) {
+        throw new TypeError("credentials supply an API key for one built-in FX provider");
+      }
+      this.#credentials = { provider, apiKey: key };
     }
-    const adapter = options.adapter;
     if (adapter !== undefined) {
-      const features = adapter.features;
-      if (!Number.isSafeInteger(adapter.version) || adapter.version < 0 ||
-          typeof adapter.send !== "function" ||
-          (adapter.check !== undefined && typeof adapter.check !== "function") ||
-          (features !== undefined && (!Array.isArray(features) || !Array.from(features).every(
+      const { version, forecast, check, send, features } = adapter;
+      const { lowUsd, highUsd } = forecast ?? {};
+      const declaredFeatures = Array.isArray(features) ? Array.from(features) : undefined;
+      if (!Number.isSafeInteger(version) || version < 0 || typeof send !== "function" ||
+          (check !== undefined && typeof check !== "function") ||
+          (features !== undefined && (declaredFeatures === undefined || !declaredFeatures.every(
             (feature) => feature === "exact_size" || feature === "alpha" || feature === "opaque_background",
           ))) ||
-          !isMoney(adapter.forecast?.lowUsd) || !isMoney(adapter.forecast?.highUsd) ||
-          adapter.forecast.lowUsd > adapter.forecast.highUsd) {
+          !isMoney(lowUsd) || !isMoney(highUsd) || lowUsd > highUsd) {
         throw new TypeError("adapter supplies a version, a price interval, a send function and any supported image features");
       }
       this.#adapter = {
-        version: adapter.version,
-        forecast: { ...adapter.forecast },
-        send: adapter.send.bind(adapter),
-        ...(features === undefined ? {} : { features: [...features] }),
-        ...(adapter.check === undefined ? {} : { check: adapter.check.bind(adapter) }),
+        version,
+        forecast: { lowUsd, highUsd },
+        send: send.bind(adapter),
+        ...(declaredFeatures === undefined ? {} : { features: declaredFeatures }),
+        ...(check === undefined ? {} : { check: check.bind(adapter) }),
       };
     }
-    this.#directory = resolve(options.directory);
-    this.#authority = options.authority;
-    this.#credentials = credentials === undefined ? undefined : {
-      provider: credentials.provider, apiKey: credentials.apiKey.trim(),
-    };
+    this.#directory = resolve(directory);
+    this.#authority = authority;
     this.#env = {
       PATH: process.env.PATH,
       TMPDIR: process.env.TMPDIR,
-      GRIDA_FX_BIN: options.env && Object.hasOwn(options.env, "GRIDA_FX_BIN")
-        ? options.env.GRIDA_FX_BIN : process.env.GRIDA_FX_BIN,
-      GRIDA_FX_NETWORK: options.env && Object.hasOwn(options.env, "GRIDA_FX_NETWORK")
-        ? options.env.GRIDA_FX_NETWORK : process.env.GRIDA_FX_NETWORK,
+      GRIDA_FX_BIN: env && Object.hasOwn(env, "GRIDA_FX_BIN")
+        ? env.GRIDA_FX_BIN : process.env.GRIDA_FX_BIN,
+      GRIDA_FX_NETWORK: env && Object.hasOwn(env, "GRIDA_FX_NETWORK")
+        ? env.GRIDA_FX_NETWORK : process.env.GRIDA_FX_NETWORK,
     };
   }
 
@@ -245,20 +249,21 @@ export class HostedCalls {
   async start(plan: HostedCallPlan, options: HostedCallStartOptions): Promise<HostedCallResult> {
     const prepared = this.#prepared.get(plan);
     if (prepared === undefined) throw new TypeError("start needs a plan from this client's prepare call");
-    requestId(options.requestId);
-    if (options.onAccepted !== undefined && typeof options.onAccepted !== "function") {
+    const { requestId: id, maxUsd, onAccepted, signal } = options;
+    requestId(id);
+    if (onAccepted !== undefined && typeof onAccepted !== "function") {
       throw new TypeError("onAccepted is a function");
     }
     const { reply, done, directory } = await this.#execute(
-      "start", options.signal, prepared,
+      "start", signal, prepared,
       {
-        request_id: options.requestId,
+        request_id: id,
         plan_id: plan.planId,
-        max_usd: amountText("maxUsd", options.maxUsd),
+        max_usd: amountText("maxUsd", maxUsd),
       },
-      options.onAccepted,
+      onAccepted,
     );
-    return callResult(reply, done, directory, options.requestId);
+    return callResult(reply, done, directory, id);
   }
 
   async status(
@@ -271,21 +276,21 @@ export class HostedCalls {
   }
 
   #image(image: HostedImageCall): PreparedRequest {
-    const route = image.route;
+    const { route, prompt, background, size } = image;
     if (typeof route !== "string" || !/^[A-Za-z0-9._/:-]+@[A-Za-z0-9._-]+$/.test(route)) {
       throw new TypeError("route is a qualified FX selector (model@provider)");
     }
     if (this.#credentials !== undefined && route.slice(route.lastIndexOf("@") + 1) !== this.#credentials.provider) {
       throw new TypeError("the route must name the provider of the supplied credentials");
     }
-    if (typeof image.prompt !== "string" || image.prompt.trim() === "" || Buffer.byteLength(image.prompt) > 8192) {
+    if (typeof prompt !== "string" || prompt.trim() === "" || Buffer.byteLength(prompt) > 8192) {
       throw new TypeError("prompt is nonblank text of at most 8 KiB");
     }
     const adapter = this.#adapter;
     const call = {
-      prompt: image.prompt,
-      ...(image.background === undefined ? {} : { background: image.background }),
-      ...(image.size === undefined ? {} : { size: image.size }),
+      prompt,
+      ...(background === undefined ? {} : { background }),
+      ...(size === undefined ? {} : { size }),
       ...(adapter === undefined ? { route } : {
         route: {
           capability: "image.generate",
@@ -313,7 +318,7 @@ export class HostedCalls {
     if (route !== undefined && this.#credentials !== undefined) {
       env[PROVIDER_KEYS[this.#credentials.provider]] = this.#credentials.apiKey;
     }
-    const networkAllowed = env.GRIDA_FX_NETWORK?.trim().toLowerCase() !== "off";
+    const networkAllowed = !NETWORK_OFF.test(env.GRIDA_FX_NETWORK ?? "");
     const hosted = this.#adapter !== undefined && route !== undefined
       ? await openHostedAdapter(this.#adapter, route, kind === "start", networkAllowed)
       : undefined;
@@ -456,17 +461,20 @@ function callResult(reply: Record<string, unknown>, done: Exit, directory: strin
   if (attempt !== null && !positiveInt(attempt)) throw invalidReply(done);
   if ((run === null || invocationId === null || attempt === null) &&
       (run !== null || invocationId !== null || attempt !== null)) throw invalidReply(done);
+  const route = nullableText(reply.route);
+  const ceilingUsd = nullableMoney(reply.ceiling_usd);
   const observation = {
     requestId: id, run, invocationId, attempt,
-    route: nullableText(reply.route),
+    route,
     chargedUsd: nullableMoney(reply.charged_usd),
-    ceilingUsd: nullableMoney(reply.ceiling_usd),
+    ceilingUsd,
   };
   const status = reply.status;
-  if (status === "ok" && run !== null && invocationId !== null && attempt !== null && reply.error === null) {
+  if (status === "ok" && run !== null && invocationId !== null && attempt !== null &&
+      route !== null && ceilingUsd !== null && reply.error === null) {
     const artifact = localPath(directory, reply.artifact);
     if (!artifact.startsWith(resolve(run, "outputs") + sep)) throw invalidReply(done);
-    return { ...observation, status, artifact, run, invocationId, attempt, error: null };
+    return { ...observation, status, artifact, run, invocationId, attempt, route, ceilingUsd, error: null };
   }
   if (reply.artifact !== null) throw invalidReply(done);
   if (status === "cancelled" && reply.error === null) {

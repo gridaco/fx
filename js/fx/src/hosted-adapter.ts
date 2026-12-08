@@ -70,7 +70,8 @@ function serve(
 ): void {
   const reader = new FrameReader();
   const server = new AdapterServer({ errorText: () => "the application adapter could not answer" });
-  let loading: { id: Id; controller: AbortController } | undefined;
+  const setup = new AbortController();
+  let loading: Id | undefined;
   let loaded = false;
   let ending = false;
   let received = 0;
@@ -80,17 +81,16 @@ function serve(
   };
   const refuse = (id: Id, code: number, message: string) => reply(id, { error: { code, message } });
   const finish = () => {
-    loading?.controller.abort();
     loading = undefined;
+    setup.abort();
     server.close();
   };
 
   async function load(id: Id): Promise<void> {
-    const check = { id, controller: new AbortController() };
-    loading = check;
+    loading = id;
     try {
-      const ready = adapter.check === undefined || await adapter.check(check.controller.signal) === true;
-      if (loading !== check) return;
+      const ready = adapter.check === undefined || await adapter.check(setup.signal) === true;
+      if (loading !== id) return;
       if (ready) {
         loaded = true;
         reply(id, {
@@ -100,9 +100,9 @@ function serve(
         refuse(id, LOAD_FAILED, "the application adapter needs setup");
       }
     } catch {
-      if (loading === check) refuse(id, LOAD_FAILED, "the application adapter could not verify setup");
+      if (loading === id) refuse(id, LOAD_FAILED, "the application adapter could not verify setup");
     } finally {
-      if (loading === check) loading = undefined;
+      if (loading === id) loading = undefined;
     }
   }
 
@@ -112,11 +112,10 @@ function serve(
       return;
     }
     if (message.method === "$/cancel" && isPlainObject(message.params) && validId(message.params.id)) {
-      if (loading?.id === message.params.id) {
-        const check = loading;
+      if (loading === message.params.id) {
         loading = undefined;
-        check.controller.abort();
-        refuse(check.id, CANCELLED, "the engine ended the adapter setup check");
+        setup.abort();
+        refuse(message.params.id, CANCELLED, "the engine ended the adapter setup check");
       } else {
         server.cancel(message.params.id);
       }
@@ -133,7 +132,7 @@ function serve(
     const id = message.id;
     switch (message.method) {
       case "adapter.load":
-        if (loaded || loading !== undefined || ending || !isTarget(message.params)) {
+        if (loaded || loading !== undefined || setup.signal.aborted || ending || !isTarget(message.params)) {
           refuse(id, INVALID_PARAMS, "the application adapter could not be loaded");
         } else {
           void load(id);

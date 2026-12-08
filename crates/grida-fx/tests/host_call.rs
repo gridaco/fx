@@ -255,6 +255,28 @@ fn assert_no_connection(listener: &UnixListener) {
 }
 
 #[test]
+fn a_malformed_forecast_is_refused_before_connecting_to_the_adapter() {
+    let host = HostDir::new();
+    let listener = host.listen();
+    for price in [
+        json!({"low_usd": 0.02, "high_usd": 0.01}),
+        json!({"usd": 0.1 + 0.2}),
+        json!({"usd": "private-input"}),
+    ] {
+        let mut request = prepare_request();
+        request["call"]["route"]["price"] = price;
+        let result = host.result(request, 1);
+        assert_eq!(result["error"]["code"], "invalid_forecast", "{result}");
+        assert!(!result.to_string().contains("private-input"), "{result}");
+    }
+    let mut request = prepare_request();
+    request["call"]["route"]["features"] = json!("not an array");
+    let result = host.result(request, 1);
+    assert_eq!(result["error"]["code"], "unsupported_route", "{result}");
+    assert_no_connection(&listener);
+}
+
+#[test]
 fn built_in_prepare_uses_static_route_and_only_the_explicit_selected_key() {
     let host = HostDir::new();
     let route = "openai/gpt-image-2.5-sunburst@openrouter";
@@ -461,6 +483,42 @@ fn a_disconnected_adapter_leaves_the_original_call_uncertain_without_a_resend() 
             "{result}"
         );
         assert!(result["artifact"].is_null(), "{result}");
+    }
+    assert_no_connection(&listener);
+}
+
+#[test]
+fn cancellation_after_dispatch_preserves_the_settled_amount_on_lookup() {
+    let host = HostDir::new();
+    let listener = host.listen();
+    let prepared = prepare(&host, &listener);
+    let mut process = host.request(start(&prepared));
+    let mut adapter = Adapter::accept(&listener, &mut process);
+    adapter.load();
+    adapter.expect("adapter.send");
+    let accepted = process.read();
+    let cancel = host
+        .command(&[
+            "cancel",
+            accepted["run"].as_str().unwrap(),
+            "--invocation",
+            accepted["invocation_id"].as_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(cancel.status.success(), "{cancel:?}");
+    drop(adapter);
+
+    let result = process.read();
+    process.finish(1);
+    for result in [result, host.result(status(), 1)] {
+        assert_eq!(result["status"], "uncertain", "{result}");
+        assert_eq!(result["charged_usd"], 0.02, "{result}");
+        assert_eq!(
+            result["invocation_id"], accepted["invocation_id"],
+            "{result}"
+        );
     }
     assert_no_connection(&listener);
 }

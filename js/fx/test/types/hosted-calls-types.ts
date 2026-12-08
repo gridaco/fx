@@ -39,5 +39,9 @@ export async function makeImage(directory: string, authority: string, signal: Ab
   }
   const recovered = await new HostedCalls({ directory, authority }).status(requestId);
   expectType<string | null>(recovered.artifact);
+  if (recovered.status === "ok") {
+    expectType<string>(recovered.route);
+    expectType<number>(recovered.ceilingUsd);
+  }
   return recovered;
 }

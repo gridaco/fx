@@ -34,7 +34,7 @@ use std::time::Duration;
 const CAPABILITY: &str = "image.generate";
 const REQUEST_LIMIT: u64 = 32 * 1024;
 const EVENTS_LIMIT: u64 = 4 * 1024 * 1024;
-const IMAGE_LIMIT: u64 = 64 * 1024 * 1024;
+const IMAGE_LIMIT: usize = 64 * 1024 * 1024;
 const RESULT_KIND: &str = "fx-host-call-result-v1";
 const ACCEPTED_KIND: &str = "fx-host-call-accepted-v1";
 const SOCKET: &str = "adapter.sock";
@@ -255,12 +255,16 @@ fn execute(
         return Ok(());
     }
     let runtime = engine::runtime()?;
-    let Some((route, routes, adapters, binding)) = ({
+    let selection = {
         let _entered = runtime.enter();
         select(cwd, call, adapter_socket, start.is_some())?
-    }) else {
-        reply.refuse("unsupported_route", "choose a qualified hosted image route");
-        return Ok(());
+    };
+    let (route, routes, adapters, binding) = match selection {
+        Ok(selection) => selection,
+        Err(refusal) => {
+            reply.refuse(refusal.0, refusal.1);
+            return Ok(());
+        }
     };
     let max_usd = start.as_ref().map(|start| start.ceiling);
     let mut planner = make_host_image_call_planner(
@@ -446,20 +450,27 @@ impl Binding {
     }
 }
 
+struct RouteRefusal(&'static str, &'static str);
+
+const UNSUPPORTED_ROUTE: RouteRefusal =
+    RouteRefusal("unsupported_route", "choose a qualified hosted image route");
+
+type SelectedRoute = (String, RouteTable, Adapters, Binding);
+
 fn select(
     cwd: &Path,
     call: &Call,
     adapter_socket: Option<&Path>,
     live: bool,
-) -> Result<Option<(String, RouteTable, Adapters, Binding)>, Error> {
+) -> Result<Result<SelectedRoute, RouteRefusal>, Error> {
     if let Some(id) = call.route.as_str() {
         let Some(native) = native::Native::select(id, &engine::process_env)? else {
-            return Ok(None);
+            return Ok(Err(UNSUPPORTED_ROUTE));
         };
         let Some(adapters) = native.adapters(live)? else {
-            return Ok(None);
+            return Ok(Err(UNSUPPORTED_ROUTE));
         };
-        return Ok(Some((
+        return Ok(Ok((
             id.to_owned(),
             native.routes(),
             adapters,
@@ -478,14 +489,15 @@ fn select(
         .map_err(|error| Error::io("hosted directory", &error))?
         .uid();
     let socket = Socket { path, owner };
-    let Some((route, routes, adapter)) = route_and_adapter(call, &socket) else {
-        return Ok(None);
+    let (route, routes, adapter) = match route_and_adapter(call, &socket) {
+        Ok(route) => route,
+        Err(refusal) => return Ok(Err(refusal)),
     };
     let mut adapters = Adapters::new();
     let adapter = Arc::new(adapter);
     let (_, provider) = parse_route_id(&route).expect("the route was parsed");
     adapter.register(&mut adapters, &provider);
-    Ok(Some((
+    Ok(Ok((
         route,
         routes,
         adapters,
@@ -493,17 +505,23 @@ fn select(
     )))
 }
 
-fn route_and_adapter(call: &Call, socket: &Socket) -> Option<(String, RouteTable, AdapterHost)> {
-    let row = call.route.as_object()?;
-    let version = call.adapter_version?;
-    let route = row.get("route")?.as_str()?;
-    let (model, provider) = parse_route_id(route).ok()?;
-    if row.get("capability")?.as_str()? != CAPABILITY
+fn route_and_adapter(
+    call: &Call,
+    socket: &Socket,
+) -> Result<(String, RouteTable, AdapterHost), RouteRefusal> {
+    let row = call.route.as_object().ok_or(UNSUPPORTED_ROUTE)?;
+    let version = call.adapter_version.ok_or(UNSUPPORTED_ROUTE)?;
+    let route = row
+        .get("route")
+        .and_then(Value::as_str)
+        .ok_or(UNSUPPORTED_ROUTE)?;
+    let (model, provider) = parse_route_id(route).map_err(|_| UNSUPPORTED_ROUTE)?;
+    if row.get("capability").and_then(Value::as_str) != Some(CAPABILITY)
         || row.contains_key("extends")
         || !route_component(&model)
         || !route_component(&provider)
     {
-        return None;
+        return Err(UNSUPPORTED_ROUTE);
     }
     let loaded = LoadedAdapter {
         version: Some(version),
@@ -520,7 +538,7 @@ fn route_and_adapter(call: &Call, socket: &Socket) -> Option<(String, RouteTable
     let mut contract = match row.remove("contract") {
         Some(Value::Object(contract)) => contract,
         None => serde_json::Map::new(),
-        _ => return None,
+        _ => return Err(UNSUPPORTED_ROUTE),
     };
     for (name, value) in [
         ("adapter", json!(adapter.name())),
@@ -530,14 +548,30 @@ fn route_and_adapter(call: &Call, socket: &Socket) -> Option<(String, RouteTable
             .get(name)
             .is_some_and(|supplied| *supplied != value)
         {
-            return None;
+            return Err(UNSUPPORTED_ROUTE);
         }
         contract.insert(name.into(), value);
     }
     row.insert("contract".into(), Value::Object(contract));
     let routes =
-        RouteTable::from_document(&json!({"fx": "routes/v1", "routes": [row]}), "host route")
-            .ok()?;
+        RouteTable::from_document(&json!({"fx": "routes/v1", "routes": [&row]}), "host route")
+            .map_err(|_| {
+                // Validate the price on its own so other malformed route fields keep their refusal.
+                let invalid_forecast = row.get("price").is_some_and(|price| {
+                    let document = json!({"fx": "routes/v1", "routes": [{
+                        "capability": CAPABILITY, "route": "image@host", "price": price,
+                    }]});
+                    RouteTable::from_document(&document, "host price").is_err()
+                });
+                if invalid_forecast {
+                    RouteRefusal(
+                        "invalid_forecast",
+                        "the hosted route has an invalid spending forecast",
+                    )
+                } else {
+                    UNSUPPORTED_ROUTE
+                }
+            })?;
     let setup = Setup::new(
         Arc::new(Offline),
         Keys::none(),
@@ -562,8 +596,9 @@ fn route_and_adapter(call: &Call, socket: &Socket) -> Option<(String, RouteTable
         Vec::new(),
         Arc::new(socket.clone()),
     )
-    .with_setup_timeout(Duration::from_secs(5));
-    Some((route.to_owned(), routes, host))
+    .with_setup_timeout(Duration::from_secs(5))
+    .with_file_size_limit(IMAGE_LIMIT);
+    Ok((route.to_owned(), routes, host))
 }
 
 fn route_component(value: &str) -> bool {
@@ -746,13 +781,14 @@ fn observe(cwd: &Path, id: &str, binding: &Reservation, reply: &mut Reply) -> Re
                 );
             }
         }
-        Some("run_cancelled")
+        Some("run_cancelled") => {
             if !events
                 .iter()
-                .any(|event| event["event"] == "budget_reserved") =>
-        {
-            reply.report.status = "cancelled";
-            reply.report.error = Value::Null;
+                .any(|event| event["event"] == "budget_reserved")
+            {
+                reply.report.status = "cancelled";
+                reply.report.error = Value::Null;
+            }
         }
         Some("run_finished") => {
             if let Some((code, message)) = events
@@ -797,7 +833,7 @@ fn artifact(cwd: &Path, run: &str, output: &Value) -> Option<String> {
     }
     let name = grida_fx_runtime::folder::named("image", kind);
     let relative = format!("{run}/outputs/{name}");
-    let bytes = read_regular_file(&cwd.join(&relative), IMAGE_LIMIT).ok()??;
+    let bytes = read_regular_file(&cwd.join(&relative), IMAGE_LIMIT as u64).ok()??;
     (output["size"].as_u64() == Some(bytes.len() as u64)
         && output["digest"].as_str() == Some(file_digest(&bytes).as_str()))
     .then_some(relative)

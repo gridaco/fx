@@ -53,7 +53,13 @@ describe.skipIf(!unix || engine === null)("hosted image calls from the SDK", () 
       attempt: number;
       networkAllowed: boolean;
     }[] = [];
-    let setupChecks = 0;
+    const setupSignals: AbortSignal[] = [];
+    let lowReads = 0;
+    let highReads = 0;
+    class Forecast {
+      get lowUsd(): number { lowReads += 1; return 0.01; }
+      get highUsd(): number { highReads += 1; return 0.02; }
+    }
     let release = () => {};
     const block = new Promise<void>((resolve) => { release = resolve; });
     const accepted: string[] = [];
@@ -61,9 +67,9 @@ describe.skipIf(!unix || engine === null)("hosted image calls from the SDK", () 
       ...options,
       adapter: {
         version: 1,
-        forecast: { lowUsd: 0.01, highUsd: 0.02 },
+        forecast: new Forecast(),
         features: ["exact_size"],
-        check: () => { setupChecks += 1; return true; },
+        check: (signal) => { setupSignals.push(signal); return true; },
         send: async ({ route, request, attempt, networkAllowed }) => {
           dispatched.push({ route: route.id, prompt: request.prompt, size: request.size, attempt, networkAllowed });
           await block;
@@ -77,21 +83,27 @@ describe.skipIf(!unix || engine === null)("hosted image calls from the SDK", () 
       const preview = await client.prepare({ route, prompt, size: "2x2" });
       expect(preview).toMatchObject({ status: "planned", route, forecast: { lowUsd: 0.01, highUsd: 0.02 } });
       expect(dispatched).toEqual([]);
-      expect(setupChecks).toBe(1);
+      expect([lowReads, highReads]).toEqual([1, 1]);
+      expect(setupSignals.map((signal) => signal.aborted)).toEqual([true]);
       expect(existsSync(join(options.directory, ".fx"))).toBe(false);
       if (preview.status !== "planned") throw new Error("expected a prepared image call");
 
-      const started = client.start(preview, {
+      const approval = {
         requestId,
         maxUsd: 0.02,
-        onAccepted: (receipt) => { accepted.push(receipt.invocationId); },
-      });
+        onAccepted: ({ invocationId }: { invocationId: string }) => {
+          accepted.push(invocationId);
+          approval.requestId = "b".repeat(32);
+        },
+      };
+      const started = client.start(preview, approval);
       pending = started;
       await Promise.race([
         waitFor(() => accepted.length === 1 && dispatched.length === 1 ? true : undefined),
         started.then((result) => { throw new Error(`call ended before the adapter replied (${result.status})`); }),
       ]);
       expect(dispatched).toEqual([{ route, prompt, size: "2x2", attempt: 1, networkAllowed: false }]);
+      expect(setupSignals.map((signal) => signal.aborted)).toEqual([true, false]);
       const reloaded = new HostedCalls(options);
       const whilePending = await reloaded.status(requestId);
       expect(whilePending).toMatchObject({ status: "uncertain", requestId, invocationId: accepted[0] });
@@ -100,7 +112,8 @@ describe.skipIf(!unix || engine === null)("hosted image calls from the SDK", () 
       expect(dispatched).toHaveLength(1);
 
       release();
-      expect((await started).status).toBe("ok");
+      expect(await started).toMatchObject({ status: "ok", requestId });
+      expect(setupSignals.map((signal) => signal.aborted)).toEqual([true, true]);
       const recovered = await reloaded.status(requestId);
       expect(recovered).toMatchObject({ status: "ok", requestId, invocationId: accepted[0], chargedUsd: 0.01 });
       const artifact = recovered.artifact;
@@ -115,6 +128,39 @@ describe.skipIf(!unix || engine === null)("hosted image calls from the SDK", () 
     } finally {
       release();
       await pending?.catch(() => undefined);
+      cleanup();
+    }
+  }, SLOW);
+
+  test("matches FX's Unicode whitespace and ASCII case for the ambient offline switch", async () => {
+    const { options, cleanup } = fixture("hosted-network", engine!);
+    const before = process.env.GRIDA_FX_NETWORK;
+    const dispatched: boolean[] = [];
+    try {
+      for (const [index, value] of ["\u0085oFf\u0085", "\ufeffoff"].entries()) {
+        process.env.GRIDA_FX_NETWORK = value;
+        const client = new HostedCalls({
+          ...options, env: { GRIDA_FX_BIN: options.env.GRIDA_FX_BIN },
+          adapter: {
+            version: 1,
+            forecast: { lowUsd: 0.01, highUsd: 0.02 },
+            send: ({ networkAllowed }) => {
+              dispatched.push(networkAllowed);
+              return { outcome: "answered", files: { image }, costUsd: 0.01 };
+            },
+          },
+        });
+        if (before === undefined) delete process.env.GRIDA_FX_NETWORK;
+        else process.env.GRIDA_FX_NETWORK = before;
+        const preview = await client.prepare({ route, prompt });
+        if (preview.status !== "planned") throw new Error("expected a prepared image call");
+        expect(await client.start(preview, { requestId: String(index).repeat(32), maxUsd: 0.02 }))
+          .toMatchObject({ status: "ok" });
+      }
+      expect(dispatched).toEqual([false, true]);
+    } finally {
+      if (before === undefined) delete process.env.GRIDA_FX_NETWORK;
+      else process.env.GRIDA_FX_NETWORK = before;
       cleanup();
     }
   }, SLOW);
@@ -287,6 +333,26 @@ describe.skipIf(!unix || !node)("hosted call reply validation", () => {
     }
   }, SLOW);
 
+  test("requires the route and ceiling on a completed reply", async () => {
+    const engine = fake();
+    const client = new HostedCalls(engine.options);
+    const run = `.fx/host-calls/${requestId}/run`;
+    const completed = {
+      ...response, status: "ok", setup: null, request_id: requestId, invocation_id: "c".repeat(16),
+      attempt: 1, run, artifact: `${run}/outputs/image.png`, charged_usd: 0.01, ceiling_usd: 0.02,
+    };
+    try {
+      for (const field of ["route", "ceiling_usd"]) {
+        engine.reply(`${JSON.stringify({ ...completed, [field]: null })}\n`);
+        await expect(client.status(requestId)).rejects.toBeInstanceOf(FxError);
+      }
+      engine.reply(`${JSON.stringify(completed)}\n`);
+      expect(await client.status(requestId)).toMatchObject({ status: "ok", route, ceilingUsd: 0.02 });
+    } finally {
+      engine.cleanup();
+    }
+  }, SLOW);
+
   test("cleans up the adapter socket before waiting for an acceptance observer", async () => {
     const engine = fake();
     const client = new HostedCalls({
@@ -347,11 +413,19 @@ describe.skipIf(!unix || !node)("hosted call reply validation", () => {
       await expect(wrong.prepare({ route: builtInRoute, prompt })).rejects.toBeInstanceOf(TypeError);
       expect(engine.requests()).toEqual([]);
 
-      const approved = new HostedCalls({ ...options, credentials: { provider: "openrouter", apiKey: "synthetic-approved-key" } });
+      let providerReads = 0;
+      const approved = new HostedCalls({
+        ...options,
+        credentials: {
+          get provider() { return ++providerReads === 1 ? "openrouter" : "openai"; },
+          apiKey: "synthetic-approved-key",
+        },
+      });
       engine.reply(`${JSON.stringify({ ...response, route: builtInRoute, setup: "configured" })}\n`);
       expect(await approved.prepare({ route: builtInRoute, prompt })).toMatchObject({ status: "planned" });
       const calls = engine.requests();
       expect(calls).toHaveLength(1);
+      expect(providerReads).toBe(1);
       expect(calls[0]?.credentials).toEqual({ openai: false, openrouter: true, fal: false });
       expect(JSON.stringify(calls[0]?.input)).not.toContain("synthetic-approved-key");
     } finally {
