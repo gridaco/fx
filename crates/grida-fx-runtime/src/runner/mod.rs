@@ -137,6 +137,8 @@ pub struct RunOptions {
     pub require_estimates: bool,
     /// Permit only call cache hits and collection of retained jobs.
     pub recover: bool,
+    /// Allow one attempt per call. A send proven not received can still be resent.
+    pub single_attempt: bool,
     /// The workflow's takes file, project-relative (recorded in `plan.json`).
     pub takes_file: String,
     /// The folder holds a run already (`--resume`): one removed in the meantime is refused, never
@@ -248,6 +250,42 @@ pub fn run_with_expected_invocation(
     options: RunOptions,
     expected_invocation: Option<&str>,
     ready: impl FnOnce(&ReadyRun),
+) -> Result<RunOutcome, RunError> {
+    run_with_guarded_ready(
+        engine,
+        planner,
+        host,
+        plan,
+        options,
+        expected_invocation,
+        |run| {
+            ready(run);
+            Ok(())
+        },
+    )
+}
+
+/// Runs a plan with a caller-owned acceptance record. If publishing it fails, close
+/// the invocation before dispatching any run-phase steps.
+pub fn run_with_fallible_ready(
+    engine: Arc<Engine>,
+    planner: &mut Planner,
+    host: &mut dyn NodeHost,
+    plan: Plan,
+    options: RunOptions,
+    ready: impl FnOnce(&ReadyRun) -> Result<(), Error>,
+) -> Result<RunOutcome, RunError> {
+    run_with_guarded_ready(engine, planner, host, plan, options, None, ready)
+}
+
+fn run_with_guarded_ready(
+    engine: Arc<Engine>,
+    planner: &mut Planner,
+    host: &mut dyn NodeHost,
+    plan: Plan,
+    options: RunOptions,
+    expected_invocation: Option<&str>,
+    ready: impl FnOnce(&ReadyRun) -> Result<(), Error>,
 ) -> Result<RunOutcome, RunError> {
     let outcome = invoke(
         &engine,
@@ -499,7 +537,7 @@ fn invoke(
     mut plan: Plan,
     options: &RunOptions,
     expected_invocation: Option<&str>,
-    ready: impl FnOnce(&ReadyRun, &Arc<RunControl>),
+    ready: impl FnOnce(&ReadyRun, &Arc<RunControl>) -> Result<(), Error>,
 ) -> Result<RunOutcome, RunError> {
     if options.recover
         && (!engine.live || engine.stand_in_run() || !options.existing || options.name.is_some())
@@ -640,6 +678,7 @@ fn invoke(
     );
     services.fresh_id.clone_from(&planner.fresh_id);
     services.recover = options.recover;
+    services.single_attempt = options.single_attempt;
     services.prior_call_charges = prior_call_charges(&prior);
     let services = Arc::new(services);
     let workflow = planner.workflow.workflow.id.clone();
@@ -748,7 +787,7 @@ fn invoke(
                 }
             };
             control_ready.send_replace(Some(Arc::clone(&scheduler.services.control)));
-            ready(
+            match ready(
                 &ReadyRun {
                     attempt,
                     folder: options.folder.clone(),
@@ -757,8 +796,10 @@ fn invoke(
                     control_available: endpoint.is_some(),
                 },
                 &scheduler.services.control,
-            );
-            scheduler.conclude(first)
+            ) {
+                Ok(()) => scheduler.conclude(first),
+                Err(error) => Err(scheduler.fault(error)),
+            }
         }
         Err(error) => Err(RunError::Fatal(error)),
     };
@@ -2049,6 +2090,7 @@ while (message := read()) is not None:
                             );
                         }));
                     }
+                    Ok(())
                 },
             )
             .unwrap();
@@ -2163,6 +2205,32 @@ while (message := read()) is not None:
                 .iter()
                 .any(|event| event["event"] == "run_finished")
         );
+
+        let unaccepted = root.join("runs/unaccepted");
+        let error = run_with_fallible_ready(
+            Arc::clone(&engine),
+            &mut planner,
+            &mut host,
+            plan.clone(),
+            RunOptions {
+                folder: unaccepted.clone(),
+                label: "runs/unaccepted".into(),
+                ..RunOptions::default()
+            },
+            |_| Err(Error::internal("cannot save acceptance")),
+        );
+        assert_eq!(
+            error,
+            Err(RunError::Fatal(Error::internal("cannot save acceptance")))
+        );
+        let snapshot = crate::observation::snapshot(&unaccepted).unwrap();
+        let events: Vec<_> = snapshot
+            .events
+            .iter()
+            .map(|event| event["event"].as_str().unwrap())
+            .collect();
+        assert_eq!(events, ["run_started", "problem", "run_finished"]);
+        assert_eq!(snapshot.events[2]["ok"], false);
 
         let mut refused = plan;
         refused

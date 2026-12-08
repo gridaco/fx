@@ -52,6 +52,13 @@ export interface Exit {
   readonly args: readonly string[];
 }
 
+interface CallOutput {
+  readonly onStdout?: (chunk: Buffer) => void;
+  readonly maxBytes?: number;
+  readonly ownsRun?: boolean;
+  readonly isolatedEnvironment?: boolean;
+}
+
 /** The exit status of an unreadable input or a usage mistake. */
 export const USAGE_OR_ERROR = 2;
 /** The exit status of an interrupted command. */
@@ -93,13 +100,16 @@ export async function call(
   args: readonly string[],
   options: CallOptions = {},
   stdin?: Socket | string,
+  observed: CallOutput = {},
 ): Promise<Exit> {
   const cwd = options.cwd ?? process.cwd();
   // An explicit `options.env` wins over the host variables.
-  const env = mergeEnvironment({ ...hostVariables(), ...options.env });
+  const env = observed.isolatedEnvironment
+    ? Object.fromEntries(Object.entries(options.env ?? {}).filter((entry): entry is [string, string] => entry[1] !== undefined))
+    : mergeEnvironment({ ...hostVariables(), ...options.env });
   // A value inherited from a launcher (a node body run under `grida fx`) would change the prefix.
   env.GRIDA_FX_INVOKER = "grida-fx";
-  const ownsRun = args[0] === "run" || args[0] === "resume" || args[0] === "rerun";
+  const ownsRun = observed.ownsRun ?? (args[0] === "run" || args[0] === "resume" || args[0] === "rerun");
   if (ownsRun) {
     // Marks signals from SDK-owned execution.
     env.GRIDA_FX_CANCEL_SOURCE = "sdk";
@@ -125,8 +135,21 @@ export async function call(
     const stderr: Buffer[] = [];
     const output = child.stdout!;
     const errors = child.stderr!;
-    output.on("data", (chunk: Buffer) => stdout.push(chunk));
-    errors.on("data", (chunk: Buffer) => stderr.push(chunk));
+    let stdoutRoom = observed.maxBytes ?? Infinity;
+    let stderrRoom = observed.maxBytes ?? Infinity;
+    output.on("data", (chunk: Buffer) => {
+      observed.onStdout?.(chunk);
+      if (stdoutRoom > 0) {
+        stdout.push(chunk.subarray(0, stdoutRoom));
+        stdoutRoom -= chunk.length;
+      }
+    });
+    errors.on("data", (chunk: Buffer) => {
+      if (stderrRoom > 0) {
+        stderr.push(chunk.subarray(0, stderrRoom));
+        stderrRoom -= chunk.length;
+      }
+    });
     let killTimer: NodeJS.Timeout | undefined;
     let interrupted = false;
     const onAbort = () => {

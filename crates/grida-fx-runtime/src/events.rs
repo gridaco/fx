@@ -1104,6 +1104,11 @@ pub fn read_events_tolerant(path: &Path) -> std::io::Result<Vec<Value>> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
+    Ok(parse_events_tolerant(&data))
+}
+
+/// Like [read_events_tolerant], from a caller-bounded snapshot.
+pub fn parse_events_tolerant(data: &[u8]) -> Vec<Value> {
     // A last line without its line feed is torn (or still being written): it is not read.
     let whole = data
         .iter()
@@ -1119,7 +1124,7 @@ pub fn read_events_tolerant(path: &Path) -> std::io::Result<Vec<Value>> {
             None => break,
         }
     }
-    Ok(events)
+    events
 }
 
 /// A line of the log as an event: an I-JSON object, or `None`.

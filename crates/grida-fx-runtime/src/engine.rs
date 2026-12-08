@@ -86,13 +86,34 @@ impl Engine {
         adapters: Adapters,
         live: bool,
     ) -> Engine {
+        let language = host.language;
+        let mut engine = Self::without_node_hosts(
+            handle,
+            host.project_root.clone(),
+            store_root,
+            adapters,
+            live,
+        );
+        engine.sources = host.sources.clone();
+        engine.host_limit = hosts;
+        engine.with_host(language, Ok(host))
+    }
+
+    /// An engine for a trusted inline workflow that has no authored node bodies.
+    pub fn without_node_hosts(
+        handle: tokio::runtime::Handle,
+        project_root: PathBuf,
+        store_root: &std::path::Path,
+        adapters: Adapters,
+        live: bool,
+    ) -> Engine {
         Engine {
             handle,
-            project_root: host.project_root.clone(),
-            sources: host.sources.clone(),
+            project_root,
+            sources: Vec::new(),
             store: Arc::new(Store::open(store_root)),
-            hosts: Arc::new(HostPools::new(host, hosts)),
-            host_limit: hosts,
+            hosts: Arc::new(HostPools::empty()),
+            host_limit: 1,
             adapters: Arc::new(adapters),
             live,
             stand_in: None,
@@ -287,6 +308,8 @@ pub struct Services {
     pub fresh_id: Option<String>,
     /// Only cached calls and collection of already-submitted jobs are admitted.
     pub recover: bool,
+    /// A failed attempt never starts new work in this invocation.
+    pub single_attempt: bool,
     /// Booked charges in this run's earlier invocations, keyed by call key and provider task ID.
     pub prior_call_charges:
         std::collections::HashMap<String, std::collections::HashMap<String, Usd>>,
@@ -312,6 +335,7 @@ impl Services {
             invocation_id: format!("plan-{}", crate::events::new_invocation_id()),
             fresh_id: None,
             recover: false,
+            single_attempt: false,
             prior_call_charges: Default::default(),
             runs: std::sync::atomic::AtomicU64::new(0),
             holds: std::sync::atomic::AtomicU64::new(0),
@@ -336,6 +360,7 @@ impl Services {
             invocation_id,
             fresh_id: None,
             recover: false,
+            single_attempt: false,
             prior_call_charges: Default::default(),
             runs: std::sync::atomic::AtomicU64::new(0),
             holds: std::sync::atomic::AtomicU64::new(0),

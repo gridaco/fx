@@ -77,7 +77,14 @@ pub struct HttpTransport {
 impl HttpTransport {
     /// Builds the clients. Fails only when TLS cannot be set up.
     pub fn new(config: HttpConfig) -> Result<HttpTransport, String> {
-        let clients = Clients::new(&config)?;
+        let clients = Clients::new(&config, false)?;
+        Ok(HttpTransport { config, clients })
+    }
+
+    /// Direct transport for an application-selected route. Uses bundled TLS roots and
+    /// never consults proxy or certificate environment overrides.
+    pub fn new_direct(config: HttpConfig) -> Result<HttpTransport, String> {
+        let clients = Clients::new(&config, true)?;
         Ok(HttpTransport { config, clients })
     }
 
@@ -108,19 +115,27 @@ struct Clients {
 }
 
 impl Clients {
-    fn new(config: &HttpConfig) -> Result<Clients, String> {
+    fn new(config: &HttpConfig, hosted: bool) -> Result<Clients, String> {
         let user_agent = HeaderValue::from_str(&config.user_agent)
             .map_err(|_| "the transport's user-agent is not a valid header value".to_string())?;
+        let builder = || {
+            let builder = client_builder(config);
+            if hosted {
+                builder.no_proxy().tls_built_in_native_certs(false)
+            } else {
+                builder
+            }
+        };
         let build = |builder: reqwest::ClientBuilder| {
             builder
                 .build()
                 .map_err(|_| "the HTTP client could not be set up (TLS)".to_string())
         };
         Ok(Clients {
-            api: build(client_builder(config).user_agent(user_agent.clone()))?,
-            api_direct: build(client_builder(config).user_agent(user_agent).no_proxy())?,
-            download: build(client_builder(config))?,
-            download_direct: build(client_builder(config).no_proxy())?,
+            api: build(builder().user_agent(user_agent.clone()))?,
+            api_direct: build(builder().user_agent(user_agent).no_proxy())?,
+            download: build(builder())?,
+            download_direct: build(builder().no_proxy())?,
         })
     }
 
@@ -910,7 +925,7 @@ mod tests {
         };
         let parsed = reqwest::Url::parse(&target).expect("a URL");
         assert!(crate::wire::is_loopback(&parsed), "loopback only");
-        let clients = Clients::new(&HttpConfig::default()).expect("the clients");
+        let clients = Clients::new(&HttpConfig::default(), false).expect("the clients");
         crate::testing::block_on(async {
             let control = clients
                 .api

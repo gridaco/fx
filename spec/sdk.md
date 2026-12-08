@@ -133,6 +133,51 @@ inspect and respond while the execution call is pending. `inspect_requests` /
 already running local project viewer. The URL is null when no verified viewer
 is available. Neither inspection nor registration starts a server.
 
+## One-shot image calls
+
+JavaScript exposes `HostedCalls` from `@grida/fx` for Node.js applications on
+supported Unix targets. The application supplies a private durable `directory`
+and a non-credential `authority` for the selected funding scope. The SDK owns
+the engine process, temporary adapter connection and validation of versioned
+replies. FX owns the selected route, planning, admission and run records. See
+[the engine binding](call.md#5-hosted-one-shot-calls).
+
+- `prepare({ route, prompt, background?, size? })` accepts an FX
+  `model@provider` selector and returns a typed preview with the resolved route,
+  forecast and setup status. FX resolves a supported built-in route from its
+  installed table. Supply the key explicitly through
+  `credentials: { provider, apiKey }`, using the provider in the selector.
+  The SDK passes it in the selected engine process's provider environment slot.
+  Ambient keys, `.env`, and saved keys are outside this binding. A configured
+  key establishes local setup. The provider verifies account eligibility and
+  balance during its exchange after FX records acceptance. Preparation makes
+  no generation request.
+- `start(preview, { requestId, maxUsd, onAccepted?, signal? })` uses a planned
+  preview from this client. The application retains its unique request ID before
+  starting the call. The optional callback reports the original run and
+  invocation once FX has saved acceptance. The result distinguishes a completed
+  image from refusal, failure, cancellation and an uncertain outcome.
+  An aborted signal or an error thrown by `onAccepted` can reject `start`
+  after acceptance. Use the retained request ID with `status(requestId)`
+  to recover the original operation in either case.
+- `status(requestId)` can recover the result after restart using the same
+  directory and authority. Result paths are absolute local paths. Retry a lost
+  reply by looking up the original request or starting with the same ID and
+  approval. An incompatible or malformed child reply raises an SDK error and
+  provides no authority for submitting again under a different ID.
+
+To use a host-operated provider connection, supply a `HostedImageAdapter` in
+place of `credentials`. The adapter supplies a version and forecast. It can
+declare supported image size and background features, and check its connection
+during preparation. FX checks the request against those declared features and
+validates the answer. The adapter's `send` callback performs one provider
+exchange and owns authentication and any provider-side cap.
+Keep credentials out of request data and adapter outcomes. FX handles
+reservation, settlement and retry decisions using the adapter's outcome.
+
+This API covers single text-to-image requests. Python callers can use a one-step
+workflow and the existing run and result APIs.
+
 ## Provider-native calls and diagnostics
 
 A project node may declare and call a custom capability through `ctx.capability`;

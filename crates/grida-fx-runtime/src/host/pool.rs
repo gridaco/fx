@@ -256,6 +256,10 @@ impl HostPools {
     /// language has none until [`HostPools::with`] gives it one.
     pub fn new(spec: HostSpec, max: usize) -> HostPools {
         let language = spec.language;
+        Self::empty().with(language, Ok(spec), max)
+    }
+
+    pub(crate) fn empty() -> HostPools {
         let none = |language: Language| {
             Err(format!(
                 "no {} node host is set up for this command",
@@ -266,7 +270,6 @@ impl HostPools {
             python: none(Language::Python),
             typescript: none(Language::TypeScript),
         }
-        .with(language, Ok(spec), max)
     }
 
     /// The same pools with `language`'s pool started from `spec`, or, when it is `Err`, no pool

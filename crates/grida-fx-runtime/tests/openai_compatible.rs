@@ -159,6 +159,7 @@ async fn play_with_contract(
         invocation_id: "inv".into(),
         fresh_id: None,
         recover: false,
+        single_attempt: false,
         prior_call_charges: Default::default(),
         runs: AtomicU64::new(0),
         holds: AtomicU64::new(0),
