@@ -113,6 +113,44 @@ Normal npm installation can still install the matching optional engine package;
 those files are not included in a browser bundle. The viewer application itself
 ships with the engine; this entry is a client, not a rendering/component SDK.
 
+## One-shot image calls
+
+Use `HostedCalls` in a Node.js application to prepare an image generation
+request through an FX selector. Keep the application's private state directory
+and funding scope available for later status lookups.
+
+```ts
+import { HostedCalls } from "@grida/fx";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const directory = await mkdtemp(join(tmpdir(), "fx-images-"));
+const apiKey = process.env.OPENROUTER_API_KEY;
+const calls = new HostedCalls({
+  directory,
+  authority: "my-openrouter-account",
+  ...(apiKey ? { credentials: { provider: "openrouter", apiKey } } : {}),
+});
+const preview = await calls.prepare({
+  route: "openai/gpt-image-2.5-sunburst@openrouter",
+  prompt: "A blue compass icon on a white square",
+});
+if (preview.status === "planned") {
+  console.log(preview.route, preview.forecast);
+} else {
+  console.log(preview.error.code);
+}
+```
+
+After approval, call `start(preview, { requestId, maxUsd, onAccepted })` with a
+planned preview, the approved dollar ceiling and a caller-generated request ID
+of 32 lowercase hexadecimal characters. Save that ID before starting. After
+restart, create a client for the same directory and authority and call
+`status(requestId)` to retrieve the original artifact or its recorded outcome.
+Pass a typed `adapter` in place of `credentials` when the application owns the
+provider connection. See the [one-shot SDK contract](../../spec/sdk.md#one-shot-image-calls).
+
 ## The Node SDK
 
 Every function drives the engine and reads the JSON it prints. Planning never spends; a run

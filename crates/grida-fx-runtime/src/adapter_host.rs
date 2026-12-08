@@ -203,17 +203,29 @@ pub fn register(
                 .collect(),
             launch(declaration, adapter),
         ));
-        adapters.keep_runtime(Arc::clone(&host) as Arc<dyn Runtime>);
-        for (capability, kind) in &loaded.capabilities {
+        host.register(adapters, &declaration.name);
+    }
+}
+
+impl AdapterHost {
+    /// Exposes this adapter's checked operations through the runner's ordinary registry.
+    pub fn register(self: &Arc<Self>, adapters: &mut Adapters, provider: &str) {
+        adapters.keep_runtime(Arc::clone(self) as Arc<dyn Runtime>);
+        for (capability, kind) in &self.loaded.capabilities {
             let served = Arc::new(ProjectAdapter {
-                host: Arc::clone(&host),
+                host: Arc::clone(self),
             });
             let registered = match kind {
                 CallKind::Request => Adapter::Request(served),
                 CallKind::Job => Adapter::Job(served),
             };
-            adapters.register(capability, &declaration.name, registered);
+            adapters.register(capability, provider, registered);
         }
+    }
+
+    /// Connects and verifies the adapter declaration without dispatching a call.
+    pub async fn verify(&self) -> Result<(), String> {
+        self.running().await.map(|_| ())
     }
 }
 
@@ -229,6 +241,7 @@ pub struct AdapterHost {
     /// What planning learned.
     loaded: LoadedAdapter,
     launch: Arc<dyn Launch>,
+    setup_timeout: Option<Duration>,
     /// The declaration's client: the transport, its credential and key, base URL and download
     /// hosts, and the redactor over every key of the invocation.
     client: Client,
@@ -290,6 +303,7 @@ impl AdapterHost {
             },
             loaded,
             launch,
+            setup_timeout: None,
             client,
             secrets: secrets.into_iter().filter(|s| !s.is_empty()).collect(),
             calls: Arc::new(Calls::default()),
@@ -305,6 +319,12 @@ impl AdapterHost {
         self.identity
     }
 
+    /// Bounds launch and declaration verification for an externally managed peer.
+    pub fn with_setup_timeout(mut self, timeout: Duration) -> Self {
+        self.setup_timeout = Some(timeout);
+        self
+    }
+
     /// The running host, started when there is none or the last one is gone.
     async fn running(&self) -> Result<Arc<Running>, String> {
         let mut state = self.state.lock().await;
@@ -318,7 +338,13 @@ impl AdapterHost {
             }
             State::Idle => {}
         }
-        match self.start().await {
+        let started = match self.setup_timeout {
+            Some(timeout) => tokio::time::timeout(timeout, self.start())
+                .await
+                .unwrap_or_else(|_| Err(self.not_started("adapter setup timed out"))),
+            None => self.start().await,
+        };
+        match started {
             Ok(running) => {
                 *state = State::Running(Arc::clone(&running));
                 Ok(running)

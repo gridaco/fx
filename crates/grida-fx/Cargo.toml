@@ -20,6 +20,7 @@ grida-fx-providers.workspace = true
 grida-fx-viewer.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 indexmap.workspace = true
 clap.workspace = true
 chrono.workspace = true

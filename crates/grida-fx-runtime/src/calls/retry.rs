@@ -288,6 +288,8 @@ pub struct Attempts<'a> {
     /// Invocation admission: every send/resend/collection shares cancellation acceptance.
     pub control: Option<&'a Arc<crate::run_control::RunControl>>,
     pub backoff: Backoff,
+    /// A failed attempt cannot be followed by a fresh attempt.
+    pub single_attempt: bool,
     /// The job record's key fields (`state` and `handle` are set by the owner); long jobs only.
     pub job: Option<JobRecord>,
     /// The engine's own check of an answer, after the adapter's (module doc, "Checking an
@@ -481,6 +483,7 @@ async fn plain(
                 retryable,
             }) => (reason, attempts.settle(hold, cost), retryable),
         };
+        let retryable = retryable && !attempts.single_attempt;
         if let Err(error) = failure.record(
             CallAttemptOutcome::Failed,
             &reason,
@@ -654,6 +657,7 @@ async fn submit(
                 .await;
             }
         };
+        let retryable = retryable && !attempts.single_attempt;
         if let Err(error) = failure.record(
             CallAttemptOutcome::Failed,
             &reason,
@@ -1391,6 +1395,7 @@ mod tests {
                     initial: Duration::ZERO,
                     ..Backoff::default()
                 },
+                single_attempt: false,
                 job,
                 check,
             }
@@ -1512,6 +1517,47 @@ mod tests {
             submitted: Submitted::Refused {
                 reason: String::new(),
             },
+        }
+    }
+
+    #[test]
+    fn a_single_attempt_resends_only_when_the_request_was_not_received() {
+        struct Replies(std::sync::Mutex<std::collections::VecDeque<Sent>>);
+
+        impl RequestAdapter for Replies {
+            fn send<'a>(&'a self, call: &'a CallRequest) -> BoxFuture<'a, Sent> {
+                assert_eq!(call.attempt, 1);
+                let reply = self.0.lock().unwrap().pop_front().expect("unexpected send");
+                Box::pin(async move { reply })
+            }
+        }
+
+        let check: &AnswerCheck<'_> = &|_| Err("unusable reply".into());
+        for (reply, reason) in [
+            (
+                Sent::Failed {
+                    reason: "outcome unknown".into(),
+                    cost: None,
+                    retryable: true,
+                },
+                "outcome unknown",
+            ),
+            (
+                Sent::Answered(Answer::new(Value::Null, None)),
+                "unusable reply",
+            ),
+        ] {
+            let replies = Replies(std::sync::Mutex::new(
+                [Sent::not_received("connection unavailable"), reply].into(),
+            ));
+            let rig = Rig::new();
+            let mut attempts = rig.attempts(None, Some(check));
+            attempts.single_attempt = true;
+            assert_eq!(
+                block_on(send_plain(&replies, &attempts)),
+                Outcome::Failed(reason.into())
+            );
+            assert!(replies.0.into_inner().unwrap().is_empty());
         }
     }
 

@@ -15,6 +15,7 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 ### Added
 
 - A [guide to generating video, music, 3D models and images from Claude Code, Codex or the terminal](docs/guide/call.md), with one-step workflows for video, music and 3D and a direct call for images.
+- Node.js applications can use `HostedCalls` to prepare and start an approved image call, then find the original result by request ID. It supports FX's built-in routes and typed application-owned provider adapters. [#174](https://github.com/gridaco/fx/issues/174)
 
 ## [0.13.0] - 2026-11-25
 

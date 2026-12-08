@@ -935,6 +935,7 @@ impl Lead<'_> {
             failures: services.events.as_ref().map(|_| &events as &dyn FailureLog),
             cancel: &services.cancel,
             backoff: Backoff::default(),
+            single_attempt: services.single_attempt,
             job: matches!(adapter, Adapter::Job(_)).then(|| {
                 collect.map_or(job_template, |record| JobRecord {
                     charged_usd: self.original_charge(record),

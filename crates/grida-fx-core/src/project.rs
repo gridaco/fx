@@ -498,7 +498,7 @@ pub fn make_planner(request: &PlanRequest, host: &mut dyn NodeHost) -> Result<Pl
         .map(|file| (absolute(cwd, file), file.clone()))
         .collect();
     let inputs = crate::inputs::bind::load_inputs(&schema, &files, flags, cwd)?;
-    complete_planner(request, loaded, schema, inputs, host)
+    complete_planner(request, loaded, schema, inputs, host, true)
 }
 
 /// Settings for one managed image generation. The prompt is literal text.
@@ -515,6 +515,38 @@ pub fn make_image_call_planner(
     request: &PlanRequest,
     call: ImageCall<'_>,
     host: &mut dyn NodeHost,
+) -> Result<Planner> {
+    image_call_planner(request, call, Project::find(&request.cwd)?, host, true)
+}
+
+/// Plans a one-shot call in the trusted caller's private directory. Its configuration is
+/// fixed to projectless defaults and the supplied routes.
+pub fn make_host_image_call_planner(
+    cwd: &Path,
+    routes: RouteTable,
+    max_usd: Option<Usd>,
+    call: ImageCall<'_>,
+) -> Result<Planner> {
+    let request = PlanRequest {
+        cwd: cwd.to_owned(),
+        builtin_routes: routes,
+        max_usd,
+        ..PlanRequest::default()
+    };
+    let project = Project {
+        root: cwd.to_owned(),
+        document: Default::default(),
+        has_file: false,
+    };
+    image_call_planner(&request, call, project, &mut crate::host::NoHost, false)
+}
+
+fn image_call_planner(
+    request: &PlanRequest,
+    call: ImageCall<'_>,
+    project: Project,
+    host: &mut dyn NodeHost,
+    read_project_lock: bool,
 ) -> Result<Planner> {
     let mut step = json!({
         "uses": "fx/image.generate@1",
@@ -545,7 +577,7 @@ pub fn make_image_call_planner(
         &request.cwd,
     )?;
     let loaded = LoadedTarget {
-        project: Project::find(&request.cwd)?,
+        project,
         workflow: LoadedWorkflow {
             document,
             workflow: Rc::new(workflow),
@@ -554,7 +586,7 @@ pub fn make_image_call_planner(
         },
         builder_takes: None,
     };
-    complete_planner(request, loaded, schema, inputs, host)
+    complete_planner(request, loaded, schema, inputs, host, read_project_lock)
 }
 
 fn complete_planner(
@@ -563,6 +595,7 @@ fn complete_planner(
     schema: Value,
     inputs: RootInputs,
     host: &mut dyn NodeHost,
+    read_project_lock: bool,
 ) -> Result<Planner> {
     let cwd = request.cwd.as_path();
     // 5. The planning project's adapters; the home, its lock, the registry.
@@ -577,7 +610,11 @@ fn complete_planner(
         workflow.source = workflow_source(&home, &workflow.path);
     }
     crate::adapters::load_declared(&mut project, host)?;
-    let locks = read_lock_at(&home.root)?;
+    let locks = if read_project_lock {
+        read_lock_at(&home.root)?
+    } else {
+        LockFile::default()
+    };
     let mut registry = Registry::new(
         home.root.clone(),
         home.document.sources.clone(),

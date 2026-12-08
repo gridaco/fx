@@ -719,6 +719,7 @@ dependencies = [
  "indexmap",
  "jsonschema",
  "rustix",
+ "serde",
  "serde_json",
  "tar",
  "tempfile",

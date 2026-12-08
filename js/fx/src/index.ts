@@ -148,6 +148,22 @@ export {
 export { FxError, type FxErrorDetails } from "./errors.js";
 export { AdapterFile, InputFile, type Output } from "./files.js";
 export {
+  HostedCalls,
+  type HostedCallsOptions,
+  type HostedCallAcceptance,
+  type HostedCallCredentials,
+  type HostedCallFailure,
+  type HostedCallForecast,
+  type HostedCallPlan,
+  type HostedCallRefusal,
+  type HostedCallResult,
+  type HostedCallStartOptions,
+  type HostedImageAdapter,
+  type HostedImageCall,
+  type HostedImageFeature,
+  type HostedImageRequest,
+} from "./hosted-calls.js";
+export {
   type BodyReturn,
   type Family,
   type FromSchema,

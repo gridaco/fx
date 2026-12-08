@@ -117,3 +117,95 @@ An interrupt before the runner takes ownership, an interrupt during output
 delivery, or a forced exit can end the command before it prints a result.
 The run-control contract governs the recorded invocation when a run already
 exists.
+
+## 5. Hosted one-shot calls
+
+A trusted application can run `grida-fx call-host` on Unix from a private
+directory it owns. The directory has no group or other permissions and stays in
+place for recovery. FX uses its ordinary inline image workflow and runner.
+This binding ignores project configuration, stored keys, and `.env`.
+
+Send one UTF-8 JSON object of at most 32 KiB on stdin, then close stdin. Each
+request has a `kind` and an `authority` of 1 to 128 ASCII letters, digits,
+underscores or hyphens. The authority is an opaque, non-credential identifier
+for the approved funding scope. Reusing it means the same authority.
+
+- `prepare` also takes a `call` with a nonblank literal `prompt` of up to
+  8 KiB, `route`, and optional `background` and `size` as in §1. FX returns
+  the exact route, forecast and `plan_id` without dispatching work or creating a
+  run. Ready setup returns `status: "planned"`. When setup is missing, the
+  forecast and plan also accompany `setup: "required"` and `setup_required`.
+- `start` takes the same `call`, its `plan_id`, the approved `max_usd` as a
+  decimal string and a `request_id` of 32 lowercase hexadecimal characters.
+  FX checks the plan and requires a ceiling at least as high as the forecast.
+  The ceiling governs FX admission and accounting. A provider-side spending
+  cap comes from the selected funding account or its adapter.
+  It reserves the request ID against the authority, plan, request and ceiling.
+  An identical retry observes that reservation. A change to any of those
+  approved values refuses with `request_conflict`. Each new request ID is a
+  distinct generation with a fresh cache identity.
+- `status` takes the `request_id` and reads the corresponding reservation for
+  the supplied authority without connecting to the adapter. An unknown ID or
+  different authority reports `request_unknown`.
+
+The `route` has two forms:
+
+- A qualified `model@provider` string selects an exact entry in FX's built-in
+  `image.generate` route table. FX uses that entry's price and synchronous
+  API-key adapter at its built-in endpoint. The application supplies the
+  selected provider's [API-key environment variable](providers.md#1-keys-and-endpoints)
+  to the FX subprocess. Its `authority` must refer to the funding account
+  associated with that credential throughout preparation and execution. FX
+  reads only the selected provider's key and uses the built-in route and
+  endpoint without fetching provider model metadata. The hosted HTTP transport
+  uses a direct connection and bundled TLS roots. `setup: "configured"`
+  reports a locally configured key. Account validity, balance, and entitlement
+  are checked by the provider at execution. `GRIDA_FX_NETWORK=off` prevents
+  dispatch. Built-in routes relying on a signed-in local runtime require a
+  separate host authority contract.
+- A [routes/v1](schemas/fx-routes-v1.schema.json) entry and `call.adapter_version`
+  select an application-owned request adapter. The entry serves
+  `image.generate` with a qualified `model@provider` and a forecast. The model
+  has up to 256 ASCII letters, digits, dots, underscores, hyphens, slashes or
+  colons. The entry has no `extends`. FX supplies `host#adapter` and the
+  declared version for its adapter identity. A successful declaration check
+  reports `setup: "verified"`.
+
+The peer listens on `adapter.sock` relative to the private working directory
+by default. `prepare` and `start` can instead take `adapter_socket`, an
+absolute path in a canonical directory with the same owner and private
+permissions. The application can use a short-lived socket directory while
+keeping durable state in place. The application keeps each peer connection
+bound to the approved authority, owns provider access, and keeps the peer
+offline when it sets `GRIDA_FX_NETWORK=off`. FX checks that the connected peer
+has the scope directory's owner.
+
+The peer uses the existing framed JSON-RPC
+[adapter protocol](protocol.md#58-adapters).
+The first request is `adapter.load` for
+`{ "path": "host", "attribute": "adapter" }`. The peer verifies its own setup
+and answers with the specified version, `{ "image.generate": "request" }` as
+its capabilities, and an empty source closure. FX allows up to five seconds
+for the connection and declaration check. The peer implements
+`adapter.send`, `shutdown` and `exit`. FX provides no `fetch` grant.
+No request, route, adapter response or diagnostic carries credentials.
+An adapter that can definitively decline before sending uses the existing `refused` outcome. `not_received` means no work
+reached the provider and permits resends within the same attempt. FX does not
+start a new paid attempt after a failed or rejected response.
+
+Stdout is one compact JSON object per line. Once the run identity is durable
+and before any paid dispatch, FX emits `fx-host-call-accepted-v1` with
+`request_id`, `run`, `invocation_id` and the one-based `attempt`. Acceptance
+survives a closed stdout pipe. The final `fx-host-call-result-v1` has the
+ordinary call result members plus `request_id`, `plan_id`, `attempt` and
+`setup` (null when unavailable). The run and artifact paths are relative to
+the scope directory. A successful artifact is the verified image under
+`.fx/host-calls/<request_id>/run/outputs/`.
+
+If the final response is lost, a lookup can return the same run and original
+artifact. A reservation without a confirmed result reports `uncertain`.
+Cancellation after possible dispatch also reports `uncertain` when no
+provider result is known. `charged_usd` is the FX ledger's settled amount
+when available. An unconfirmed failure, including a failed reply
+without proof of non-delivery, is never a reason to dispatch the reservation
+again. Hosted job submission and collection are outside this version.

@@ -1,5 +1,17 @@
 //! The in-memory one-step image workflow (spec/call.md).
 
+#[cfg(unix)]
+pub mod host;
+
+#[cfg(not(unix))]
+pub mod host {
+    pub fn run() -> Result<u8, grida_fx_core::Error> {
+        Err(grida_fx_core::Error::usage(
+            "hosted calls require Unix sockets",
+        ))
+    }
+}
+
 use super::planning::{amount, working_directory};
 use super::run::{INTERRUPTED, StandInSource, start_engine};
 use crate::cli::CallArgs;
@@ -31,7 +43,7 @@ pub fn run(args: &CallArgs) -> Result<u8, Error> {
         Err(error) => return Err(error),
     };
     if args.json {
-        print_json(&report.document(args));
+        print_json(&report.document(&args.capability, args.stand_in.is_some()));
     } else {
         report.print();
     }
@@ -94,10 +106,7 @@ fn execute(args: &CallArgs, report: &mut Report) -> Result<u8, Error> {
         return Ok(1);
     }
     if args.fresh {
-        let mut random = [0_u8; 16];
-        getrandom::fill(&mut random)
-            .map_err(|_| Error::internal("cannot create a fresh call identity"))?;
-        planner.fresh_id = Some(random.iter().map(|byte| format!("{byte:02x}")).collect());
+        planner.fresh_id = Some(fresh_id()?);
     }
     let prepared =
         crate::models::prepare(&mut planner, &mut host, None, false, stand_in.is_none())?;
@@ -114,6 +123,13 @@ fn execute(args: &CallArgs, report: &mut Report) -> Result<u8, Error> {
     );
     crate::engine::shutdown(&runtime, &engine);
     ran
+}
+
+fn fresh_id() -> Result<String, Error> {
+    let mut random = [0_u8; 16];
+    getrandom::fill(&mut random)
+        .map_err(|_| Error::internal("cannot create a fresh call identity"))?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn run_prepared(
@@ -357,11 +373,11 @@ impl Report {
         }
     }
 
-    fn document(&self, args: &CallArgs) -> Value {
+    fn document(&self, capability: &str, stand_in: bool) -> Value {
         json!({
             "kind": "fx-call-result-v1",
             "status": self.status,
-            "capability": args.capability,
+            "capability": capability,
             "route": self.route,
             "cache": self.cache,
             "run": self.run,
@@ -375,7 +391,7 @@ impl Report {
                 value["unpriced_calls"] = Value::from(estimate.unpriced_calls);
                 value
             }),
-            "stand_in": args.stand_in.is_some(),
+            "stand_in": stand_in,
             "error": self.error,
         })
     }

@@ -98,6 +98,8 @@ pub enum Verb {
     ViewerRun,
     /// invoke one managed capability without authoring a workflow
     Call(CallArgs),
+    #[command(hide = true)]
+    CallHost,
     /// draw the next take of one step of a run
     Reroll(RerollArgs),
     /// use one take of a step of a run from now on
@@ -844,6 +846,7 @@ pub fn main(argv: Vec<OsString>) -> ExitCode {
             | Verb::Rerun(_)
             | Verb::ViewerRun
             | Verb::Call(CallArgs { dry_run: false, .. })
+            | Verb::CallHost
     ) {
         crate::interrupt::expect_runner();
     }
@@ -947,6 +950,7 @@ fn dispatch(verb: Verb, rest: Vec<String>) -> Result<u8, Error> {
         Verb::Rerun(args) => verbs::resume::rerun(&args),
         Verb::ViewerRun => verbs::viewer_run::child(),
         Verb::Call(args) => verbs::call::run(&args),
+        Verb::CallHost => verbs::call::host::run(),
         Verb::Reroll(args) => verbs::takes::reroll(&args),
         Verb::Pick(args) => verbs::takes::pick(&args),
         Verb::Takes(args) => verbs::takes::takes(&args),

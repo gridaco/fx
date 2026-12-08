@@ -424,6 +424,7 @@ fn plan_and_run(
         wait_for_answers: args.wait_for_answers,
         require_estimates: args.require_estimates,
         recover: args.recover,
+        single_attempt: false,
         folder: folder.clone(),
         label: label.clone(),
         name: allocation

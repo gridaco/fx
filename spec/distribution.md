@@ -89,6 +89,11 @@ A host:
 The `fx` branch of the stand-in host, [fixtures/host/grida](../fixtures/host/grida/), is the
 reference for these five rules; `grida`'s launcher carries the same lines.
 
+Node.js applications can use [`HostedCalls`](sdk.md#one-shot-image-calls) from
+`@grida/fx` on Unix. The SDK resolves the pinned executable and implements the
+versioned [engine binding](call.md#5-hosted-one-shot-calls), including its private
+adapter connection. The launcher contract above continues to govern `grida fx`.
+
 ## 4. Versions and releases
 
 FX is versioned and released on its own ([RELEASING.md](../RELEASING.md)). A Grida release that

@@ -219,6 +219,7 @@ impl Rig {
             failures: None,
             cancel: &self.cancel,
             backoff: Backoff::default(),
+            single_attempt: false,
             job: None,
             check: engine_check(&capability),
         }
