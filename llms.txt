@@ -21,7 +21,7 @@ an icon, check its transparency with local code, and deliver the accepted PNG.
   [choose a route and provider](#routes-and-providers).
 - **Work with a run.** See [run, inspect and recover](#running),
   [viewer and SDK access](#viewer-and-sdks) and [troubleshooting](#when-something-fails).
-- **Generate one image from Node.js.** [Prepare an approved call and retrieve its result by request ID](https://github.com/gridaco/fx/blob/main/js/fx/README.md#one-shot-image-calls).
+- **Generate one image from Node.js.** [Preview one call and retrieve its approved result by request ID](https://github.com/gridaco/fx/blob/main/js/fx/README.md#one-shot-image-calls).
 - **Look up details.** Use the [guide index](https://github.com/gridaco/fx/blob/main/docs/guide/README.md)
   for tasks and the [spec index](https://github.com/gridaco/fx/blob/main/spec/README.md) for contracts.
 
