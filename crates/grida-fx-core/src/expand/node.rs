@@ -863,19 +863,7 @@ impl Expander<'_> {
         self.selecting = outer;
         self.with_entry_value(resolved, name, &at, selecting, value, gathering);
         if let Some(port) = spec.inputs.get(name) {
-            let typed_outputs: Vec<_> = reads
-                .iter()
-                .filter(|id| {
-                    self.instances.get(*id).is_some_and(|instance| {
-                        matches!(
-                            instance.uses.as_str(),
-                            "fx/image.generate@2" | "fx/image.decompose@1"
-                        )
-                    })
-                })
-                .filter_map(|id| self.env.results.get(id))
-                .flat_map(|result| result.outputs.values())
-                .collect();
+            let typed_outputs = self.typed_image_outputs(&reads);
             if let Some(message) = incompatible_input(&gathering.values[name], port, &typed_outputs)
             {
                 self.problem(&at, message);
@@ -884,6 +872,31 @@ impl Expander<'_> {
         gathering.reads.extend(reads);
         gathering.bindings.extend(bindings);
         gathering.interfaces.extend(interfaces);
+    }
+
+    /// A completed select can forward files from another select or a typed image node.
+    fn typed_image_outputs(&self, reads: &BTreeSet<String>) -> Vec<&Val> {
+        let mut todo: Vec<_> = reads.iter().collect();
+        let mut seen = BTreeSet::new();
+        let mut outputs = Vec::new();
+        while let Some(id) = todo.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(instance) = self.instances.get(id) else {
+                continue;
+            };
+            match instance.uses.as_str() {
+                "fx/image.generate@2" | "fx/image.decompose@1" => {
+                    if let Some(result) = self.env.results.get(id) {
+                        outputs.extend(result.outputs.values());
+                    }
+                }
+                _ if instance.ty.is_select() => todo.extend(&instance.reads),
+                _ => {}
+            }
+        }
+        outputs
     }
 
     /// `{type} has no input or setting {name}` at `<w>.with.<name>`.
@@ -1117,7 +1130,12 @@ fn incompatible_input(value: &Val, port: &Port, typed_outputs: &[&Val]) -> Optio
     let check = |kind: &str, shape: Shape| {
         let kind_matches =
             port.kind == "file" || port.kind == kind || port.kind == crate::kinds::family(kind);
-        if kind_matches && shape == port.shape {
+        let shape_matches = shape == port.shape
+            || matches!(
+                (shape, port.shape),
+                (Shape::One, Shape::List) | (Shape::List, Shape::Keyed)
+            );
+        if kind_matches && shape_matches {
             return None;
         }
         let shape = match shape {
@@ -1133,8 +1151,10 @@ fn incompatible_input(value: &Val, port: &Port, typed_outputs: &[&Val]) -> Optio
     match value {
         Val::File(file) if is_typed_output(file, typed_outputs) => check(&file.kind, Shape::One),
         Val::Pending(pending) => match &pending.kind {
-            Some(PendingKind::File(PendingFileKind::One(kind))) => check(kind, Shape::One),
-            Some(PendingKind::File(PendingFileKind::List(kind))) => check(kind, Shape::List),
+            Some(PendingKind::File(kind) | PendingKind::Selection(kind)) => match kind {
+                PendingFileKind::One(kind) => check(kind, Shape::One),
+                PendingFileKind::List(kind) => check(kind, Shape::List),
+            },
             _ => None,
         },
         Val::List(items) => items.iter().find_map(|item| {
@@ -1143,9 +1163,16 @@ fn incompatible_input(value: &Val, port: &Port, typed_outputs: &[&Val]) -> Optio
         Val::Object(items) => items.values().find_map(|item| {
             incompatible_item(item, typed_outputs, |kind| check(kind, Shape::Keyed))
         }),
-        Val::Collection(collection) => collection.items.iter().find_map(|(_, item)| {
-            incompatible_item(item, typed_outputs, |kind| check(kind, Shape::Keyed))
-        }),
+        Val::Collection(collection) => {
+            let shape = if port.shape == Shape::List {
+                Shape::List
+            } else {
+                Shape::Keyed
+            };
+            collection.items.iter().find_map(|(_, item)| {
+                incompatible_item(item, typed_outputs, |kind| check(kind, shape))
+            })
+        }
         _ => None,
     }
 }
@@ -1158,7 +1185,10 @@ fn incompatible_item(
     match value {
         Val::File(file) if is_typed_output(file, typed_outputs) => check(&file.kind),
         Val::Pending(pending) => match &pending.kind {
-            Some(PendingKind::File(PendingFileKind::One(kind))) => check(kind),
+            Some(
+                PendingKind::File(PendingFileKind::One(kind))
+                | PendingKind::Selection(PendingFileKind::One(kind)),
+            ) => check(kind),
             _ => None,
         },
         _ => None,

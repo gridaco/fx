@@ -222,7 +222,10 @@ impl Expander<'_> {
             let kind = match with.get("image") {
                 Some(Val::File(file)) => Some(file.kind.as_str()),
                 Some(Val::Pending(pending)) => match &pending.kind {
-                    Some(PendingKind::File(PendingFileKind::One(kind))) => Some(*kind),
+                    Some(
+                        PendingKind::File(PendingFileKind::One(kind))
+                        | PendingKind::Selection(PendingFileKind::One(kind)),
+                    ) => Some(*kind),
                     _ => None,
                 },
                 _ => None,

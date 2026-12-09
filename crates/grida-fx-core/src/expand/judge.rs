@@ -58,8 +58,8 @@ pub(crate) enum Chosen {
     Value(Val),
 }
 
-/// Image generation formats supply an exact kind per instance. Decomposition declares an
-/// ordered PNG list. Leave legacy and user-defined output annotations as they were.
+/// Image generation supplies an exact kind and decomposition supplies an ordered PNG list.
+/// A select can forward that kind when every viable candidate promises the same one.
 fn output_kinds(instance: &Instance) -> Option<PendingKind> {
     let kinds = match instance.uses.as_str() {
         "fx/image.generate@2" => {
@@ -76,6 +76,23 @@ fn output_kinds(instance: &Instance) -> Option<PendingKind> {
             kinds
         }
         "fx/image.decompose@1" => IndexMap::from([("layers", PendingFileKind::List("image/png"))]),
+        _ if instance.ty.is_select() => {
+            let Val::List(candidates) = instance.with.get("first_of")? else {
+                return None;
+            };
+            let mut kinds = candidates.iter().filter_map(|candidate| match candidate {
+                Val::Missing | Val::Null | Val::Failed(_) => None,
+                Val::Pending(pending) => Some(match pending.kind {
+                    Some(PendingKind::File(kind) | PendingKind::Selection(kind)) => Some(kind),
+                    _ => None,
+                }),
+                _ => Some(None),
+            });
+            let kind = kinds.next().flatten()?;
+            return kinds
+                .all(|candidate| candidate == Some(kind))
+                .then_some(PendingKind::Selection(kind));
+        }
         _ => return None,
     };
     Some(PendingKind::Outputs(kinds))

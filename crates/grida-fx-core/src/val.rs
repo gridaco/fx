@@ -155,6 +155,7 @@ pub struct Pending {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PendingKind {
     Outputs(IndexMap<&'static str, PendingFileKind>),
+    Selection(PendingFileKind),
     File(PendingFileKind),
 }
 
@@ -203,6 +204,7 @@ impl Pending {
     pub(crate) fn output_member(&self, name: &str) -> Option<PendingKind> {
         match &self.kind {
             Some(PendingKind::Outputs(fields)) => fields.get(name).copied().map(PendingKind::File),
+            Some(PendingKind::Selection(kind)) => Some(PendingKind::File(*kind)),
             _ => None,
         }
     }

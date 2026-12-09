@@ -156,6 +156,16 @@ fn cases_module(root: &std::path::Path) -> ModuleDescription {
                 false,
             ),
         ),
+        (
+            "keyed_pngs",
+            type_spec(
+                "keyed_pngs",
+                json!({"images": "image/png{}"}),
+                json!({}),
+                json!({}),
+                false,
+            ),
+        ),
         ("paid", paid),
     ];
     ModuleDescription::Described {
@@ -524,6 +534,112 @@ steps:
     assert_eq!(
         problems(&project.expand(&workflow)),
         ["consumer.with.images: input expects image/png[], got image/gif[]"],
+    );
+}
+
+#[test]
+fn selected_images_retain_their_kind_before_and_after_execution() {
+    let mut project = Project::new();
+    project.routes.push_str(
+        "  - { capability: image.generate, route: motion@acme, features: [gif_output, png_output] }\n",
+    );
+    let workflow = r#"fx: workflow/v1
+id: case
+title: Case
+steps:
+  draw:
+    uses: fx/image.generate@2
+    route: motion@acme
+    with: { prompt: Draw a kite, output_format: gif }
+  pick:
+    uses: fx/select@1
+    with: { first_of: ['${{ steps.draw.outputs.image }}'] }
+  consumer:
+    uses: ./nodes/cases.py#png
+    with: { image: '${{ steps.pick.outputs.value }}' }
+"#;
+    let bad = ["consumer.with.image: input expects image/png, got image/gif"];
+    assert_eq!(problems(&project.expand(workflow)), bad);
+    let png = workflow.replace("output_format: gif", "output_format: png");
+    assert!(project.expand(&png).problems.is_empty());
+
+    project.file("fallback.png", b"fixture bytes");
+    let with_fallback = workflow
+        .replace(
+            "first_of: ['${{ steps.draw.outputs.image }}']",
+            "first_of: ['${{ steps.draw.outputs.image }}', '${{ inputs.fallback }}']",
+        )
+        .replace(
+            "title: Case\n",
+            "title: Case\ninputs: { fallback: { type: file, kind: image/png } }\n",
+        );
+    project
+        .inputs
+        .insert("fallback".into(), Val::Str("fallback.png".into()));
+    let expanded = project.expand(&with_fallback);
+    assert!(expanded.problems.is_empty(), "{:?}", problems(&expanded));
+
+    let mut gif = image("animation");
+    if let Val::File(file) = &mut gif {
+        file.kind = "image/gif".into();
+        file.name = "image.gif".into();
+    }
+    project.result("draw#1", made(&[("image", gif.clone())], json!({})));
+    project.result("pick#1", made(&[("value", gif)], json!({"chosen": 0})));
+    assert_eq!(problems(&project.expand(workflow)), bad);
+    assert_eq!(problems(&project.expand(&with_fallback)), bad);
+}
+
+#[test]
+fn typed_images_keep_the_file_conversions_used_by_staging() {
+    let mut project = Project::new();
+    project
+        .routes
+        .push_str("  - { capability: image.decompose, route: layers@acme }\n");
+    let workflow = r#"fx: workflow/v1
+id: case
+title: Case
+steps:
+  draw:
+    uses: fx/image.generate@2
+    with: { prompt: Draw a kite }
+  list:
+    uses: ./nodes/cases.py#pngs
+    with: { images: '${{ steps.draw.outputs.image }}' }
+  keyed:
+    uses: ./nodes/cases.py#keyed_pngs
+    with: { images: ['${{ steps.draw.outputs.image }}'] }
+  repeated:
+    for_each: [copy]
+    key: ${{ item }}
+    uses: fx/image.generate@2
+    with: { prompt: Draw the same kite }
+  collected:
+    uses: ./nodes/cases.py#pngs
+    with: { images: '${{ steps.repeated.*.outputs.image }}' }
+  split:
+    uses: fx/image.decompose@1
+    route: layers@acme
+    with: { image: '${{ steps.draw.outputs.image }}' }
+  plates:
+    uses: ./nodes/cases.py#keyed_pngs
+    with: { images: '${{ steps.split.outputs.layers }}' }
+"#;
+    let pending = project.expand(workflow);
+    assert!(pending.problems.is_empty(), "{:?}", problems(&pending));
+    drew(&mut project, "draw#1");
+    drew(&mut project, "repeated['copy']#1");
+    let layers = Val::List(vec![image("background"), image("kite")]);
+    project.result("split#1", made(&[("layers", layers)], json!({})));
+    let completed = project.expand(workflow);
+    assert!(completed.problems.is_empty(), "{:?}", problems(&completed));
+    let bad_shape = workflow.replace(
+        "uses: ./nodes/cases.py#keyed_pngs\n    with: { images: [",
+        "uses: ./nodes/cases.py#png\n    with: { image: [",
+    );
+    assert_eq!(
+        problems(&project.expand(&bad_shape)),
+        ["keyed.with.image: input expects image/png, got image/png[]"]
     );
 }
 
