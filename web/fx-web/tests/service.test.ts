@@ -82,6 +82,26 @@ describe("project route and artifact boundary", () => {
     expect(parseViewerRun(run("/api"))).toEqual(run("/api"));
   });
 
+  test("SVG uses its companion PNG on the canvas and GIF is previewable itself", () => {
+    const recorded = run();
+    const node = recorded.nodes[0];
+    const artifact = recorded.artifacts[0];
+    const svg = { ...artifact, kind: "image/svg+xml", name: "design.svg" };
+    node.outputs = { image: { file: svg } };
+    recorded.artifacts = [svg];
+    expect(canvasGraph(parseViewerRun(recorded, apiBase), null, apiBase).nodes[0].preview).toBeUndefined();
+
+    const png = { ...artifact, digest: "d".repeat(64), url: `${apiBase}/artifacts/${"d".repeat(64)}` };
+    node.outputs.preview = { file: png };
+    recorded.artifacts.push(png);
+    expect(canvasGraph(parseViewerRun(recorded, apiBase), null, apiBase).nodes[0].preview?.digest).toBe(png.digest);
+
+    const gif = { ...artifact, kind: "image/gif", name: "animation.gif" };
+    node.outputs = { image: { file: gif } };
+    recorded.artifacts = [gif];
+    expect(canvasGraph(parseViewerRun(recorded, apiBase), null, apiBase).nodes[0].preview?.digest).toBe(gif.digest);
+  });
+
   test("catalog links must match their project, kind and entry identity", () => {
     expect(parseServiceIndex(catalog())).toEqual(catalog());
     for (const url of ["javascript:alert(1)", "https://example.invalid/", "/", runUrl.replace(project, id),

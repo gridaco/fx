@@ -26,10 +26,10 @@
 
 use super::frame::{ExpId, ExpKind, FrameId};
 use super::scope::ViewData;
-use super::{Expander, ResultStatus, State, instance_id};
+use super::{Expander, Instance, ResultStatus, State, instance_id};
 use crate::docs::workflow::{KeepBest, OnReject, Pick, Regeneration, Step, TakesMax, Then};
 use crate::expr::ExprError;
-use crate::val::{Pending, Val, Verdict};
+use crate::val::{Pending, PendingFileKind, PendingKind, Val, Verdict};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -56,6 +56,46 @@ impl What {
 pub(crate) enum Chosen {
     Instance(String),
     Value(Val),
+}
+
+/// Image generation supplies an exact kind and decomposition supplies an ordered PNG list.
+/// A select can forward that kind when every viable candidate promises the same one.
+fn output_kinds(instance: &Instance) -> Option<PendingKind> {
+    let kinds = match instance.uses.as_str() {
+        "fx/image.generate@2" => {
+            let format = super::bind::output_format(instance.with.get("output_format"))
+                .ok()
+                .flatten();
+            let mut kinds = IndexMap::new();
+            if let Some(format) = format {
+                kinds.insert("image", PendingFileKind::One(format.mime()));
+            }
+            if matches!(format, None | Some(crate::image_format::ImageFormat::Svg)) {
+                kinds.insert("preview", PendingFileKind::One("image/png"));
+            }
+            kinds
+        }
+        "fx/image.decompose@1" => IndexMap::from([("layers", PendingFileKind::List("image/png"))]),
+        _ if instance.ty.is_select() => {
+            let Val::List(candidates) = instance.with.get("first_of")? else {
+                return None;
+            };
+            let mut kinds = candidates.iter().filter_map(|candidate| match candidate {
+                Val::Missing | Val::Null | Val::Failed(_) => None,
+                Val::Pending(pending) => Some(match pending.kind {
+                    Some(PendingKind::File(kind) | PendingKind::Selection(kind)) => Some(kind),
+                    _ => None,
+                }),
+                _ => Some(None),
+            });
+            let kind = kinds.next().flatten()?;
+            return kinds
+                .all(|candidate| candidate == Some(kind))
+                .then_some(PendingKind::Selection(kind));
+        }
+        _ => return None,
+    };
+    Some(PendingKind::Outputs(kinds))
 }
 
 /// What a rejection does, after every rejecting judge is considered (fail > skip > continue).
@@ -570,10 +610,20 @@ impl Expander<'_> {
             Chosen::Instance(id) => id,
             Chosen::Value(Val::Pending(pending)) => {
                 let token = json!({"of": pending.token, "what": what.as_str()});
-                return Ok(Val::Pending(Box::new(Pending::new(
-                    pending.refs.clone(),
-                    &token,
-                ))));
+                let mut result = Pending::new(pending.refs.clone(), &token);
+                if what == What::Outputs {
+                    let mut candidates = self
+                        .exp(exp)
+                        .instances
+                        .iter()
+                        .map(|id| self.instances.get(id).and_then(output_kinds));
+                    if let Some(Some(first)) = candidates.next()
+                        && candidates.all(|candidate| candidate.as_ref() == Some(&first))
+                    {
+                        result.kind = Some(first);
+                    }
+                }
+                return Ok(Val::Pending(Box::new(result)));
             }
             Chosen::Value(Val::Failed(id)) => {
                 self.trace_result(&id, what);
@@ -607,7 +657,11 @@ impl Expander<'_> {
                 "result": chosen.identity.clone().unwrap_or_else(|| id.clone()),
                 "what": what.as_str(),
             });
-            return Ok(Val::Pending(Box::new(Pending::new(refs, &token))));
+            let mut result = Pending::new(refs, &token);
+            if what == What::Outputs {
+                result.kind = output_kinds(chosen);
+            }
+            return Ok(Val::Pending(Box::new(result)));
         };
         let ty = Rc::clone(&chosen.ty);
         self.read(&id);

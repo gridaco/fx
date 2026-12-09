@@ -1,9 +1,7 @@
-"""Writes and checks crates/grida-fx-providers/routes/models.json, the Grida Models facts that FX's
-built-in routes use (spec/providers.md section 3).
+"""Write and check crates/grida-fx-providers/routes/models.json (spec/providers.md section 3).
 
-Grida Models (https://github.com/gridaco/models) is used when FX is built, never when it runs: FX
-pins one release, keeps this projection of it, and crates/grida-fx-providers/tests/models.rs holds
-the built-in route table to it. The full release is never committed.
+FX pins a Grida Models release (https://github.com/gridaco/models) and stores a projection for
+crates/grida-fx-providers/tests/models.rs to check the built-in route table.
 
 Run from the repository root:
 
@@ -11,11 +9,11 @@ Run from the repository root:
     uv run --project python python tools/make_models.py --check               # offline
 
 Writing downloads four assets of the release from GitHub (``--from <dir>`` reads them from a
-folder instead): ``SHA256SUMS``, ``manifest.json``, ``models.v1.json`` and
-``models.v1.schema.json``. Each must match its line of ``SHA256SUMS``, the manifest must name the
-release and agree with both files, and ``models.v1.json`` must validate against the schema (draft
-2020-12) and name its ``$id``. ``--release`` must be RELEASE, the pin: moving the pin is a change
-to this file and a new projection.
+folder instead): ``SHA256SUMS``, ``manifest.json``, ``models.v2.json`` and
+``models.v2.schema.json``. The manifest, catalog and schema must match their checksums.
+The manifest must name the release and agree with both JSON assets. The catalog must validate
+against the schema (draft 2020-12) and name its ``$id``. To move the pin, change RELEASE and
+regenerate the projection.
 
 The projection is ``{"source", "routes"}``. ``source`` names the repository, release, asset, its
 bytes and SHA-256, the schema's ``$id`` and the data's license. ``routes`` has one member per
@@ -59,14 +57,14 @@ OUT = ROUTES_DIR / "models.json"
 SPEC = REPO / "spec" / "providers.md"
 
 REPOSITORY = "https://github.com/gridaco/models"
-RELEASE = "v1.20261014.1"
-ASSET = "models.v1.json"
-SCHEMA_ASSET = "models.v1.schema.json"
+RELEASE = "v2.20261209.0"
+ASSET = "models.v2.json"
+SCHEMA_ASSET = "models.v2.schema.json"
 SUMS = "SHA256SUMS"
 MANIFEST = "manifest.json"
 # The manifest names files by their catalogue path.
 MANIFEST_NAMES = {ASSET: "models.json", SCHEMA_ASSET: "schemas/models.schema.json"}
-SCHEMA_ID = "https://grida.co/schemas/ai-model-facts-v1.json"
+SCHEMA_ID = "https://grida.co/schemas/ai-model-facts-v2.json"
 LICENSE = "MIT"
 MAX_ASSET_BYTES = 32 * 1024 * 1024
 
@@ -309,7 +307,7 @@ def fetch(tag: str, name: str, folder: Path | None) -> bytes:
 
 
 def verified(tag: str, folder: Path | None) -> tuple[bytes, dict[str, Any], dict[str, Any]]:
-    """The release's models.v1.json bytes, parsed, and its schema, each verified."""
+    """Return the verified catalog bytes, parsed catalog, and schema."""
 
     sums: dict[str, str] = {}
     for line in fetch(tag, SUMS, folder).decode("utf-8").splitlines():

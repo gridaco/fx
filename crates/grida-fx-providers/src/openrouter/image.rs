@@ -107,7 +107,7 @@ impl OpenRouterImages {
         {
             return Err(not_served(call));
         }
-        crate::capabilities::check_request(&route.capability, &call.request)?;
+        crate::checks::png_image_request(call)?;
         let credential = self.client.credential()?;
         let options = wire::provider_options(call, OWNED)?;
 

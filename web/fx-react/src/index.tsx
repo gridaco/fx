@@ -72,6 +72,7 @@ export function ArtifactPreview({ artifact, poster, externalFiles, renderJson }:
   </div>;
   const url = artifact.url;
   const target = artifactFileTarget(artifact);
+  if (artifact.kind === "image/svg+xml") return <ExternalFileLink target={target} controller={externalFiles} download={artifactDownloadName(artifact)} className="fx-value-note hover:text-zinc-800">Download SVG</ExternalFileLink>;
   const open = <ExternalFileLink target={target} controller={externalFiles} className="fx-value-note hover:text-zinc-800">{name} ↗</ExternalFileLink>;
   if (artifact.kind === "model/gltf-binary") return <VisualPreview key={artifact.digest}><ModelPreview artifact={artifact} externalFiles={externalFiles} /></VisualPreview>;
   if (artifact.kind.startsWith("model/")) return <div className="fx-value-stack">

@@ -98,10 +98,11 @@ use super::pacing::{Admission, Slot};
 use crate::engine::Cancel;
 use crate::events::{CallAttemptFailure, CallAttemptOutcome};
 use crate::ledger::{Hold, Ledger, NotReserved, Refusal, Scopes};
-use crate::store::records::{JobRecord, JobState};
+use crate::store::records::{FileEntry, JobRecord, JobState};
 use crate::store::{Store, StoreError};
 use grida_fx_core::money::Usd;
 use grida_fx_protocol::{AdapterDiagnostic, DiagnosticPhase, DiagnosticSource};
+use grida_fx_providers::adapter::AnsweredFile;
 use grida_fx_providers::redact::Redactor;
 use grida_fx_providers::{
     Answer, BoxFuture, CallRequest, Collected, LongJob, RequestAdapter, Sent, Submitted,
@@ -242,6 +243,7 @@ pub trait Waits: Send + Sync {
 
 /// Persists failed exchanges while the retry owner still knows which attempt made them.
 pub trait FailureLog: Send + Sync {
+    fn retain_preview(&self, preview: &AnsweredFile) -> Result<FileEntry, String>;
     fn failed(&self, failure: CallAttemptFailure) -> Result<(), String>;
 }
 
@@ -332,6 +334,9 @@ struct FailureContext<'a> {
     send: Option<u32>,
 }
 
+pub(crate) const MISSING_SVG: &str =
+    "the response contains a PNG preview without the requested SVG";
+
 impl FailureContext<'_> {
     fn record(
         &self,
@@ -339,6 +344,17 @@ impl FailureContext<'_> {
         reason: &str,
         charged_usd: Option<Usd>,
         retryable: bool,
+    ) -> Result<(), String> {
+        self.record_with_preview(outcome, reason, charged_usd, retryable, None)
+    }
+
+    fn record_with_preview(
+        &self,
+        outcome: CallAttemptOutcome,
+        reason: &str,
+        charged_usd: Option<Usd>,
+        retryable: bool,
+        preview: Option<&AnsweredFile>,
     ) -> Result<(), String> {
         let Some(log) = self.attempts.failures else {
             return Ok(());
@@ -358,7 +374,21 @@ impl FailureContext<'_> {
             diagnostic,
             charged_usd,
             retryable,
+            preview: preview.map(|file| log.retain_preview(file)).transpose()?,
         })
+    }
+
+    fn missing_svg(&self, preview: &AnsweredFile, charged: Option<Usd>) -> Outcome {
+        match self.record_with_preview(
+            CallAttemptOutcome::Failed,
+            MISSING_SVG,
+            charged,
+            false,
+            Some(preview),
+        ) {
+            Ok(()) => Outcome::Failed(MISSING_SVG.into()),
+            Err(error) => Outcome::Unrecorded(error),
+        }
     }
 
     fn summarize(&self, reason: &str) -> String {
@@ -465,6 +495,10 @@ async fn plain(
             }
             Some(Sent::Answered(answer)) => {
                 let cost = answer.cost;
+                if grida_fx_providers::checks::svg_preview_only(&call, &answer) {
+                    let charged = attempts.settle(hold, cost);
+                    return failure.missing_svg(&answer.files["preview"], Some(charged));
+                }
                 match attempts.accept(&call, answer, |call, answer| adapter.check(call, answer)) {
                     Ok(answer) => {
                         let charged = attempts.settle(hold, cost);
@@ -750,7 +784,8 @@ fn finish_collection(
 ) -> Outcome {
     let cost = match &collected {
         Collect::Answered(answer) => answer.cost,
-        Collect::Incomplete { cost, .. }
+        Collect::PreviewOnly { cost, .. }
+        | Collect::Incomplete { cost, .. }
         | Collect::Ended { cost, .. }
         | Collect::Undetermined { cost, .. }
         | Collect::Unavailable { cost, .. } => *cost,
@@ -759,7 +794,7 @@ fn finish_collection(
     let charged = hold.map(|hold| failure.attempts.settle(hold, cost));
     let state = match &collected {
         Collect::Answered(_) | Collect::Incomplete { .. } => JobState::Recoverable,
-        Collect::Unavailable { .. } => JobState::Unavailable,
+        Collect::PreviewOnly { .. } | Collect::Unavailable { .. } => JobState::Unavailable,
         Collect::Undetermined { .. } if fields.state == JobState::Recoverable => {
             JobState::Unavailable
         }
@@ -778,6 +813,7 @@ fn finish_collection(
         let keep_handle =
             state != JobState::Settled || matches!(collected, Collect::Undetermined { .. });
         let note = match &collected {
+            Collect::PreviewOnly { .. } => Some(MISSING_SVG.into()),
             Collect::Incomplete { reason, .. }
             | Collect::Unavailable { reason, .. }
             | Collect::Undetermined { reason, .. }
@@ -805,6 +841,7 @@ fn finish_collection(
     }
     let (outcome, reason) = match collected {
         Collect::Cancelled => return Outcome::Cancelled,
+        Collect::PreviewOnly { preview, .. } => return failure.missing_svg(&preview, charged),
         Collect::Answered(answer) => {
             return Outcome::Answered {
                 answer,
@@ -831,6 +868,11 @@ fn finish_collection(
 /// What one collect came to, its answer checked.
 enum Collect {
     Answered(Answer),
+    /// A completed SVG job whose provider returned only a validated raster preview.
+    PreviewOnly {
+        preview: AnsweredFile,
+        cost: Option<Usd>,
+    },
     /// The provider finished and its result could not be collected or accepted.
     Incomplete {
         reason: String,
@@ -875,8 +917,17 @@ async fn collect_once(
     match collected {
         None => Collect::Cancelled,
         Some(Collected::Diagnosed(..)) => unreachable!("diagnostic separated above"),
-        Some(Collected::Answered(answer)) => {
+        Some(Collected::Answered(mut answer)) => {
             let cost = answer.cost;
+            if grida_fx_providers::checks::svg_preview_only(call, &answer) {
+                return Collect::PreviewOnly {
+                    preview: answer
+                        .files
+                        .shift_remove("preview")
+                        .expect("checked preview"),
+                    cost,
+                };
+            }
             match attempts.accept(call, answer, |call, answer| adapter.check(call, answer)) {
                 Ok(answer) => Collect::Answered(answer),
                 Err(reason) => Collect::Incomplete { reason, cost },

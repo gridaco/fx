@@ -12,7 +12,7 @@ use grida_fx_core::money::Usd;
 use grida_fx_core::routes::Route;
 use grida_fx_providers::capabilities::capability;
 use grida_fx_providers::routes::default_table;
-use grida_fx_providers::{chat, fal, openrouter, tripo, wire};
+use grida_fx_providers::{chat, elevenlabs, fal, openrouter, tripo, wire};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -143,13 +143,13 @@ const EXCEPTIONS: &[Exception] = &[
         routes: &["eleven_text_to_sound_v2@elevenlabs"],
         capabilities: &["sound.generate"],
         checks: &["feature exact_duration"],
-        reason: "Grida Models has no ElevenLabs binding, only its cards",
+        reason: "Grida Models lists the sound endpoint without duration_seconds",
     },
     Exception {
         routes: &["eleven_v3@elevenlabs"],
         capabilities: &["speech.generate"],
         checks: &["feature stability"],
-        reason: "Grida Models has no ElevenLabs binding, only its cards",
+        reason: "Grida Models lists the speech endpoint without voice_settings.stability",
     },
 ];
 
@@ -248,8 +248,8 @@ fn facts<'a>(models: &'a Value, route: &Route) -> Option<Facts<'a>> {
 }
 
 /// The endpoints among `facts` that the route's adapter sends to: by id where FX names one (fal's
-/// `<model>/<action>`, Tripo's paths, the GG 3D routes' `endpoint`, else the model), and on GG's
-/// image and video APIs by interface.
+/// `<model>/<action>`, Tripo and ElevenLabs paths, the GG 3D routes' `endpoint`, else the model),
+/// and on GG's image and video APIs by interface.
 fn sent_to<'a>(route: &Route, facts: &Facts<'a>) -> Vec<&'a Value> {
     let edit = route.capability == EDIT;
     let by = |member: &str, value: &str| -> Vec<&'a Value> {
@@ -285,6 +285,8 @@ fn sent_to<'a>(route: &Route, facts: &Facts<'a>) -> Vec<&'a Value> {
             endpoints
         }
         tripo::rig::ADAPTER => by("id", tripo::rig::PATH),
+        elevenlabs::sound::ADAPTER => by("id", "/v1/sound-generation"),
+        elevenlabs::speech::ADAPTER => by("id", "/v1/text-to-speech/{voice_id}"),
         _ => by("id", &route.model),
     }
 }
@@ -563,6 +565,8 @@ fn documented(route: &Route, facts: &Facts, feature: &str) -> Option<bool> {
         "auto_background" => takes(&sent, "background", "auto"),
         "maximum_quality" => takes(&sent, "quality", "max"),
         "png_output" => takes(&sent, "output_format", "png"),
+        "svg_output" => takes(&sent, "output_format", "svg"),
+        "gif_output" => takes(&sent, "output_format", "gif"),
         "exact_size" | "custom_exact_size" => {
             has(&sent, "image_size.width") && has(&sent, "image_size.height")
         }

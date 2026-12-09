@@ -7,11 +7,12 @@
 //!   param is its content. The result is the canonical request (the conformance case
 //!   `cache-replay` pins its key).
 //! - The call goes through `calls::call` like any other (bound 1).
-//! - Outputs: each declared output port takes the answer's file of its name, else the first file
-//!   whose kind's family matches the port's; the file is stored again under the node's own display
-//!   name (`<path>/<port>`). When the answer's `data` is an object: a string `verdict` becomes the
-//!   fact `verdict`; each member of `facts` becomes a fact; a declared `json` output the answer did
-//!   not fill is written from `data.json` (or the whole `data`) as engine JSON.
+//! - Outputs: each declared output port takes its named file. Legacy nodes can fall back to the
+//!   first file of the matching kind family. Image decomposition reads the ordered layer names
+//!   from the answer's data and returns their files as a list. Each file gets a display name under
+//!   the node path. In other answers with object data, a string `verdict` becomes the `verdict`
+//!   fact and each member of `facts` becomes a fact. A declared `json` output the answer did not
+//!   fill is written from `data.json` (or the whole `data`) as engine JSON.
 //! - The `cost_usd` fact and the result record are the executor's (as for any body).
 //!
 //! Details of the request: params come in the instance's with-value order, then inputs. An input
@@ -233,24 +234,56 @@ pub async fn run(
     let answer = crate::calls::call(services, &site, counter, files, capability, request).await?;
     let stored = |e: crate::store::StoreError| CallError::Fault(e.to_string());
 
-    let mut outputs = IndexMap::new();
-    for (port_name, port) in &job.spec.outputs {
-        let file = answer.files.get(port_name).or_else(|| {
-            answer
-                .files
-                .values()
-                .find(|file| family(&file.kind) == port.family())
-        });
-        let Some(file) = file else { continue };
+    let output_file = |file: &FileValue, name: String| {
         let entry = FileEntry {
             digest: file.digest.clone(),
             kind: file.kind.clone(),
-            name: format!("{}/{port_name}", job.path),
+            name,
             size: file.size,
             key: None,
         };
-        let value = store.file_value(&entry).map_err(stored)?;
-        outputs.insert(port_name.clone(), Val::File(Box::new(value)));
+        store
+            .file_value(&entry)
+            .map(|value| Val::File(Box::new(value)))
+            .map_err(stored)
+    };
+    let mut outputs = IndexMap::new();
+    if capability == "image.decompose" {
+        let invalid =
+            || CallError::Fault("the recorded decomposition has invalid layer names".into());
+        let order = answer.data["layers"].as_array().ok_or_else(invalid)?;
+        let layers = order
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let file = name
+                    .as_str()
+                    .and_then(|name| answer.files.get(name))
+                    .ok_or_else(invalid)?;
+                output_file(file, format!("{}/layers/{index}", job.path))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        outputs.insert("layers".into(), Val::List(layers));
+        return Ok(Produced {
+            outputs,
+            facts: IndexMap::new(),
+        });
+    }
+    for (port_name, port) in &job.spec.outputs {
+        let file = answer.files.get(port_name);
+        let file = if job.uses == "fx/image.generate@2" {
+            file
+        } else {
+            file.or_else(|| {
+                answer
+                    .files
+                    .values()
+                    .find(|file| family(&file.kind) == port.family())
+            })
+        };
+        let Some(file) = file else { continue };
+        let value = output_file(file, format!("{}/{port_name}", job.path))?;
+        outputs.insert(port_name.clone(), value);
     }
 
     let mut facts = IndexMap::new();

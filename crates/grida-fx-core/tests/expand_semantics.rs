@@ -136,6 +136,36 @@ fn cases_module(root: &std::path::Path) -> ModuleDescription {
                 true,
             ),
         ),
+        (
+            "png",
+            type_spec(
+                "png",
+                json!({"image": "image/png"}),
+                json!({}),
+                json!({}),
+                false,
+            ),
+        ),
+        (
+            "pngs",
+            type_spec(
+                "pngs",
+                json!({"images": "image/png[]"}),
+                json!({}),
+                json!({}),
+                false,
+            ),
+        ),
+        (
+            "keyed_pngs",
+            type_spec(
+                "keyed_pngs",
+                json!({"images": "image/png{}"}),
+                json!({}),
+                json!({}),
+                false,
+            ),
+        ),
         ("paid", paid),
     ];
     ModuleDescription::Described {
@@ -385,6 +415,232 @@ fn identity_of_a_builtin_step() {
     usd(10_000, 40_000, draw);
     assert_eq!(draw.prices[0].route, "img-a@acme");
     assert_eq!(draw.prices[0].calls, 1);
+}
+
+#[test]
+fn image_generate_output_format_is_checked_against_routes() {
+    let mut project = Project::new();
+    project
+        .routes
+        .push_str("  - { capability: image.generate, route: svg@acme, features: [svg_output] }\n");
+    let v2 = BUILTIN_STEP.replace("fx/image.generate@1", "fx/image.generate@2");
+    let legacy_route = project.expand(&v2);
+    assert!(
+        legacy_route.problems.is_empty(),
+        "{:?}",
+        problems(&legacy_route)
+    );
+    assert!(
+        !get(&legacy_route, "draw#1")
+            .with
+            .contains_key("output_format")
+    );
+    let svg_route = v2.replace("route: img-a@acme", "route: svg@acme");
+    assert_eq!(
+        problems(&project.expand(&svg_route)),
+        ["draw.with.output_format: svg@acme does not support png_output"],
+    );
+    let svg = svg_route.replace("prompt:", "output_format: svg, prompt:");
+    let working = project.expand(&svg);
+    assert!(working.problems.is_empty(), "{:?}", problems(&working));
+    let bad_size = svg.replace("output_format: svg", "output_format: svg, size: 32x32");
+    assert_eq!(
+        problems(&project.expand(&bad_size)),
+        ["draw.with.size: size must be auto or omitted for SVG or GIF output"],
+    );
+    let gif = svg.replace("output_format: svg", "output_format: gif");
+    assert_eq!(
+        problems(&project.expand(&gif)),
+        ["draw.with.output_format: svg@acme does not support gif_output"],
+    );
+    let invalid = svg.replace("output_format: svg", "output_format: webp");
+    assert_eq!(
+        problems(&project.expand(&invalid)),
+        ["draw.with.output_format: output_format must be png, svg or gif"],
+    );
+}
+
+#[test]
+fn a_pending_image_uses_its_requested_format_at_the_consumer() {
+    let mut project = Project::new();
+    project.routes.push_str(
+        "  - { capability: image.generate, route: motion@acme, features: [gif_output, png_output] }\n",
+    );
+    let workflow = r#"fx: workflow/v1
+id: case
+title: Case
+inputs:
+  format: { type: string }
+let:
+  drawn_image: '${{ steps.draw.outputs["image"] }}'
+steps:
+  draw:
+    uses: fx/image.generate@2
+    route: motion@acme
+    with: { prompt: Draw a kite, output_format: '${{ inputs.format }}' }
+  consumer:
+    uses: ./nodes/cases.py#png
+    with: { image: '${{ let.drawn_image }}' }
+"#;
+    project
+        .inputs
+        .insert("format".into(), Val::Str("gif".into()));
+    assert_eq!(
+        problems(&project.expand(workflow)),
+        ["consumer.with.image: input expects image/png, got image/gif"],
+    );
+    project
+        .inputs
+        .insert("format".into(), Val::Str("png".into()));
+    let usable = project.expand(workflow);
+    assert!(usable.problems.is_empty(), "{:?}", problems(&usable));
+    assert_eq!(get(&usable, "consumer#1").waiting_on(), set(&["draw#1"]));
+}
+
+#[test]
+fn an_image_result_does_not_type_other_files_in_a_consumer_input() {
+    let mut project = Project::new();
+    project.routes.push_str(
+        "  - { capability: image.generate, route: motion@acme, features: [gif_output, png_output] }\n",
+    );
+    project.file("alternate.jpg", b"fixture bytes");
+    let workflow = r#"fx: workflow/v1
+id: case
+title: Case
+steps:
+  draw:
+    uses: fx/image.generate@2
+    route: motion@acme
+    with: { prompt: Draw a kite }
+  consumer:
+    uses: ./nodes/cases.py#pngs
+    with:
+      images: ['${{ steps.draw.outputs.image }}', ./alternate.jpg]
+"#;
+    drew(&mut project, "draw#1");
+    let valid = project.expand(workflow);
+    assert!(valid.problems.is_empty(), "{:?}", problems(&valid));
+
+    let mut gif = image("animation");
+    if let Val::File(file) = &mut gif {
+        file.kind = "image/gif".into();
+        file.name = "image.gif".into();
+    }
+    project.result("draw#1", made(&[("image", gif)], json!({})));
+    let workflow = workflow.replace(
+        "prompt: Draw a kite",
+        "prompt: Draw a kite, output_format: gif",
+    );
+    assert_eq!(
+        problems(&project.expand(&workflow)),
+        ["consumer.with.images: input expects image/png[], got image/gif[]"],
+    );
+}
+
+#[test]
+fn selected_images_retain_their_kind_before_and_after_execution() {
+    let mut project = Project::new();
+    project.routes.push_str(
+        "  - { capability: image.generate, route: motion@acme, features: [gif_output, png_output] }\n",
+    );
+    let workflow = r#"fx: workflow/v1
+id: case
+title: Case
+steps:
+  draw:
+    uses: fx/image.generate@2
+    route: motion@acme
+    with: { prompt: Draw a kite, output_format: gif }
+  pick:
+    uses: fx/select@1
+    with: { first_of: ['${{ steps.draw.outputs.image }}'] }
+  consumer:
+    uses: ./nodes/cases.py#png
+    with: { image: '${{ steps.pick.outputs.value }}' }
+"#;
+    let bad = ["consumer.with.image: input expects image/png, got image/gif"];
+    assert_eq!(problems(&project.expand(workflow)), bad);
+    let png = workflow.replace("output_format: gif", "output_format: png");
+    assert!(project.expand(&png).problems.is_empty());
+
+    project.file("fallback.png", b"fixture bytes");
+    let with_fallback = workflow
+        .replace(
+            "first_of: ['${{ steps.draw.outputs.image }}']",
+            "first_of: ['${{ steps.draw.outputs.image }}', '${{ inputs.fallback }}']",
+        )
+        .replace(
+            "title: Case\n",
+            "title: Case\ninputs: { fallback: { type: file, kind: image/png } }\n",
+        );
+    project
+        .inputs
+        .insert("fallback".into(), Val::Str("fallback.png".into()));
+    let expanded = project.expand(&with_fallback);
+    assert!(expanded.problems.is_empty(), "{:?}", problems(&expanded));
+
+    let mut gif = image("animation");
+    if let Val::File(file) = &mut gif {
+        file.kind = "image/gif".into();
+        file.name = "image.gif".into();
+    }
+    project.result("draw#1", made(&[("image", gif.clone())], json!({})));
+    project.result("pick#1", made(&[("value", gif)], json!({"chosen": 0})));
+    assert_eq!(problems(&project.expand(workflow)), bad);
+    assert_eq!(problems(&project.expand(&with_fallback)), bad);
+}
+
+#[test]
+fn typed_images_keep_the_file_conversions_used_by_staging() {
+    let mut project = Project::new();
+    project
+        .routes
+        .push_str("  - { capability: image.decompose, route: layers@acme }\n");
+    let workflow = r#"fx: workflow/v1
+id: case
+title: Case
+steps:
+  draw:
+    uses: fx/image.generate@2
+    with: { prompt: Draw a kite }
+  list:
+    uses: ./nodes/cases.py#pngs
+    with: { images: '${{ steps.draw.outputs.image }}' }
+  keyed:
+    uses: ./nodes/cases.py#keyed_pngs
+    with: { images: ['${{ steps.draw.outputs.image }}'] }
+  repeated:
+    for_each: [copy]
+    key: ${{ item }}
+    uses: fx/image.generate@2
+    with: { prompt: Draw the same kite }
+  collected:
+    uses: ./nodes/cases.py#pngs
+    with: { images: '${{ steps.repeated.*.outputs.image }}' }
+  split:
+    uses: fx/image.decompose@1
+    route: layers@acme
+    with: { image: '${{ steps.draw.outputs.image }}' }
+  plates:
+    uses: ./nodes/cases.py#keyed_pngs
+    with: { images: '${{ steps.split.outputs.layers }}' }
+"#;
+    let pending = project.expand(workflow);
+    assert!(pending.problems.is_empty(), "{:?}", problems(&pending));
+    drew(&mut project, "draw#1");
+    drew(&mut project, "repeated['copy']#1");
+    let layers = Val::List(vec![image("background"), image("kite")]);
+    project.result("split#1", made(&[("layers", layers)], json!({})));
+    let completed = project.expand(workflow);
+    assert!(completed.problems.is_empty(), "{:?}", problems(&completed));
+    let bad_shape = workflow.replace(
+        "uses: ./nodes/cases.py#keyed_pngs\n    with: { images: [",
+        "uses: ./nodes/cases.py#png\n    with: { image: [",
+    );
+    assert_eq!(
+        problems(&project.expand(&bad_shape)),
+        ["keyed.with.image: input expects image/png, got image/png[]"]
+    );
 }
 
 #[test]

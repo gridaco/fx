@@ -31,9 +31,10 @@
 use super::frame::FrameId;
 use super::{CallPrice, Expander};
 use crate::docs::workflow::Step;
+use crate::image_format::ImageFormat;
 use crate::routes::Route;
 use crate::spec::NodeSpec;
-use crate::val::Val;
+use crate::val::{PendingFileKind, PendingKind, Val};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,6 +79,7 @@ pub fn renamed_feature(name: &str) -> Option<&'static str> {
 fn implied_features(
     spec: &NodeSpec,
     with: &IndexMap<String, Val>,
+    format: Option<ImageFormat>,
 ) -> Vec<(&'static str, &'static str)> {
     if spec.capability.as_deref() == Some("mesh.generate") {
         return [("image", "image_input"), ("views", "multiview")]
@@ -104,6 +106,9 @@ fn implied_features(
         .is_some_and(|mask| !matches!(mask, Val::Null | Val::Missing))
     {
         implied.push(("mask", "mask"));
+    }
+    if format.is_some_and(|format| format != ImageFormat::Png) {
+        return implied;
     }
     if let Some(Val::Str(size)) = with.get("size")
         && exact_size(size)
@@ -136,6 +141,18 @@ fn known_count(value: Option<&Val>) -> Option<usize> {
         Some(Val::List(items)) => Some(items.len()),
         Some(Val::Collection(collection)) => Some(collection.items.len()),
         Some(_) => None,
+    }
+}
+
+/// The format of a capability step's image, once its setting is known.
+pub(super) fn output_format(value: Option<&Val>) -> Result<Option<ImageFormat>, &'static str> {
+    match value {
+        None | Some(Val::Null | Val::Missing) => Ok(Some(ImageFormat::Png)),
+        Some(Val::Pending(_) | Val::Failed(_)) => Ok(None),
+        Some(Val::Str(format)) => ImageFormat::parse(format)
+            .map(Some)
+            .ok_or("output_format must be png, svg or gif"),
+        Some(_) => Err("output_format must be png, svg or gif"),
     }
 }
 
@@ -201,11 +218,63 @@ impl Expander<'_> {
                 );
             }
         }
+        if spec.capability.as_deref() == Some("image.decompose") {
+            let kind = match with.get("image") {
+                Some(Val::File(file)) => Some(file.kind.as_str()),
+                Some(Val::Pending(pending)) => match &pending.kind {
+                    Some(
+                        PendingKind::File(PendingFileKind::One(kind))
+                        | PendingKind::Selection(PendingFileKind::One(kind)),
+                    ) => Some(*kind),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(kind) = kind
+                && !matches!(
+                    kind,
+                    "file" | "image" | "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                )
+            {
+                self.problem(
+                    &format!("{where_}.with.image"),
+                    format!("image.decompose needs a raster image, got {kind}"),
+                );
+            }
+        }
         let requires: BTreeSet<&str> = declared.requires.iter().map(String::as_str).collect();
         let capabilities: Vec<&str> = calls.keys().map(String::as_str).collect();
         let unknown = self.unknown_features(where_, &capabilities, &requires);
-        let implied = implied_features(spec, with);
         let pictures = input_pictures(spec, with);
+        let format = if spec.capability.as_deref() == Some("image.generate") {
+            match output_format(with.get("output_format")) {
+                Ok(format) => format,
+                Err(message) => {
+                    self.problem(&format!("{where_}.with.output_format"), message);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if format.is_some_and(|format| format != ImageFormat::Png) {
+            for member in ["size", "background"] {
+                let incompatible = match with.get(member) {
+                    None | Some(Val::Null | Val::Missing | Val::Pending(_) | Val::Failed(_)) => {
+                        false
+                    }
+                    Some(Val::Str(value)) => value != "auto",
+                    Some(_) => true,
+                };
+                if incompatible {
+                    self.problem(
+                        &format!("{where_}.with.{member}"),
+                        format!("{member} must be auto or omitted for SVG or GIF output"),
+                    );
+                }
+            }
+        }
+        let implied = implied_features(spec, with, format);
         for (capability, &count) in &calls {
             let chosen = self.env.registry.route_selection(
                 capability,
@@ -242,6 +311,16 @@ impl Expander<'_> {
             }
             let own = spec.capability.as_deref() == Some(capability.as_str());
             let mut reported = BTreeSet::new();
+            if own
+                && let Some(format) = format
+                && !format.is_supported(&route.features)
+            {
+                reported.insert(format.feature());
+                self.problem(
+                    &format!("{where_}.with.output_format"),
+                    format!("{} does not support {}", route.id(), format.feature()),
+                );
+            }
             for (feature, member) in implied.iter().filter(|_| own) {
                 if !route.features.contains(*feature) && reported.insert(*feature) {
                     self.problem(
@@ -733,7 +812,7 @@ mod tests {
     #[test]
     fn the_vocabulary_is_spec_capabilities_md() {
         let spec = spec_features();
-        assert_eq!(spec.len(), 11, "{spec:?}");
+        assert_eq!(spec.len(), 12, "{spec:?}");
         assert_eq!(vocabulary().capabilities, spec);
         assert_eq!(capability_features("vision.review"), None);
         assert_eq!(capability_features("music.generate"), Some(&[][..]));

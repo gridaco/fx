@@ -1431,6 +1431,86 @@ async fn rejects_remote_origin_host_and_unknown_digests() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_svg_attempt_serves_only_its_recorded_preview_bytes() {
+    let fixture = Fixture::new("image/png");
+    let root = fixture.root();
+    let bytes = b"synthetic preview bytes";
+    let digest = file_digest(bytes);
+    let path = root.join(grida_fx_runtime::folder::attempt_preview_path(&digest).unwrap());
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let project_export = || {
+        let observed = grida_fx_runtime::observation::snapshot(&root).unwrap();
+        read::project_export_records(&root, &observed).unwrap()
+    };
+    FileForEvents::new(&root).append(json!({
+        "event": "call_attempt_failed", "id": "later#1", "capability": "image.generate",
+        "outcome": "failed", "retryable": false,
+        "attempt_preview": {"digest": digest, "kind": "image/png", "name": "preview.png", "size": bytes.len()}
+    }));
+
+    let view = read::read_run(&root).unwrap();
+    let failed = view
+        .document
+        .nodes
+        .iter()
+        .find(|node| node.id == "later#1")
+        .unwrap();
+    assert_eq!(failed.attempt_preview.as_deref(), Some(digest.as_str()));
+    assert_eq!(failed.outputs, json!({}));
+    assert!(
+        !project_export()
+            .inventory()
+            .iter()
+            .any(|(file, _)| file.digest == digest)
+    );
+    let endpoint = format!("/api/artifacts/{digest}");
+    let request = || Fixture::request(&endpoint).body(Body::empty()).unwrap();
+    let response = fixture.app().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(
+        to_bytes(response.into_body(), 1024).await.unwrap(),
+        &bytes[..]
+    );
+
+    // The export keeps a recorded input without promoting the failed preview to an input copy.
+    FileForEvents::new(&root).append(json!({
+        "event": "node_started", "id": "check#1", "path": "check", "uses": "acme/check@1",
+        "with": {"input": {"file": {"digest": digest, "kind": "image/png", "name": "input.png", "size": bytes.len()}}}
+    }));
+    let project = project_export();
+    let inventory = project.inventory();
+    let (file, placed) = inventory
+        .iter()
+        .find(|(file, _)| file.digest == digest)
+        .unwrap();
+    assert_eq!(file.name, "input.png");
+    assert!(!placed);
+
+    // A workflow output that claims the same digest must still have an eligible placement.
+    FileForEvents::new(&root).append(json!({
+        "event": "run_finished", "ok": true,
+        "outputs": {"result": {"file": {"digest": digest, "kind": "image/png", "name": "result.png", "size": bytes.len()}}}
+    }));
+    let view = project_export();
+    assert!(
+        view.inventory()
+            .iter()
+            .any(|(file, placed)| file.digest == digest && *placed)
+    );
+    assert!(view.open_artifact(&root, &digest).is_err());
+
+    std::fs::remove_file(&path).unwrap();
+    let same = root.join("same-bytes");
+    std::fs::write(&same, bytes).unwrap();
+    std::os::unix::fs::symlink(same, path).unwrap();
+    let response = fixture.app().oneshot(request()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn viewer_assets_allow_local_wasm_workers_and_verified_model_blobs_only() {
     let fixture = Fixture::new("model/gltf-binary");
@@ -1483,27 +1563,34 @@ async fn viewer_assets_allow_local_wasm_workers_and_verified_model_blobs_only() 
 
 #[tokio::test]
 async fn active_artifacts_are_downloads_and_missing_assets_are_not_html() {
+    for kind in ["text/html", "image/svg+xml"] {
+        let fixture = Fixture::new(kind);
+        let path = format!("/api/artifacts/{}", fixture.digest);
+        let response = fixture
+            .app()
+            .oneshot(Fixture::request(&path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/octet-stream"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment"
+        );
+        assert!(
+            response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("sandbox")
+        );
+        assert_eq!(
+            to_bytes(response.into_body(), 1024).await.unwrap(),
+            fixture.bytes
+        );
+    }
     let fixture = Fixture::new("text/html");
-    let path = format!("/api/artifacts/{}", fixture.digest);
-    let response = fixture
-        .app()
-        .oneshot(Fixture::request(&path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(
-        response.headers()[header::CONTENT_TYPE],
-        "application/octet-stream"
-    );
-    assert_eq!(
-        response.headers()[header::CONTENT_DISPOSITION],
-        "attachment"
-    );
-    assert!(
-        response.headers()[header::CONTENT_SECURITY_POLICY]
-            .to_str()
-            .unwrap()
-            .contains("sandbox")
-    );
     let response = fixture
         .app()
         .oneshot(Fixture::request("/missing.js").body(Body::empty()).unwrap())

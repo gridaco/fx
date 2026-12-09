@@ -44,6 +44,7 @@ In the tables below, a member's type is one of:
   A file without a kind takes the kind named for it here; `mesh.generate`'s `model` takes the kind its bytes show (binary glTF or binary FBX by their signatures, else `model is neither binary glTF nor binary FBX`). The data of `video.generate` (§6) and `mesh.generate` (§7) is taken from the answer's file, so a stand-in answers `null` (`<capability>'s data is taken from its file: answer null`) and the engine writes it, `video.generate`'s from the clip's facts (`the answer's video is not a clip FX can read: <reason>` when they are refused). `agent.turn` data is left to the engine's check ([protocol.md](protocol.md) §6.2).
 - A paid built-in maps an answer onto its outputs this way:
   - each output port takes the file of its name, else the first file whose kind's family matches the port's;
+  - `fx/image.generate@2` takes the exact `image` and optional `preview` files by name. `fx/image.decompose@1` takes its `layers` output from the ordered names in `data.layers` (§15);
   - a declared `json` output takes `data.json`;
   - each member of `data.facts` becomes a node fact, and a string `data.verdict` becomes the fact `verdict`.
 
@@ -58,7 +59,7 @@ In the tables below, a member's type is one of:
   A value the plan does not know yet (a step's output that is only a list as a whole, say) implies nothing. A feature the route lacks is refused as `<route> does not support <feature>` at `<w>.with.<member>`, once per feature, and not again for `requires:`. So a request the route's adapter would refuse is refused while planning, at $0. A call a node's body makes at run time is checked only before it is sent ([adapters.md](adapters.md) §4).
 - **Input-picture limits.** A route may declare `max_input_pictures`, the most input pictures it takes in one call (`image` and `references`; a mask does not count). A step whose request would carry more is refused while planning, at `<w>.with.references`: `<route> takes at most <n> input pictures, not <count>`. The count is known while the list's length is, even when its pictures are not made yet.
 - Each capability's section lists its features. Only those names have a meaning for it. A route in the built-in table ([providers.md](providers.md) §3) MUST declare only names from its capability's list, and only what its adapter honours.
-- Every route FX ships sends input pictures inline. A route whose provider takes an output format (OpenAI, fal) asks for PNG; OpenRouter's image endpoint takes none, so its routes ask for nothing. Every route's check refuses an answer that is not a PNG (§2), so no feature names another output format. Grok Build's adapter, which cannot ask for PNG, and the generic OpenRouter and fal adapters a route on any other model gets, which send nothing chosen for one model, encode the picture they get as a PNG, the same pixels ([providers.md](providers.md) §2); every other adapter's answer must already be one.
+- PNG generation and editing use the selected adapter's image controls. The Grok Build and generic OpenRouter and fal image adapters can convert a provider's raster result to PNG. Routes that serve SVG or GIF preserve the requested artifact's bytes (§2).
 
 ## 2. `image.generate`
 
@@ -69,17 +70,24 @@ A picture from a prompt.
 | `prompt` | text | required | sent verbatim; the rendered template of a built-in |
 | `size` | text | optional | `auto`, or `<W>x<H>` in pixels: an exact size the answer must have |
 | `background` | text | optional | `auto` (the default), `opaque` or `transparent` |
+| `output_format` | text | optional | `png`, `svg` or `gif`. Omission requests PNG and preserves the legacy canonical request. |
 | `provider_options` | object | optional | parameters FX does not expose, by provider (§1) |
 | `references` | file[] | optional | input pictures; a route without `image_input` refuses a non-empty list |
 
-**Answer:** the file `image` (`image/png`), with `data: null`.
+**Answer:** one file named `image` of kind `image/png`, `image/svg+xml` or `image/gif`, as requested, with `data: null`. An SVG answer may also supply a flattened PNG named `preview`.
 
-**Every route's check:**
+**Every PNG answer's checks:**
 1. the file is a PNG, by its kind and signature: `the answer is <kind>, not image/png`;
 2. it decodes: `the image data is not decodable`;
 3. an exact `size` matches: `the image is <w>x<h>, not <W>x<H>`;
 4. `transparent`: the image has an alpha channel (the `has_alpha` fact): `the picture asked for as transparent has no alpha channel`; and a pixel that is not opaque (the `opaque` fact is false): `the picture asked for as transparent has no transparent pixels`. A background painted to look transparent, such as a checkerboard, is opaque;
 5. `opaque`: every pixel is opaque (the `opaque` fact): `the picture asked for as opaque has transparent pixels`.
+
+For SVG and GIF, use auto or omitted size and background in the standard request.
+Routes can expose their own controls through `provider_options`. SVG validation reads
+XML without external resource resolution. If supplied, the PNG preview must decode. A
+preview alone fails the SVG request and is retained for inspection of the settled attempt.
+GIF validation decodes the animation within limits. SVG and GIF delivery preserve the original bytes.
 
 **Features:**
 
@@ -93,13 +101,22 @@ A picture from a prompt.
 | `custom_exact_size` | any `<W>x<H>` within the route's envelope is served, not only a fixed list of sizes |
 | `flexible_size` | `size` may be absent or `auto` |
 | `image_input` | the route takes input pictures: `references` |
-| `png_output` | the model can encode PNG: every route FX ships needs a PNG answer (check 1), and asks for one where its provider takes an output format |
+| `png_output` | the route returns PNG |
+| `svg_output` | the route returns SVG with `output_format: svg` |
+| `gif_output` | the route returns GIF with `output_format: gif` |
 | `maximum_quality` | the route asks for the model's highest quality |
 | `authored_prompt_passthrough` | the prompt is sent verbatim, never rewritten |
 
 **Limits a route may have:** an exact-size envelope or a fixed list of sizes, no transparency, no references, and a limit on the number of input pictures (§1). They are enforced as refusals (each adapter's reference, [providers.md](providers.md) §2), and while planning where §1 says. Of the routes FX ships, only Codex's and Grok Build's take references for `image.generate` (at most 5 and 3), so only they declare `image_input` for it.
 
 **Pricing:** per call, in tiers by `size` ([identity.md](identity.md) §12; the built-in tiers are in [providers.md](providers.md) §3).
+
+A known output format must be supported by the selected route. Existing routes that declare neither
+SVG nor GIF support can serve the legacy PNG request. A route advertising either new format
+declares `png_output` to opt into PNG. If the caller sets `output_format`, it owns the wire format.
+A matching format default in the route contract is allowed. Request `provider_options` cannot set
+the wire format alongside `output_format`. Planning checks known MIME mismatches at consuming inputs.
+The engine checks the resolved request again before provider dispatch.
 
 ## 3. `image.edit`
 
@@ -115,7 +132,7 @@ A picture made from input pictures, optionally within a mask.
 | `mask` | file | optional | which part of `image` may change: a PNG the size of `image` whose fully transparent pixels (alpha 0) mark the editable region. This is GPT Image's convention, which every route FX ships that takes a mask follows; adapters pass the mask through unchanged. It is a strong hint, not a protected region |
 | `references` | file[] | optional | more input pictures, after `image` |
 
-**Answer and check:** as for `image.generate`: the file `image` (`image/png`), with `data: null`, and every route's check of §2.
+**Answer and check:** the file `image` (`image/png`), with `data: null`, and the PNG checks of §2.
 
 **Features:**
 
@@ -346,7 +363,7 @@ FX ships an adapter for it on fal, but the built-in route table has no route for
 
 ## 14. The standard library
 
-The paid built-ins (`fx/<capability>@1`) send the requests above:
+The paid built-ins send the requests above:
 - every param except `vars`, then every input port, in the order the member tables list them;
 - each name a member of its capability, with a type the member admits;
 - not a param the step left out and that has no default, and not an input port without a value: these are absent from the request;
@@ -355,3 +372,24 @@ The paid built-ins (`fx/<capability>@1`) send the requests above:
 A member is required exactly when the built-in requires it: an input port without `?`, or a param with no `default` that is not `x-fx-optional`. Each output port of a built-in names a file of its capability's answer, or is the `json` output that takes `data.json`.
 
 The engine's tests hold the built-in catalog, and the engine's own table of capabilities, to this document.
+
+`fx/image.generate@1` uses the PNG workflow interface. `fx/image.generate@2` exposes
+`output_format` and an optional `preview` port. Its `image` port has the requested MIME kind
+when the planner knows the format. The built-in omits an unset format from the canonical request.
+
+## 15. `image.decompose`
+
+Split one raster image into full-canvas layers in compositing order.
+
+| Member | Type | | |
+|---|---|---|---|
+| `prompt` | text | optional | decomposition instructions |
+| `provider_options` | object | optional | as for `image.generate` |
+| `image` | file | required | raster PNG, JPEG, WebP or GIF |
+
+**Answer:** at least two uniquely named files of kind `image/png`. The answer's `data` is
+`{"layers": [<file name>, …]}`, which lists every file exactly once, back to front. All layers
+must decode as PNGs and share canvas dimensions. The engine preserves alpha and order on the
+`image/png[]` output `layers`. Providers can set their own request and response limits.
+
+**Features:** none.

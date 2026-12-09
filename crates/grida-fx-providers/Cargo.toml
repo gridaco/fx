@@ -11,7 +11,7 @@ publish.workspace = true
 [features]
 # The scripted FakeAdapter, the ReplayTransport, NoNetwork and FakeClock: for tests. The grida-fx
 # binary never enables it.
-testing = ["dep:png"]
+testing = []
 
 [dependencies]
 grida-fx-core.workspace = true
@@ -28,7 +28,9 @@ sha2.workspace = true
 jsonschema.workspace = true
 # Picture reduction for structured output (src/openrouter/README.md).
 image.workspace = true
-png = { workspace = true, optional = true }
+png.workspace = true
+gif.workspace = true
+roxmltree = "0.20"
 # The scratch folder a Codex conversation runs in.
 tempfile.workspace = true
 

@@ -1,0 +1,14 @@
+fx: workflow/v1
+id: layered
+title: Ordered raster layers
+inputs:
+  source: {type: file, kind: image}
+  instructions: {type: string, default: two}
+steps:
+  split:
+    uses: fx/image.decompose@1
+    with:
+      image: ${{ inputs.source }}
+      prompt: ${{ inputs.instructions }}
+outputs:
+  layers: ${{ steps.split.outputs.layers }}

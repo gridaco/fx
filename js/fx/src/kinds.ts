@@ -10,6 +10,7 @@ export const KINDS: Readonly<Record<string, string>> = {
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".gif": "image/gif",
+  ".svg": "image/svg+xml",
   ".md": "text/markdown",
   ".txt": "text/plain",
   ".json": "json",

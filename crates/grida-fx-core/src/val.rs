@@ -148,6 +148,21 @@ impl Collection {
 pub struct Pending {
     pub refs: BTreeSet<String>,
     pub token: String,
+    /// Plan-time information about values still to come. Excluded from the token.
+    pub(crate) kind: Option<PendingKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingKind {
+    Outputs(IndexMap<&'static str, PendingFileKind>),
+    Selection(PendingFileKind),
+    File(PendingFileKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PendingFileKind {
+    One(&'static str),
+    List(&'static str),
 }
 
 impl Pending {
@@ -157,6 +172,7 @@ impl Pending {
         Pending {
             refs: BTreeSet::from([reference.to_string()]),
             token: digest(&object([("ref", Value::from(named))])),
+            kind: None,
         }
     }
 
@@ -165,6 +181,7 @@ impl Pending {
         Pending {
             refs,
             token: digest(token_value),
+            kind: None,
         }
     }
 
@@ -182,6 +199,14 @@ impl Pending {
             ("extra", extra),
         ]);
         Ok(Pending::new(self.refs.clone(), &token))
+    }
+
+    pub(crate) fn output_member(&self, name: &str) -> Option<PendingKind> {
+        match &self.kind {
+            Some(PendingKind::Outputs(fields)) => fields.get(name).copied().map(PendingKind::File),
+            Some(PendingKind::Selection(kind)) => Some(PendingKind::File(*kind)),
+            _ => None,
+        }
     }
 
     /// `derive_all(op, *values)`: refs the union of the pending values' refs, token

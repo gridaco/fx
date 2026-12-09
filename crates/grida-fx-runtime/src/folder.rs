@@ -7,6 +7,7 @@
 //!   run.lock          an exclusive OS lock held by the invocation running the folder
 //!   files/<step>/<port><suffix>      each succeeded instance's output files
 //!   outputs/<name><suffix>           the workflow's declared outputs
+//!   attempts/<digest>.png           a failed attempt's preview
 //! ```
 //!
 //! - Where: `--run <folder>` relative to the working directory, else
@@ -199,26 +200,49 @@ impl RunFolder {
         }
     }
 
-    #[cfg(unix)]
+    /// Capture a failed attempt's validated PNG inside this run, before recording its reference.
+    pub fn place_attempt_preview(
+        &self,
+        file: &crate::store::records::FileEntry,
+        source: &Path,
+    ) -> std::io::Result<()> {
+        let name = attempt_preview_name(&file.digest)
+            .filter(|_| file.kind == "image/png")
+            .ok_or_else(|| invalid("attempt preview"))?;
+        self.capture_file(source, file.size, &file.digest, "attempts", &name)
+    }
+
     fn capture_value_file(&self, value: &FileValue) -> std::io::Result<()> {
-        use rustix::fs::{AtFlags, Mode, OFlags, open, openat, renameat, unlinkat};
-        use std::io::{Read, Write};
         let Some(source) = &value.location else {
             return Err(invalid("value source"));
         };
         if !is_digest(&value.digest) {
             return Err(invalid("value digest"));
         }
+        self.capture_file(source, value.size, &value.digest, "values", &value.digest)
+    }
+
+    #[cfg(unix)]
+    fn capture_file(
+        &self,
+        source: &Path,
+        size: u64,
+        expected_digest: &str,
+        directory_name: &str,
+        name: &str,
+    ) -> std::io::Result<()> {
+        use rustix::fs::{AtFlags, Mode, OFlags, open, openat, renameat, unlinkat};
+        use std::io::{Read, Write};
         let mut source = File::from(open(
             source,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )?);
         let metadata = source.metadata()?;
-        if !metadata.is_file() || metadata.len() != value.size {
-            return Err(invalid("value source"));
+        if !metadata.is_file() || metadata.len() != size {
+            return Err(invalid("file capture source"));
         }
-        let path = self.path.join("values");
+        let path = self.path.join(directory_name);
         match std::fs::create_dir(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
@@ -238,7 +262,7 @@ impl RunFolder {
         )?);
         let copied = (|| {
             let mut hasher = Sha256::new();
-            let mut remaining = value.size;
+            let mut remaining = size;
             let mut buffer = [0u8; 64 * 1024];
             loop {
                 let read = source.read(&mut buffer)?;
@@ -246,24 +270,19 @@ impl RunFolder {
                     break;
                 }
                 if read as u64 > remaining {
-                    return Err(invalid("changed value source"));
+                    return Err(invalid("changed file capture source"));
                 }
                 remaining -= read as u64;
                 hasher.update(&buffer[..read]);
                 target.write_all(&buffer[..read])?;
             }
             let digest = format!("{:x}", hasher.finalize());
-            if remaining != 0 || digest != value.digest {
-                return Err(invalid("changed value source"));
+            if remaining != 0 || digest != expected_digest {
+                return Err(invalid("changed file capture source"));
             }
             target.sync_all()?;
             target.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o444))?;
-            renameat(
-                &directory,
-                temporary.as_str(),
-                &directory,
-                value.digest.as_str(),
-            )?;
+            renameat(&directory, temporary.as_str(), &directory, name)?;
             Ok(())
         })();
         if copied.is_err() {
@@ -273,8 +292,15 @@ impl RunFolder {
     }
 
     #[cfg(not(unix))]
-    fn capture_value_file(&self, _value: &FileValue) -> std::io::Result<()> {
-        Err(invalid("value source"))
+    fn capture_file(
+        &self,
+        _source: &Path,
+        _size: u64,
+        _expected_digest: &str,
+        _directory_name: &str,
+        _name: &str,
+    ) -> std::io::Result<()> {
+        Err(invalid("file capture source"))
     }
 
     /// Removes what an earlier invocation left half placed: every file under the folder whose
@@ -315,6 +341,15 @@ impl RunFolder {
         }
         Ok(path)
     }
+}
+
+fn attempt_preview_name(digest: &str) -> Option<String> {
+    is_digest(digest).then(|| format!("{digest}.png"))
+}
+
+/// The run-relative placement of a validated preview from a failed attempt.
+pub fn attempt_preview_path(digest: &str) -> Option<String> {
+    attempt_preview_name(digest).map(|name| format!("attempts/{name}"))
 }
 
 fn invalid(relative: &str) -> std::io::Error {

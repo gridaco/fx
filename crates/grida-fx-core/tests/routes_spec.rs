@@ -170,10 +170,7 @@ fn length_priced_calls() {
         micros(speech.cost(&with(&[("text", text)]))),
         (1_100, 3_300)
     );
-    let pending = Val::Pending(Box::new(Pending {
-        refs: BTreeSet::from(["write#1".to_string()]),
-        token: "token".into(),
-    }));
+    let pending = Val::Pending(Box::new(Pending::of("write#1", None)));
     assert_eq!(
         micros(speech.cost(&with(&[
             ("text", pending.clone()),
@@ -576,13 +573,13 @@ fn a_declared_family_completes_its_provider_s_contracts_in_every_table() {
 #[test]
 fn the_built_in_catalog() {
     let all = builtins();
-    assert_eq!(all.len(), 38);
+    assert_eq!(all.len(), 40);
     let count = |word: &str| all.iter().filter(|b| b.spec.kind_word() == word).count();
-    assert_eq!((count("paid"), count("judge"), count("free")), (11, 5, 22));
-    assert_eq!(all.iter().filter(|b| b.spec.paid()).count(), 13);
+    assert_eq!((count("paid"), count("judge"), count("free")), (13, 5, 22));
+    assert_eq!(all.iter().filter(|b| b.spec.paid()).count(), 15);
     for b in all {
         assert_eq!(b.uses, format!("fx/{}@{}", b.name, b.major));
-        assert_eq!(b.identity(), format!("fx/{}@1.1", b.name));
+        assert_eq!(b.identity(), format!("{}.1", b.uses));
         assert_eq!(b.spec.capability.is_some(), b.body == BodyKind::Capability);
         if let Some(capability) = &b.spec.capability {
             assert_eq!(capability, &b.name);
@@ -608,7 +605,10 @@ fn the_built_in_catalog() {
     assert!(review.spec.paid());
     let crop = builtin("image.crop", 1).unwrap();
     assert_eq!(crop.spec.default_of("padding"), Some(&json!(0)));
-    assert!(builtin("image.generate", 2).is_none());
+    assert_eq!(
+        builtin("image.generate", 2).unwrap().identity(),
+        "fx/image.generate@2.1"
+    );
 }
 
 fn wire(value: Value) -> TypeSpec {

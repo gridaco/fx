@@ -312,6 +312,11 @@
         "diagnostic": {
           "$ref": "#/$defs/adapter_diagnostic"
         },
+        "attempt_preview": {
+          "description": "Digest of the most recent preview retained from a failed attempt of this step.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
         "routes": {
           "description": "Each capability the type calls, with the route bound to it.",
           "type": "object",

@@ -42,7 +42,6 @@ use crate::acp::{Failure, Notes};
 use crate::adapter::{
     Adapter, Answer, Billing, CallRequest, Identity, RequestAdapter, RouteRef, Sent, Usage,
 };
-use crate::capabilities;
 use crate::installed::{self, Picture, Program, failed};
 use crate::registry::Adapters;
 use crate::setup::Setup;
@@ -195,7 +194,7 @@ impl GrokImages {
     /// Steps 1 to 3 of the module doc: what to draw, or the refusal.
     fn prepare<'a>(&self, call: &'a CallRequest) -> Result<Drawing<'a>, String> {
         served(&call.route)?;
-        capabilities::check_request(&call.route.capability, &call.request)?;
+        crate::checks::png_image_request(call)?;
         crate::wire::no_provider_options(call, "Grok Build")?;
         let values = Values::read(&call.request)?;
         let pictures = values

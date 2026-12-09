@@ -180,6 +180,8 @@ export interface CallAttemptFailed extends RunEvent {
   /** Amount FX booked for this attempt, when settled. */
   charged_usd?: number;
   retryable: boolean;
+  /** PNG retained in the run for a failed SVG generation attempt. */
+  attempt_preview?: FileRef;
 }
 
 /** Recovery of a retained provider task, as reported by a run invocation. */

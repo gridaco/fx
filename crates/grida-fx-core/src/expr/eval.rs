@@ -562,7 +562,12 @@ fn member_of_value<S: Scope + ?Sized>(
     name: &str,
 ) -> Result<Val, ExprError> {
     match value {
-        Val::Pending(p) => pending(p.derive("field", &[Val::Str(name.to_string())])),
+        Val::Pending(p) => pending(p.derive("field", &[Val::Str(name.to_string())]).map(
+            |mut field| {
+                field.kind = p.output_member(name);
+                field
+            },
+        )),
         Val::Object(mut map) => map
             .swap_remove(name)
             .ok_or_else(|| ExprError::new(format!("no field {}", py_repr_str(name)))),
@@ -640,7 +645,23 @@ pub fn item<S: Scope + ?Sized>(scope: &mut S, value: Val, index: Val) -> Result<
         return result;
     }
     if matches!(value, Val::Pending(_)) || matches!(index, Val::Pending(_)) {
-        return derive_all(scope, "index", vec![value, index]);
+        use crate::val::{PendingFileKind, PendingKind};
+        let kind = match (&value, &index) {
+            (Val::Pending(value), Val::Str(name)) => value.output_member(name),
+            (Val::Pending(value), index) if whole_index(index).is_some() => match &value.kind {
+                Some(PendingKind::File(PendingFileKind::List(kind))) => {
+                    Some(PendingKind::File(PendingFileKind::One(kind)))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        return derive_all(scope, "index", vec![value, index]).map(|mut value| {
+            if let Val::Pending(value) = &mut value {
+                value.kind = kind;
+            }
+            value
+        });
     }
     match value {
         Val::Object(mut map) => {

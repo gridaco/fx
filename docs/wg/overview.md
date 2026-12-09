@@ -84,6 +84,9 @@ are still Python (decision 8).
 
 ## What shipped
 
+- **Image output formats and layers, implemented in source.** `fx/image.generate@2` delivers
+  PNG, SVG or GIF on `outputs.image`. `fx/image.decompose@1` delivers ordered PNG layers.
+  [Design and acceptance scenarios](editable-image-outputs.md)
 - **Contracts:** the documents and the node protocol as JSON Schema, identity (below), the
   conformance suite, parameterised by command, and the guide.
 - **The offline core in Rust:** workflow parsing, expressions, expansion, identity, planning,

@@ -76,7 +76,7 @@ try {
     if (!result.local_path) throw new Error("No local fixture file is available.");
     const bytes = readFileSync(result.local_path);
     return { localPath: result.local_path, name: basename(result.local_path), sourceMatch: result.source_match,
-      image: reference.target.kind === "artifact" ? `data:image/png;base64,${bytes.toString("base64")}` : null,
+      image: reference.target.kind === "artifact" && reference.target.artifact.kind === "image/png" ? `data:image/png;base64,${bytes.toString("base64")}` : null,
       text: reference.target.kind === "source" ? bytes.toString("utf8") : null };
   });
   const popup = host.waitForEvent("popup");
@@ -98,6 +98,10 @@ try {
   await assetTab.waitForURL(`**/api/artifacts/${fixture.digest}`);
   assert.equal(new URL(assetTab.url()).pathname, `/api/artifacts/${fixture.digest}`);
   await assetTab.close();
+  const svgLink = viewer.locator(".fx-details").getByRole("link", { name: "Download SVG", exact: true });
+  const standaloneSvg = viewer.waitForEvent("download");
+  await svgLink.click();
+  assert.equal((await standaloneSvg).suggestedFilename(), fixture.svgFile.name);
   console.log("ok   the real standalone image link opens the served browser tab");
   let inventoryRequests = 0;
   await viewer.route("**/api/files", route => ++inventoryRequests === 1
@@ -148,6 +152,11 @@ try {
   assert.equal(nativeCalls.length, 1);
   assert.equal(nativeCalls[0].target.artifact.digest, fixture.digest);
   console.log("ok   the same link resolves a native local copy into the host file tab without a download or popup");
+  await svgLink.click();
+  await host.getByRole("tab", { name: "svg.svg", exact: true }).waitFor();
+  assert.equal(nativeCalls[1].target.artifact.digest, fixture.svgFile.digest);
+  assert.equal(requested.includes(`/api/artifacts/${fixture.svgFile.digest}`), false);
+  console.log("ok   the SVG link downloads in standalone mode and resolves through the registered host when connected");
   await viewer.getByRole("button", { name: "nodes/render.py#render", exact: true }).press("Enter");
   await host.getByRole("tab", { name: "render.py", exact: true }).waitFor();
   await host.getByText("Current source: match", { exact: true }).waitFor();

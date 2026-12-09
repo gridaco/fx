@@ -109,7 +109,7 @@ pub mod retry;
 
 use crate::agent::AGENT_TURN;
 use crate::engine::{Cancel, RunFiles, Services};
-use crate::events::{CallAttemptFailure, Event, RecoveryStatus};
+use crate::events::{CallAttemptFailure, CallAttemptOutcome, Event, RecoveryStatus};
 use crate::executor::stage::file_ref;
 use crate::ledger::{Hold, Ledger, NotReserved, Scopes};
 use crate::stand_in::{AnswererError, Reply, StandIn};
@@ -123,7 +123,9 @@ use grida_fx_core::routes::Route;
 use grida_fx_core::val::{FileValue, Val};
 use grida_fx_core::value::is_digest;
 use grida_fx_protocol::{ErrorCode, RpcError, StandInAnswerParams, StandInInstance, StandInRoute};
+use grida_fx_providers::adapter::AnsweredFile;
 use grida_fx_providers::{Adapter, Answer, CallRequest, RequestFile, RouteRef};
+use grida_fx_providers::{checks, stand_in::shape_for_request};
 use indexmap::IndexMap;
 use retry::{AnswerCheck, Attempts, Backoff, FailureLog, HoldBook, Outcome, Waits};
 use serde_json::{Map, Value};
@@ -1292,6 +1294,17 @@ impl Lead<'_> {
             );
             references.insert(file.digest.clone(), reference);
         }
+        let call = CallRequest {
+            route: route_ref.clone(),
+            request: request.clone(),
+            files: request_files,
+            take: site.takes.clone(),
+            key: key.to_string(),
+            attempt: 1,
+        };
+        if let Err(reason) = checks::request_on_route(&call) {
+            return Some(Err(refused(&reason)));
+        }
         let params = StandInAnswerParams {
             capability: capability.to_string(),
             route: StandInRoute {
@@ -1323,18 +1336,40 @@ impl Lead<'_> {
         };
 
         // 3. The checks a provider's answer passes, in order; the first refusal fails the call.
-        let call = CallRequest {
-            route: route_ref.clone(),
-            request: request.clone(),
-            files: request_files,
-            take: site.takes.clone(),
-            key: key.to_string(),
-            attempt: 1,
-        };
-        let mut answer = match stand_in.checks().answer(&call, sent, data) {
+        let mut answer = match shape_for_request(capability, request, sent, data) {
             Ok(answer) => answer,
             Err(reason) => return Some(Err(failed(&reason))),
         };
+        if checks::svg_preview_only(&call, &answer) {
+            let preview = &answer.files["preview"];
+            let events = CallEvents {
+                services,
+                id: &site.instance_id,
+                capability,
+                route: &route_id,
+                call: key,
+            };
+            let reason = retry::MISSING_SVG;
+            let recorded = events.retain_preview(preview).and_then(|preview| {
+                events.failed(CallAttemptFailure {
+                    attempt: 1,
+                    send: None,
+                    outcome: CallAttemptOutcome::Failed,
+                    reason: reason.into(),
+                    diagnostic: None,
+                    charged_usd: Some(Usd::ZERO),
+                    retryable: false,
+                    preview: Some(preview),
+                })
+            });
+            return Some(Err(match recorded {
+                Ok(()) => failed(reason),
+                Err(reason) => CallError::Fault(reason),
+            }));
+        }
+        if let Err(reason) = stand_in.checks().check_answer(&call, &answer) {
+            return Some(Err(failed(&reason)));
+        }
         answer.data = match retry::canonical_data(&answer.data) {
             Ok(data) => data,
             Err(reason) => return Some(Err(failed(&reason))),
@@ -1419,6 +1454,32 @@ impl Waits for CallEvents<'_> {
 }
 
 impl FailureLog for CallEvents<'_> {
+    fn retain_preview(&self, preview: &AnsweredFile) -> Result<FileEntry, String> {
+        let folder = self
+            .services
+            .run_folder
+            .as_ref()
+            .ok_or_else(|| "a failed attempt's preview needs a run folder".to_string())?;
+        let store = &self.services.engine.store;
+        let stored = store
+            .put_bytes(&preview.bytes)
+            .map_err(|error| error.to_string())?;
+        let source = store
+            .file_path(&stored.digest)
+            .map_err(|error| error.to_string())?;
+        let file = FileEntry {
+            digest: stored.digest,
+            kind: "image/png".into(),
+            name: "preview.png".into(),
+            size: stored.size,
+            key: None,
+        };
+        folder
+            .place_attempt_preview(&file, &source)
+            .map_err(|error| format!("cannot retain the failed attempt's preview: {error}"))?;
+        Ok(file)
+    }
+
     fn failed(&self, failure: CallAttemptFailure) -> Result<(), String> {
         let Some(events) = &self.services.events else {
             return Ok(());

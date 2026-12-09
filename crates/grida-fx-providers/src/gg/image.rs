@@ -39,7 +39,6 @@
 use super::Gateway;
 use crate::BoxFuture;
 use crate::adapter::{Answer, CallRequest, Identity, RequestAdapter, Sent};
-use crate::capabilities;
 use crate::transport::{Body, HttpRequest, HttpResponse, Lane, Method, Part};
 use crate::wire;
 use serde_json::{Map, Value, json};
@@ -109,7 +108,7 @@ impl GgImages {
     fn prepare(&self, call: &CallRequest) -> Result<HttpRequest, String> {
         let quality = contract(call)?;
         let edit = call.route.capability == "image.edit";
-        capabilities::check_request(&call.route.capability, &call.request)?;
+        crate::checks::png_image_request(call)?;
         let credential = self.gateway.credential()?;
         let options = wire::provider_options(call, OWNED)?;
         let values = Values::read(&call.request, edit, call.route.limits.max_input_pictures)?;

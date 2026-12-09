@@ -8,10 +8,11 @@ use grida_fx_core::project::{PlanRequest, make_planner};
 use grida_fx_core::val::{Collection, FileValue, Val};
 use grida_fx_core::value::{file_digest, write_json};
 use grida_fx_runtime::folder::{
-    FolderRefused, NAME_BYTES, RunFolder, capped, check_plan, keyed_path, local_date, named,
-    new_folder, output_files, plan_document, recorded_plan, safe_name, step_files, step_folder,
-    takes_of_id,
+    FolderRefused, NAME_BYTES, RunFolder, attempt_preview_path, capped, check_plan, keyed_path,
+    local_date, named, new_folder, output_files, plan_document, recorded_plan, safe_name,
+    step_files, step_folder, takes_of_id,
 };
+use grida_fx_runtime::store::records::FileEntry;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -733,6 +734,40 @@ fn a_source_not_named_by_a_digest_is_compared_by_its_bytes() {
     std::fs::write(&target, b"xyz").unwrap();
     folder.place("files/x/y.txt", &source).unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"abc");
+}
+
+#[cfg(unix)]
+#[test]
+fn attempt_previews_are_verified_and_stay_inside_the_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let folder = RunFolder::lock(&directory.path().join("run"), "run").unwrap();
+    let source = directory.path().join("preview");
+    let bytes = b"preview";
+    std::fs::write(&source, bytes).unwrap();
+    let file = FileEntry {
+        digest: file_digest(bytes),
+        kind: "image/png".into(),
+        name: "preview.png".into(),
+        size: bytes.len() as u64,
+        key: None,
+    };
+    let relative = attempt_preview_path(&file.digest).unwrap();
+    std::os::unix::fs::symlink(directory.path(), folder.path.join("attempts")).unwrap();
+    assert!(folder.place_attempt_preview(&file, &source).is_err());
+    assert!(
+        !directory
+            .path()
+            .join(format!("{}.png", file.digest))
+            .exists()
+    );
+    std::fs::remove_file(folder.path.join("attempts")).unwrap();
+
+    folder.place_attempt_preview(&file, &source).unwrap();
+    assert_eq!(std::fs::read(folder.path.join(&relative)).unwrap(), bytes);
+    std::fs::write(&source, b"changed").unwrap();
+    assert!(folder.place_attempt_preview(&file, &source).is_err());
+    assert_eq!(std::fs::read(folder.path.join(relative)).unwrap(), bytes);
+    assert!(attempt_preview_path("../escape").is_none());
 }
 
 #[test]

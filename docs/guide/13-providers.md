@@ -172,6 +172,57 @@ none: `grida fx doctor` says `no adapter`, and a live call on it is refused. Eve
 its behaviour: up to 0.6.1, fal's and Tripo's checked only `adapter`, and served a route that
 named another `adapter_behavior`.
 
+## Image formats and layers
+
+Set `output_format: svg` or `output_format: gif` on an `fx/image.generate@2`
+workflow step. Select a project route with the `svg_output` or `gif_output`
+feature and an adapter that delivers the format. Read the file on
+`outputs.image`. An SVG route may also return a PNG on `outputs.preview`.
+An animated GIF keeps its original frames and timing. Omit the format for PNG.
+
+`fx/image.decompose@1` accepts one raster image and returns individually
+addressable PNGs at `outputs.layers`. The list runs back to front and each layer
+has the same canvas dimensions. CLI delivery and the Python and JavaScript run
+APIs preserve that order.
+
+To use fal's Nano Banana 3 SVG or decomposition endpoints, copy the managed
+adapter into your project as `adapters/fal_media.py`. It uses the engine's queue
+and download transport. Both endpoints accept PNG, JPEG and WebP inputs.
+Decomposition also accepts GIF. Each call limits combined downloads to 64 MiB.
+[Managed fal adapter source](../../fixtures/image-outputs/fal_adapter.py)
+
+Add the provider and route table to your project. Set `FAL_MEDIA_KEY` in the
+environment or project `.env`. It can hold your existing fal key.
+
+```yaml
+# fx.yaml
+fx: project/v1
+route_tables: [routes.yaml]
+providers:
+  fal_media:
+    credential: { variable: FAL_MEDIA_KEY, scheme: Key }
+    base_url: { default: "https://queue.fal.run" }
+    download_hosts: [fal.media, "*.fal.media"]
+    adapter: adapters/fal_media.py#fal_media
+```
+
+```yaml
+# routes.yaml
+fx: routes/v1
+routes:
+  - capability: image.generate
+    route: google/nano-banana-3/svg-layering@fal_media
+    features: [text_to_image, image_input, svg_output]
+    max_input_pictures: 14
+  - capability: image.decompose
+    route: google/nano-banana-3/layer-decomposition@fal_media
+```
+
+Use a qualified route from the table on the corresponding workflow step. Run
+`grida fx plan WORKFLOW --check` to validate the route and format before
+spending. An unpriced route reports an unknown forecast. Live runs use the
+normal approval and spending ceiling. [Running and costs](05-running.md)
+
 ## A model FX does not list
 
 If a selected GG or OpenRouter `image.generate` or `image.edit` binding is missing locally,

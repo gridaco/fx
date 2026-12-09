@@ -197,16 +197,16 @@ fn integrated_nodes_lists_every_built_in() {
     assert_eq!(status(&output), 0, "{}", stderr(&output));
     let text = stdout(&output);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 38, "{text}");
+    assert_eq!(lines.len(), 40, "{text}");
     assert_eq!(lines[0], format!("{:34} free", "fx/annotations.filter@1"));
-    assert_eq!(lines[37], format!("{:34} judge", "fx/vision.review@1"));
+    assert_eq!(lines[39], format!("{:34} judge", "fx/vision.review@1"));
     let kinds = |kind: &str| {
         lines
             .iter()
             .filter(|l| l.ends_with(&format!(" {kind}")))
             .count()
     };
-    assert_eq!((kinds("paid"), kinds("judge"), kinds("free")), (11, 5, 22));
+    assert_eq!((kinds("paid"), kinds("judge"), kinds("free")), (13, 5, 22));
     let mut sorted = lines.clone();
     sorted.sort();
     assert_eq!(sorted, lines, "sorted by name");
@@ -229,11 +229,20 @@ fn integrated_nodes_shows_one_type() {
          openai/gpt-image-2.5/sunburst@fal\n",
         "fx/image.generate@1"
     );
-    for name in ["image.generate", "fx/image.generate@1"] {
-        let output = grida_fx(project.path(), &["nodes", name]);
-        assert_eq!(status(&output), 0, "{}", stderr(&output));
-        assert_eq!(stdout(&output), expected);
-    }
+    let version_one = grida_fx(project.path(), &["nodes", "fx/image.generate@1"]);
+    assert_eq!(status(&version_one), 0, "{}", stderr(&version_one));
+    assert_eq!(stdout(&version_one), expected);
+    let version_two = grida_fx(project.path(), &["nodes", "fx/image.generate@2"]);
+    assert_eq!(status(&version_two), 0, "{}", stderr(&version_two));
+    let version_two = stdout(&version_two);
+    assert!(version_two.contains("setting output_format: "));
+    assert!(version_two.contains("output  image: image\n  output  preview: image/png?\n"));
+    let both = grida_fx(project.path(), &["nodes", "image.generate"]);
+    assert_eq!(status(&both), 0, "{}", stderr(&both));
+    assert_eq!(stdout(&both), expected + &version_two);
+    let decomposition = grida_fx(project.path(), &["nodes", "fx/image.decompose@1"]);
+    assert_eq!(status(&decomposition), 0, "{}", stderr(&decomposition));
+    assert!(stdout(&decomposition).contains("output  layers: image/png[]\n"));
     let output = grida_fx(project.path(), &["nodes", "fx/select@1"]);
     assert_eq!(
         stdout(&output),

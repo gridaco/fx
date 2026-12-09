@@ -4,7 +4,7 @@
 //! **Before a send.** The engine refuses a call of an adapter FX ships, or of a project adapter
 //! (spec/adapters.md §9), before the adapter sees it ([`before_send`]): its route's contract
 //! against the adapter's [`Identity`] ([`contract`]), then the adapter's own judgement of its other
-//! contract members, then the request against its capability ([`request`]). The adapters' own
+//! contract members, then the request against its capability and route ([`request_on_route`]). The adapters' own
 //! guards for direct callers call [`serves`] and [`contract`] too, so the engine and an adapter
 //! never disagree on a contract.
 //!
@@ -29,7 +29,10 @@ use crate::adapter::{Answer, AnsweredFile, CallRequest, Identity, RouteRef};
 use crate::capabilities;
 use crate::redact::{Redactor, bounded};
 use crate::wire;
+use grida_fx_core::image_format::ImageFormat;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::io::Cursor;
 
 /// The longest schema refusal ([`structured`]), in characters.
 pub const SCHEMA_REFUSAL_CHARS: usize = 500;
@@ -95,9 +98,70 @@ pub fn request(capability: &str, request: &Value) -> Result<(), String> {
     }
 }
 
+/// Checks the request and enforces the route's output format before any paid work.
+pub fn request_on_route(call: &CallRequest) -> Result<(), String> {
+    request(&call.route.capability, &call.request)?;
+    match call.route.capability.as_str() {
+        "image.generate" => {
+            let format = capabilities::image_output_format(&call.request)?;
+            if !format.is_supported(&call.route.limits.image_output_features) {
+                return Err(format!(
+                    "{} does not support output_format {}",
+                    call.route.id(),
+                    format.as_str()
+                ));
+            }
+            if !wire::is_absent(call.request.get("output_format")) {
+                let provider = &call.route.provider;
+                let options = wire::provider_options(call, &[])?;
+                if call.request["provider_options"][provider]
+                    .get("output_format")
+                    .is_some()
+                {
+                    return Err(format!(
+                        "provider_options.{provider}.output_format is a member FX owns"
+                    ));
+                }
+                // A published wire schema can require a route default (GG discovery sets PNG).
+                // It may coexist with the normalized request when both select the same format.
+                if options
+                    .get("output_format")
+                    .is_some_and(|value| value.as_str() != Some(format.as_str()))
+                {
+                    return Err(format!(
+                        "contract.provider_options.{provider}.output_format is a member FX owns"
+                    ));
+                }
+            }
+        }
+        "image.decompose" => {
+            let source = wire::request_file(call, &call.request["image"], "image")?;
+            if !matches!(
+                source.kind.as_str(),
+                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+            ) {
+                return Err("image.decompose needs a PNG, JPEG, WebP or GIF image".into());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The request guard for existing image adapters whose wire and answer use PNG.
+pub(crate) fn png_image_request(call: &CallRequest) -> Result<(), String> {
+    request_on_route(call)?;
+    if call.route.capability == "image.generate"
+        && capabilities::image_output_format(&call.request)? != ImageFormat::Png
+    {
+        return Err("this image adapter serves only PNG output".into());
+    }
+    Ok(())
+}
+
 /// The engine's refusals before a send or submit of an adapter of `identity`, in order
 /// (spec/adapters.md §4 steps 1 and 2): [`contract`]; `own`, the adapter's judgement of its other
-/// contract members; [`request`]. The first refusal is the sentence, not yet redacted.
+/// contract members; [`request_on_route`]. The first refusal is the sentence, not yet redacted.
 pub fn before_send(
     call: &CallRequest,
     identity: &Identity,
@@ -105,7 +169,7 @@ pub fn before_send(
 ) -> Result<(), String> {
     contract(&call.route, identity)?;
     own()?;
-    request(&call.route.capability, &call.request)
+    request_on_route(call)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -117,8 +181,9 @@ pub fn every_route(call: &CallRequest, answer: &Answer) -> Result<(), String> {
 }
 
 /// The check spec/capabilities.md gives the call's capability for every route, by its section:
-/// - `image.generate`, `image.edit` (§2, §3): the request's `size` read as `auto` or `<W>x<H>`
-///   (`size must be auto or WIDTHxHEIGHT`), then [`fn@image`];
+/// - `image.generate`, `image.edit` (§2, §3): validate the requested output format, or run the
+///   PNG image, exact size and background checks;
+/// - `image.decompose` (§15): validate the layer names and aligned PNG canvases;
 /// - `structured.generate` (§4): [`structured`];
 /// - `music.generate` (§9): [`audio_signature`];
 /// - `sound.generate`, `speech.generate` (§10, §11): [`audio`], labelled with the capability;
@@ -134,10 +199,9 @@ pub fn every_route_with(
 ) -> Result<(), String> {
     let capability = call.route.capability.as_str();
     match capability {
-        "image.generate" | "image.edit" => {
-            let size = wire::parse_size(call.request.get("size"))?;
-            image(call, named(answer, "image")?, size)
-        }
+        "image.generate" => generation(call, answer),
+        "image.edit" => png_image(call, answer),
+        "image.decompose" => decomposition(answer),
         "structured.generate" => structured(call, answer, redactor),
         "music.generate" => audio_signature(named(answer, "audio")?),
         "sound.generate" | "speech.generate" => {
@@ -149,6 +213,140 @@ pub fn every_route_with(
         }
         _ => Ok(()),
     }
+}
+
+fn png_image(call: &CallRequest, answer: &Answer) -> Result<(), String> {
+    let size = wire::parse_size(call.request.get("size"))?;
+    image(call, named(answer, "image")?, size)
+}
+
+fn generation(call: &CallRequest, answer: &Answer) -> Result<(), String> {
+    let format = capabilities::image_output_format(&call.request)?;
+    if format == ImageFormat::Png {
+        return png_image(call, answer);
+    }
+    let generated = named(answer, "image")?;
+    for name in answer.files.keys() {
+        if name != "image" && !(name == "preview" && format == ImageFormat::Svg) {
+            return Err("image.generate returned an unexpected file".into());
+        }
+    }
+    if !answer.data.is_null() {
+        return Err("image.generate returns no data".into());
+    }
+    if generated.kind != format.mime() {
+        return Err(format!("the answer must be {}", format.mime()));
+    }
+    match format {
+        ImageFormat::Svg => {
+            svg(&generated.bytes)?;
+            if let Some(preview) = answer.files.get("preview") {
+                png_dimensions(preview).map_err(|_| "preview is not a decodable PNG")?;
+            }
+            Ok(())
+        }
+        ImageFormat::Gif => gif(&generated.bytes),
+        ImageFormat::Png => unreachable!(),
+    }
+}
+
+/// A valid flattened PNG from an SVG request whose primary artifact is missing.
+pub fn svg_preview_only(call: &CallRequest, answer: &Answer) -> bool {
+    call.route.capability == "image.generate"
+        && capabilities::image_output_format(&call.request) == Ok(ImageFormat::Svg)
+        && answer.data.is_null()
+        && answer.files.len() == 1
+        && answer
+            .files
+            .get("preview")
+            .is_some_and(|preview| png_dimensions(preview).is_ok())
+}
+
+/// Validate the SVG document without rendering it or resolving external resources.
+fn svg(bytes: &[u8]) -> Result<(), String> {
+    let invalid = || "the image data is not an SVG document".to_string();
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: 1_000_000,
+    };
+    let document = roxmltree::Document::parse_with_options(text, options).map_err(|_| invalid())?;
+    if document
+        .root_element()
+        .has_tag_name(("http://www.w3.org/2000/svg", "svg"))
+    {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
+/// Decode the complete GIF. Storage uses the original bytes, including delays and loop count.
+fn gif(bytes: &[u8]) -> Result<(), String> {
+    let invalid = || "the image data is not a decodable GIF".to_string();
+    let mut options = gif::DecodeOptions::new();
+    options.check_frame_consistency(true);
+    options.check_lzw_end_code(true);
+    let mut decoder = options.read_info(bytes).map_err(|_| invalid())?;
+    if decoder.read_next_frame().map_err(|_| invalid())?.is_none() {
+        return Err(invalid());
+    }
+    while decoder.read_next_frame().map_err(|_| invalid())?.is_some() {}
+    Ok(())
+}
+
+/// Decode a PNG row at a time and return its canvas size.
+fn png_dimensions(file: &AnsweredFile) -> Result<(u32, u32), String> {
+    wire::check_png(&file.kind, &file.bytes)?;
+    let invalid = || "the image data is not decodable".to_string();
+    let mut reader = png::Decoder::new(Cursor::new(&file.bytes))
+        .read_info()
+        .map_err(|_| invalid())?;
+    let size = (reader.info().width, reader.info().height);
+    while reader.next_row().map_err(|_| invalid())?.is_some() {}
+    reader.finish().map_err(|_| invalid())?;
+    Ok(size)
+}
+
+/// The answer's explicit layer order. Every file must appear exactly once.
+pub fn layer_names(answer: &Answer) -> Result<Vec<&str>, String> {
+    let invalid = || {
+        "image.decompose needs data.layers listing at least two distinct answer files".to_string()
+    };
+    let names = answer
+        .data
+        .as_object()
+        .filter(|data| data.len() == 1)
+        .and_then(|data| data.get("layers"))
+        .and_then(Value::as_array)
+        .filter(|names| names.len() >= 2 && names.len() == answer.files.len())
+        .ok_or_else(invalid)?;
+    let mut seen = BTreeSet::new();
+    names
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|name| {
+                    !name.is_empty() && answer.files.contains_key(*name) && seen.insert(*name)
+                })
+                .ok_or_else(invalid)
+        })
+        .collect()
+}
+
+fn decomposition(answer: &Answer) -> Result<(), String> {
+    let names = layer_names(answer)?;
+    let mut canvas = None;
+    for (index, name) in names.into_iter().enumerate() {
+        let size = png_dimensions(&answer.files[name])
+            .map_err(|_| format!("layer {} is not a decodable PNG", index + 1))?;
+        if canvas.is_some_and(|canvas| canvas != size) {
+            return Err("image.decompose layers must share canvas dimensions".into());
+        }
+        canvas = Some(size);
+    }
+    Ok(())
 }
 
 /// The answer's file `name`: `the answer holds no <name>` when it has none.
@@ -422,6 +620,143 @@ mod tests {
                 &answer("image", "image/png", &media::png(4, 4, None))
             ),
             Err("the picture asked for as transparent has no alpha channel".into())
+        );
+    }
+
+    #[test]
+    fn the_send_checks_distinguish_route_formats_from_legacy_png_adapters() {
+        let call = |format, features| {
+            CallBuilder::new("image.generate", "img-a@acme")
+                .request(json!({"prompt": "p", "output_format": format}))
+                .limits(crate::adapter::RouteLimits {
+                    image_output_features: features,
+                    ..Default::default()
+                })
+                .build()
+        };
+        assert!(png_image_request(&call("png", BTreeSet::new())).is_ok());
+        assert!(request_on_route(&call("svg", BTreeSet::new())).is_err());
+        let svg = BTreeSet::from(["svg_output".to_string()]);
+        assert!(request_on_route(&call("png", svg.clone())).is_err());
+        let svg_call = call("svg", svg);
+        assert!(request_on_route(&svg_call).is_ok());
+        assert!(png_image_request(&svg_call).is_err());
+
+        let mut decompose = CallBuilder::new("image.decompose", "img-a@acme");
+        let image = decompose.file("image/svg+xml", b"<svg/>");
+        let decompose = decompose.request(json!({"image": image})).build();
+        assert_eq!(
+            request_on_route(&decompose),
+            Err("image.decompose needs a PNG, JPEG, WebP or GIF image".into())
+        );
+    }
+
+    #[test]
+    fn an_explicit_output_format_cannot_be_overridden_with_provider_options() {
+        let legacy = json!({
+            "prompt": "p",
+            "provider_options": {"acme": {"output_format": "jpeg"}},
+        });
+        let on = |request, contract| {
+            CallBuilder::new("image.generate", "img-a@acme")
+                .request(request)
+                .contract(contract)
+                .build()
+        };
+        assert!(request_on_route(&on(legacy.clone(), json!({}))).is_ok());
+        let mut explicit = legacy;
+        explicit["output_format"] = json!("png");
+        assert_eq!(
+            request_on_route(&on(explicit, json!({}))),
+            Err("provider_options.acme.output_format is a member FX owns".into())
+        );
+        assert_eq!(
+            request_on_route(&on(
+                json!({"prompt": "p", "output_format": "png"}),
+                json!({"provider_options": {"acme": {"output_format": "jpeg"}}}),
+            )),
+            Err("contract.provider_options.acme.output_format is a member FX owns".into())
+        );
+        assert!(
+            request_on_route(&on(
+                json!({"prompt": "p", "output_format": "png"}),
+                json!({"provider_options": {"acme": {"output_format": "png"}}}),
+            ))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn svg_validation_checks_xml_and_recognizes_only_a_valid_preview_on_failure() {
+        let call = CallBuilder::new("image.generate", "img-a@acme")
+            .request(json!({"prompt": "p", "output_format": "svg"}))
+            .build();
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><g/></svg>"#;
+        let preview = media::png(2, 2, None);
+        let primary = answer("image", "image/svg+xml", svg);
+        assert!(every_route(&call, &primary).is_ok());
+        let both = primary.with_file("preview", "image/png", preview.clone());
+        assert!(every_route(&call, &both).is_ok());
+        assert!(!svg_preview_only(&call, &both));
+
+        let preview = answer("preview", "image/png", &preview);
+        assert!(svg_preview_only(&call, &preview));
+        assert_eq!(
+            every_route(&call, &preview),
+            Err("the answer holds no image".into())
+        );
+        assert!(!svg_preview_only(
+            &call,
+            &answer("preview", "image/png", b"partial")
+        ));
+        let invalid: &[&[u8]] = &[
+            br#"<html xmlns="http://www.w3.org/2000/svg"/>"#,
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><g></svg>"#,
+            br#"<!DOCTYPE svg [<!ENTITY example SYSTEM "file:///outside">]><svg xmlns="http://www.w3.org/2000/svg">&example;</svg>"#,
+        ];
+        for document in invalid {
+            assert!(every_route(&call, &answer("image", "image/svg+xml", document)).is_err());
+        }
+    }
+
+    #[test]
+    fn gif_validation_checks_past_the_first_frame() {
+        let call = CallBuilder::new("image.generate", "img-a@acme")
+            .request(json!({"prompt": "p", "output_format": "gif"}))
+            .build();
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = gif::Encoder::new(&mut bytes, 1, 1, &[0, 0, 0, 255, 20, 20]).unwrap();
+            for (delay, pixel) in [(5, 0), (17, 1)] {
+                let mut frame = gif::Frame::from_indexed_pixels(1, 1, vec![pixel], None);
+                frame.delay = delay;
+                encoder.write_frame(&frame).unwrap();
+            }
+        }
+        let complete = answer("image", "image/gif", &bytes);
+        assert!(every_route(&call, &complete).is_ok());
+        assert_eq!(complete.files["image"].bytes, bytes);
+        bytes.truncate(bytes.len() - 3);
+        assert!(every_route(&call, &answer("image", "image/gif", &bytes)).is_err());
+    }
+
+    #[test]
+    fn decomposition_has_exactly_the_named_layers_in_one_canvas() {
+        let call = CallBuilder::new("image.decompose", "img-a@acme").build();
+        let layers = Answer::new(json!({"layers": ["rear", "front"]}), None)
+            .with_file("front", "image/png", media::png(4, 3, Some(0)))
+            .with_file("rear", "image/png", media::png(4, 3, None));
+        assert_eq!(layer_names(&layers).unwrap(), ["rear", "front"]);
+        assert!(every_route(&call, &layers).is_ok());
+        let mut wrong_layers = layers.clone();
+        wrong_layers.data = json!({"layers": ["rear", "rear"]});
+        assert!(every_route(&call, &wrong_layers).is_err());
+        wrong_layers.data = json!({"layers": ["rear"]});
+        assert!(every_route(&call, &wrong_layers).is_err());
+        let misaligned = layers.with_file("front", "image/png", media::png(4, 2, Some(0)));
+        assert_eq!(
+            every_route(&call, &misaligned),
+            Err("image.decompose layers must share canvas dimensions".into())
         );
     }
 

@@ -108,7 +108,7 @@ impl FalImages {
         {
             return Err(refusal);
         }
-        crate::capabilities::check_request(&call.route.capability, &call.request)?;
+        crate::checks::png_image_request(call)?;
         let credential = client.credential()?;
         let options = crate::wire::provider_options(call, OWNED)?;
         let request = &call.request;

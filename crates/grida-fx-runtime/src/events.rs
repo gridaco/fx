@@ -73,6 +73,8 @@ pub struct CallAttemptFailure {
     pub diagnostic: Option<grida_fx_protocol::AdapterDiagnostic>,
     pub charged_usd: Option<Usd>,
     pub retryable: bool,
+    /// A validated preview retained when the requested result was missing.
+    pub preview: Option<FileEntry>,
 }
 
 /// What the failing exchange established, independently of its optional diagnostic.
@@ -676,6 +678,9 @@ impl Event {
                     fields.money("charged_usd", charged);
                 }
                 fields.put("retryable", Value::Bool(failure.retryable));
+                if let Some(preview) = &failure.preview {
+                    fields.put("attempt_preview", preview.to_value());
+                }
             }
             Event::CallRecovery {
                 id,

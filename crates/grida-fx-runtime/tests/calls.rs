@@ -135,6 +135,7 @@ fn live_with(
         engine,
         ledger: Some(ledger),
         events,
+        run_folder: None,
         pacing: Arc::new(Pacing::new()),
         cancel,
         invocation_id: "inv".into(),

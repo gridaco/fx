@@ -270,6 +270,13 @@ Events survive successful retries and later invocations. `inspect --json` expose
 event order in `run.call_attempt_failures` when any were recorded. The text view also shows
 them with their call keys, even when a step succeeded on retry.
 
+A failed SVG generation attempt may include a typed `attempt_preview` file reference.
+The engine places the validated PNG in the locked run folder before emitting the event.
+The preview is inspectable as a local run artifact. Its attempt settles once, with the
+provider's reported charge when available. A completed queued result with only a preview
+keeps its terminal task record. Successful outputs and portable exports use their
+ordinary result files.
+
 **Call recovery.** A `call_recovery` event identifies the instance `id`, `capability`, `route` and `call` key. Its `status` is `available` for a completed job whose result can be tried again, `legacy` for a retained task whose outcome requires an explicit recovery check, `unavailable` when the retained task cannot deliver a result, or `recovered` after the validated answer is published. The optional `original_charged_usd` identifies the original amount booked in FX. A recovered call's ordinary `call` event reports `cost_usd: 0` for the current invocation. `inspect --json` exposes the historical events in `run.call_recoveries` when recorded.
 
 **Layout.**
@@ -283,6 +290,7 @@ them with their call keys, even when a step succeeded on retry.
   files/<step>/<port><suffix>                        each step's output files
   outputs/<name><suffix>                             the workflow's declared outputs
   values/<digest>                                   captured original input bytes, when available
+  attempts/<digest>.png                             validated previews from failed SVG attempts
 ```
 
 - **`values/<digest>`** contains optional original typed input bytes for recorded

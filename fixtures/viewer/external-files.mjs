@@ -45,6 +45,8 @@ export function externalFilesFixture(directory) {
   writeFileSync(join(project, "builder.py"), "raise RuntimeError('Opening a builder must never run it')\n");
   const bytes = image(), digest = hash(bytes);
   const file = { digest, kind: "image/png", name: "original-panels.png", size: bytes.length };
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 16L8 0l8 16z"/></svg>');
+  const svgFile = { digest: hash(svg), kind: "image/svg+xml", name: "original-triangle.svg", size: svg.length };
   const plan = {
     kind: "fx-graph-v1", plan: "a".repeat(64), workflow: { id: "sample", title: "External file fixture", file: "workflows/main.yaml" },
     types: { "./nodes/render.py#render": { identity: "nodes/render.py#render@1", source: { files: { "nodes/render.py": hash(code) }, resources: {} } } },
@@ -61,13 +63,14 @@ export function externalFilesFixture(directory) {
   const events = [
     { event: "run_started", stand_in: true },
     { event: "node_started", id: "draw#1", path: "draw", step: "draw", take: [1], uses: "./nodes/render.py#render", with: {}, reads: [] },
-    { event: "node_finished", id: "draw#1", path: "draw", outputs: { image: encoded }, cache: "hit", duration_ms: 3 },
+    { event: "node_finished", id: "draw#1", path: "draw", outputs: { image: encoded, svg: { file: svgFile } }, cache: "hit", duration_ms: 3 },
     { event: "run_finished", ok: true, charged_usd: 0, outputs: { result: encoded } },
   ].map(event => ({ kind: "fx-run-events-v1", plan: plan.plan, invocation_id: "offline-file-fixture", offset_ms: 0, ...event }));
   writeFileSync(join(run, "events.jsonl"), events.map(event => JSON.stringify(event)).join("\n") + "\n");
   const artifactPath = join(run, "files", "draw", "image.png");
   writeFileSync(artifactPath, bytes);
+  writeFileSync(join(run, "files", "draw", "svg.svg"), svg);
   const builderPlan = join(directory, "builder-plan.json");
   writeFileSync(builderPlan, JSON.stringify({ ...plan, workflow: { ...plan.workflow, file: "builder.py:build" } }));
-  return { project, run, builderPlan, artifactPath, digest, file, bytes };
+  return { project, run, builderPlan, artifactPath, digest, file, bytes, svgFile };
 }

@@ -134,7 +134,13 @@ fn inventory(
             .nodes
             .iter()
             .map(|node| {
-                json!({"id":node.id,"uses":node.uses,"with":node.parameters,"outputs":node.outputs})
+                json!({
+                    "id": node.id,
+                    "uses": node.uses,
+                    "with": node.parameters,
+                    "outputs": node.outputs,
+                    "attempt_preview": node.attempt_preview,
+                })
             })
             .collect(),
         None => graph["instances"].as_array().cloned().unwrap_or_default(),
@@ -202,7 +208,7 @@ fn inventory(
     }
     let artifacts: BTreeMap<String, Value> = snapshot.map_or_else(BTreeMap::new, |snapshot| {
         snapshot
-            .export_inventory()
+            .inventory()
             .into_iter()
             .filter_map(|(artifact, placed)| {
                 let url = prefix
@@ -228,6 +234,9 @@ fn inventory(
         let mut digests = BTreeSet::new();
         file_digests(&node["with"], &mut digests);
         file_digests(&node["outputs"], &mut digests);
+        if let Some(digest) = node["attempt_preview"].as_str() {
+            digests.insert(digest.to_string());
+        }
         for digest in digests {
             if let Some(target) = artifacts.get(&digest) {
                 push(target.clone(), "artifact", Some(id), None);

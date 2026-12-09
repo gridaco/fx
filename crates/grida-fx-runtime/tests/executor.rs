@@ -801,6 +801,7 @@ fn stand_in_services(
         engine: Arc::new(engine),
         ledger: Some(Arc::new(Ledger::new(None, None))),
         events: None,
+        run_folder: None,
         pacing: Arc::new(Pacing::new()),
         cancel,
         invocation_id: "inv".into(),

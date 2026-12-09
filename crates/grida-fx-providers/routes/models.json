@@ -285,6 +285,19 @@
             "disposition": "listed"
           }
         },
+        "providers": {
+          "elevenlabs": {
+            "endpoints": [
+              {
+                "id": "/v1/sound-generation",
+                "input": "text",
+                "interface": "http"
+              }
+            ],
+            "id": "eleven_text_to_sound_v2",
+            "provider": "elevenlabs"
+          }
+        },
         "reference_provider": "elevenlabs"
       },
       "section": "audio.sound_effects.models"
@@ -295,6 +308,24 @@
         "provider_coverage": {
           "elevenlabs": {
             "disposition": "listed"
+          }
+        },
+        "providers": {
+          "elevenlabs": {
+            "endpoints": [
+              {
+                "id": "/v1/text-to-speech/{voice_id}",
+                "input": "text",
+                "interface": "http"
+              },
+              {
+                "id": "/v1/text-to-dialogue",
+                "input": "text",
+                "interface": "http"
+              }
+            ],
+            "id": "eleven_v3",
+            "provider": "elevenlabs"
           }
         },
         "reference_provider": "elevenlabs"
@@ -1359,12 +1390,12 @@
     }
   },
   "source": {
-    "asset": "models.v1.json",
-    "bytes": 692753,
+    "asset": "models.v2.json",
+    "bytes": 1434693,
     "license": "MIT",
-    "release": "v1.20261014.1",
+    "release": "v2.20261209.0",
     "repository": "https://github.com/gridaco/models",
-    "schema": "https://grida.co/schemas/ai-model-facts-v1.json",
-    "sha256": "9ab487ff6d9623d439449d192a9ef2af5f05336ec3a056d354d547892e973c6c"
+    "schema": "https://grida.co/schemas/ai-model-facts-v2.json",
+    "sha256": "4f34624683be49cc52c4356c73cb15ab2d17ef2656269587924cf36d8bfc5e61"
   }
 }

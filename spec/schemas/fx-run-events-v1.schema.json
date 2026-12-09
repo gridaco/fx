@@ -195,6 +195,16 @@
       "description": "The failure may be retried within the send limit, subject to admission, budget and cancellation.",
       "type": "boolean"
     },
+    "attempt_preview": {
+      "description": "A validated PNG from an unsuccessful attempt to generate an SVG, placed in attempts/<digest>.png.",
+      "$ref": "#/$defs/file",
+      "properties": {
+        "kind": {"const": "image/png"},
+        "name": {"const": "preview.png"},
+        "size": {"minimum": 1},
+        "key": false
+      }
+    },
     "duration_ms": {
       "type": "integer",
       "minimum": 0
@@ -936,6 +946,19 @@
           "reason",
           "retryable"
         ]
+      },
+      "else": {
+        "not": {"required": ["attempt_preview"]}
+      }
+    },
+    {
+      "if": {"required": ["attempt_preview"]},
+      "then": {
+        "properties": {
+          "capability": {"const": "image.generate"},
+          "outcome": {"const": "failed"},
+          "retryable": {"const": false}
+        }
       }
     },
     {

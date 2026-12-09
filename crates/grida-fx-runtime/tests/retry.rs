@@ -2,6 +2,7 @@
 //! `FakeAdapter` through fake hold and job books and a fake admission, on paused time.
 
 use grida_fx_core::money::Usd;
+use grida_fx_providers::adapter::AnsweredFile;
 use grida_fx_providers::fake::{FakeAdapter, FakeCall, refuse_bad};
 use grida_fx_providers::{
     Answer, BoxFuture, CallRequest, Collected, LongJob, RequestAdapter, RouteRef, Sent, Submitted,
@@ -15,7 +16,7 @@ use grida_fx_runtime::engine::Cancel;
 use grida_fx_runtime::events::{CallAttemptFailure, CallAttemptOutcome};
 use grida_fx_runtime::ledger::{Hold, NotReserved, Refusal, Scopes};
 use grida_fx_runtime::store::StoreError;
-use grida_fx_runtime::store::records::{JobRecord, JobState, RouteEntry};
+use grida_fx_runtime::store::records::{FileEntry, JobRecord, JobState, RouteEntry};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -41,6 +42,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct FailureEvidence(Mutex<Vec<CallAttemptFailure>>);
 
 impl FailureLog for FailureEvidence {
+    fn retain_preview(&self, preview: &AnsweredFile) -> Result<FileEntry, String> {
+        Ok(FileEntry {
+            digest: grida_fx_core::value::file_digest(&preview.bytes),
+            kind: preview.kind.clone(),
+            name: "preview.png".into(),
+            size: preview.bytes.len() as u64,
+            key: None,
+        })
+    }
+
     fn failed(&self, failure: CallAttemptFailure) -> Result<(), String> {
         lock(&self.0).push(failure);
         Ok(())
@@ -170,7 +181,10 @@ impl Jobs {
 impl JobBook for Jobs {
     fn save_job(&self, record: &JobRecord) -> Result<(), StoreError> {
         assert_eq!(record.key, key());
-        assert_eq!(record.capability, "video.generate");
+        assert!(matches!(
+            record.capability.as_str(),
+            "image.generate" | "video.generate"
+        ));
         self.fails(&format!("jobs/{}.json", record.key))?;
         let op = match (&record.note, record.state) {
             (Some(note), JobState::Submitting) => {
@@ -394,6 +408,76 @@ fn job_fields() -> JobRecord {
 
 fn answer(cost: Option<Usd>) -> Answer {
     Answer::new(json!({"n": 1}), cost).with_file("image", "image/png", vec![1, 2, 3])
+}
+
+fn preview_only() -> Answer {
+    Answer::new(Value::Null, Some(COST)).with_file(
+        "preview",
+        "image/png",
+        grida_fx_providers::testing::media::png(2, 2, None),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_svg_preview_without_the_svg_is_retained_and_settled_without_retry() {
+    let rig = Rig::new();
+    let failures = FailureEvidence::default();
+    let mut attempts = rig.plain();
+    attempts.call.request["output_format"] = json!("svg");
+    attempts.failures = Some(&failures);
+    let answer = preview_only();
+    let digest = grida_fx_core::value::file_digest(&answer.files["preview"].bytes);
+    let fake = FakeAdapter::plain(vec![Sent::Answered(answer)]);
+
+    let outcome = send_plain(&fake, &attempts).await;
+    assert!(
+        matches!(outcome, Outcome::Failed(reason) if reason.contains("without the requested SVG"))
+    );
+    assert_eq!(fake.log().len(), 1);
+    assert_eq!(rig.book.settlements(), vec![(hold_name(1), Some(COST))]);
+    let recorded = lock(&failures.0);
+    assert_eq!(recorded.len(), 1);
+    assert!(!recorded[0].retryable);
+    assert_eq!(recorded[0].charged_usd, Some(COST));
+    assert_eq!(recorded[0].preview.as_ref().unwrap().digest, digest);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_completed_svg_job_with_only_a_preview_keeps_a_terminal_handle() {
+    let rig = Rig::new();
+    let failures = FailureEvidence::default();
+    let mut job = job_fields();
+    job.capability = "image.generate".into();
+    job.request["output_format"] = json!("svg");
+    let mut attempts = rig.attempts("image.generate", Some(job));
+    attempts.call.request["output_format"] = json!("svg");
+    attempts.failures = Some(&failures);
+    let fake = FakeAdapter::long_job(
+        vec![Submitted::Accepted { handle: handle() }],
+        vec![Collected::Answered(preview_only())],
+    );
+
+    let outcome = submit_job(&fake, &attempts).await;
+    assert!(
+        matches!(outcome, Outcome::Failed(reason) if reason.contains("without the requested SVG"))
+    );
+    assert!(matches!(
+        fake.log().as_slice(),
+        [FakeCall::Submit(_), FakeCall::Collect(_, _)]
+    ));
+    assert_eq!(
+        rig.jobs.ops(),
+        vec![
+            submitting(),
+            submitted(),
+            JobOp::Saved(JobState::Unavailable, Some(handle()))
+        ]
+    );
+    assert_eq!(rig.book.settlements(), vec![(hold_name(1), Some(COST))]);
+    let recorded = lock(&failures.0);
+    assert_eq!(recorded.len(), 1);
+    assert!(!recorded[0].retryable);
+    assert!(recorded[0].preview.is_some());
 }
 
 fn bad(cost: Option<Usd>) -> Answer {
@@ -1127,6 +1211,10 @@ async fn an_unrecorded_settlement_makes_no_new_attempt() {
 async fn an_unrecorded_failure_stops_and_settles_an_open_resend_hold() {
     struct BrokenLog;
     impl FailureLog for BrokenLog {
+        fn retain_preview(&self, _: &AnsweredFile) -> Result<FileEntry, String> {
+            unreachable!("test adapter returns no preview")
+        }
+
         fn failed(&self, _: CallAttemptFailure) -> Result<(), String> {
             Err("cannot record failure".into())
         }
@@ -1552,6 +1640,7 @@ async fn an_unreachable_job_stays_submitted_and_is_settled_in_full() {
             diagnostic: None,
             charged_usd: Some(HOLD),
             retryable: false,
+            preview: None,
         }]
     );
 }
@@ -1836,6 +1925,7 @@ async fn an_unreachable_collected_job_is_left_submitted() {
             diagnostic: None,
             charged_usd: None,
             retryable: false,
+            preview: None,
         }]
     );
 }
