@@ -1447,10 +1447,7 @@ mod tests {
             micros(speech.cost(&with(&[("text", Val::Str("h\u{e9}llo w\u{f6}rld".into()))]))),
             (1_100, 3_300)
         );
-        let pending = Val::Pending(Box::new(crate::val::Pending {
-            refs: BTreeSet::from(["a#1".to_string()]),
-            token: "t".into(),
-        }));
+        let pending = Val::Pending(Box::new(crate::val::Pending::of("a#1", None)));
         assert_eq!(
             micros(speech.cost(&with(&[
                 ("text", pending.clone()),

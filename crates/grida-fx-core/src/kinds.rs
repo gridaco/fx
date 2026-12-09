@@ -2,12 +2,13 @@
 
 /// identity.md §4: each suffix and its kind, in the table's order (a kind's first suffix is the
 /// one a run folder writes).
-const SUFFIXES: [(&str, &str); 22] = [
+const SUFFIXES: [(&str, &str); 23] = [
     (".png", "image/png"),
     (".jpg", "image/jpeg"),
     (".jpeg", "image/jpeg"),
     (".webp", "image/webp"),
     (".gif", "image/gif"),
+    (".svg", "image/svg+xml"),
     (".md", "text/markdown"),
     (".txt", "text/plain"),
     (".json", "json"),
@@ -50,8 +51,8 @@ pub fn kind_of(name: &str) -> &'static str {
 
 /// The suffix a run writes for an output of this kind (store.md "Run folders"): the first suffix
 /// identity.md §4 lists for the kind (`image/png` → `.png`, `image/jpeg` → `.jpg`, `image/gif`
-/// → `.gif`, `text/yaml` → `.yaml`), `.json` for `annotations`, and `""` for every other kind,
-/// `file` and families such as `image` included.
+/// → `.gif`, `image/svg+xml` → `.svg`, `text/yaml` → `.yaml`), `.json` for `annotations`, and `""` for
+/// every other kind, `file` and families such as `image` included.
 pub fn suffix_of_kind(kind: &str) -> &'static str {
     if kind == "annotations" {
         return ".json";
@@ -103,6 +104,7 @@ mod tests {
             ("a.jpg", "image/jpeg"),
             ("a.webp", "image/webp"),
             ("a.gif", "image/gif"),
+            ("a.SVG", "image/svg+xml"),
             ("a.md", "text/markdown"),
             ("a.txt", "text/plain"),
             ("a.json", "json"),
@@ -144,6 +146,7 @@ mod tests {
             ("image/jpeg", ".jpg"),
             ("image/webp", ".webp"),
             ("image/gif", ".gif"),
+            ("image/svg+xml", ".svg"),
             ("json", ".json"),
             ("annotations", ".json"),
             ("text/markdown", ".md"),

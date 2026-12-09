@@ -1,0 +1,9 @@
+fx: routes/v1
+routes:
+  - capability: image.generate
+    route: picture-a@acme
+    features: [png_output, svg_output, gif_output]
+    price: {usd: 0.02}
+  - capability: image.decompose
+    route: layers-a@acme
+    price: {usd: 0.04}

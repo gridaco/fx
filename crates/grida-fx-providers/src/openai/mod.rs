@@ -38,7 +38,6 @@
 
 use crate::BoxFuture;
 use crate::adapter::{Adapter, Answer, CallRequest, Identity, RequestAdapter, RouteRef, Sent};
-use crate::capabilities;
 use crate::checks;
 use crate::diagnostic::identifier_echoes_input;
 use crate::keys::KeyName;
@@ -127,7 +126,7 @@ impl OpenAiImages {
     /// redacted).
     fn prepare(&self, call: &CallRequest) -> Result<HttpRequest, String> {
         let edit = served(&call.route)?;
-        capabilities::check_request(&call.route.capability, &call.request)?;
+        crate::checks::png_image_request(call)?;
         let credential = self.client.credential()?;
         let options = wire::provider_options(call, OWNED)?;
         let values = Values::read(&call.request, edit)?;

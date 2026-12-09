@@ -21,10 +21,11 @@
 //!   number`, `references is a list of files`, `views is files by name`, `schema is a JSON file or
 //!   object`).
 //!
-//! Value checks beyond the type (non-blank text, ranges, enums) are the adapter's, with the
-//! sentences of its reference (spec/providers.md §2), and so is what `provider_options`, an
-//! object every capability takes, holds ([`crate::wire::provider_options`]; spec/adapters.md §8).
+//! Standard request constraints include the source choice for mesh generation and the
+//! generation format for images. The adapter checks provider-specific values and the contents of
+//! `provider_options` ([`crate::wire::provider_options`]; spec/adapters.md §8).
 
+use grida_fx_core::image_format::ImageFormat;
 use serde_json::Value;
 
 /// What a member holds.
@@ -157,6 +158,8 @@ pub struct Capability {
     /// The answer's files: `(name, kind)`, the kind spec/capabilities.md names for the file. A
     /// family instead (`model`, of `mesh.generate`) means the file's bytes decide its kind
     /// within it. A stand-in's file without a kind takes this one ([`crate::stand_in`]).
+    /// Multi-format generation lists its baseline PNG. Decomposition names its files
+    /// dynamically in the answer's `data.layers`.
     pub files: &'static [(&'static str, &'static str)],
 }
 
@@ -173,12 +176,13 @@ const IMAGE_GENERATE_FEATURES: &[&str] = &[
     "flexible_size",
     "image_input",
     "png_output",
+    "svg_output",
+    "gif_output",
     "maximum_quality",
     "authored_prompt_passthrough",
 ];
 
-/// The features of `image.edit` (spec/capabilities.md §3): those of `image.generate` without
-/// `text_to_image`, plus `mask`.
+/// The features of `image.edit` (spec/capabilities.md §3).
 const IMAGE_EDIT_FEATURES: &[&str] = &[
     "alpha",
     "opaque_background",
@@ -193,7 +197,7 @@ const IMAGE_EDIT_FEATURES: &[&str] = &[
     "mask",
 ];
 
-/// Every capability FX ships (spec/capabilities.md §2–§12), sorted by name.
+/// The standard capabilities (spec/capabilities.md), sorted by name.
 pub const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "agent.turn",
@@ -217,6 +221,17 @@ pub const CAPABILITIES: &[Capability] = &[
         files: &[("image", "image/png")],
     },
     Capability {
+        name: "image.decompose",
+        shape: Shape::Request,
+        members: &[
+            opt("prompt", Text),
+            opt("provider_options", Object),
+            req("image", File),
+        ],
+        features: &[],
+        files: &[],
+    },
+    Capability {
         name: "image.edit",
         shape: Shape::Request,
         members: &[
@@ -238,6 +253,7 @@ pub const CAPABILITIES: &[Capability] = &[
             req("prompt", Text),
             opt("size", Text),
             opt("background", Text),
+            opt("output_format", Text),
             opt("provider_options", Object),
             opt("references", Files),
         ],
@@ -347,6 +363,17 @@ pub fn capability(name: &str) -> Option<&'static Capability> {
     CAPABILITIES.iter().find(|c| c.name == name)
 }
 
+/// The requested generation format. Omission and null request PNG.
+pub fn image_output_format(request: &Value) -> Result<ImageFormat, String> {
+    match request.get("output_format") {
+        None | Some(Value::Null) => Ok(ImageFormat::Png),
+        Some(value) => value
+            .as_str()
+            .and_then(ImageFormat::parse)
+            .ok_or_else(|| "output_format must be png, svg or gif".to_string()),
+    }
+}
+
 /// Checks a canonical request against its capability (module doc).
 pub fn check_request(capability_name: &str, request: &Value) -> Result<(), String> {
     let Some(capability) = capability(capability_name) else {
@@ -376,6 +403,18 @@ pub fn check_request(capability_name: &str, request: &Value) -> Result<(), Strin
         let present = |name| members.get(name).is_some_and(|v| !v.is_null());
         if present("image") == present("views") {
             return Err("mesh.generate needs exactly one of image or views".into());
+        }
+    }
+    if capability_name == "image.generate" && image_output_format(request)? != ImageFormat::Png {
+        for name in ["size", "background"] {
+            if members
+                .get(name)
+                .is_some_and(|value| !value.is_null() && value != "auto")
+            {
+                return Err(format!(
+                    "{name} must be auto or omitted for SVG or GIF output"
+                ));
+            }
         }
     }
     Ok(())
@@ -416,13 +455,13 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_route_has_the_features_of_a_generate_route_but_drawing_from_nothing() {
+    fn edit_and_generate_share_png_features() {
         let generate = capability("image.generate").unwrap().features;
         let edit = capability("image.edit").unwrap().features;
         let mut expected: Vec<&str> = generate
             .iter()
             .copied()
-            .filter(|f| *f != "text_to_image")
+            .filter(|f| !matches!(*f, "text_to_image" | "svg_output" | "gif_output"))
             .collect();
         expected.push("mask");
         assert_eq!(edit, expected.as_slice());

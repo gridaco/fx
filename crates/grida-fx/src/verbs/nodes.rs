@@ -1,5 +1,5 @@
 //! `nodes [TYPE]`: the built-ins sorted by name, each `format!("{uses:34} {kind}")`; with TYPE
-//! (a name or `fx/<name>@<major>`) only that one, then `  input   <name>: <port>`,
+//! (a name or `fx/<name>@<major>`) the matching versions, each followed by `  input   <name>: <port>`,
 //! `  setting <name>: <schema as JSON, keys sorted, ", "/": ">`, `  output  <name>: <port>`,
 //! `  about   <description>` (FX addition, first line only) and for a capability type
 //! `  routes  <ids serving it, sorted, ", " or "none installed">` from the project's catalog

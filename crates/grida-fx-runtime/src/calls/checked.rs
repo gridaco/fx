@@ -152,8 +152,7 @@ fn validation(
     use grida_fx_protocol::DiagnosticSource;
     checks::contract(&call.route, identity).map_err(|reason| (DiagnosticSource::Engine, reason))?;
     own().map_err(|reason| (DiagnosticSource::Adapter, reason))?;
-    checks::request(&call.route.capability, &call.request)
-        .map_err(|reason| (DiagnosticSource::Engine, reason))
+    checks::request_on_route(call).map_err(|reason| (DiagnosticSource::Engine, reason))
 }
 
 #[cfg(test)]

@@ -12,6 +12,10 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 ## [Unreleased]
 
+### Added
+
+- Generate SVG or animated GIF files through format-capable project routes with `fx/image.generate@2`, and split a raster image into ordered PNG layers with `fx/image.decompose@1`. [#179](https://github.com/gridaco/fx/issues/179)
+
 ## [0.14.0] - 2026-12-09
 
 ### Added

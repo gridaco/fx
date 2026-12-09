@@ -128,6 +128,12 @@ compatible routes. Its output is `image`. Use `fx/image.edit@1` for edits,
 includes planned types. Check the
 [node guide](https://github.com/gridaco/fx/blob/main/docs/guide/03-nodes.md) for execution support.
 
+Use `fx/image.generate@2` with `output_format: svg` or `output_format: gif` on a route that
+supports the format. Read the requested file at `steps.draw.outputs.image`. SVG generation
+can also supply a PNG preview. Use `fx/image.decompose@1` with a raster input on a
+decomposition route for an ordered list of PNGs at `outputs.layers`.
+[Image formats and layers](https://github.com/gridaco/fx/blob/main/docs/guide/13-providers.md#image-formats-and-layers)
+
 Custom nodes declare `inputs`, `params`, `outputs` and any `resources`, `tools` or maximum `calls`
 they use. Read declared data through `ctx`, return declared outputs, and route paid work through
 FX's managed capability methods. Source changes affect identity by default. For a versioned node or

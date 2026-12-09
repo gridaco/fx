@@ -784,10 +784,7 @@ mod tests {
             ex.view_of(exp, None).unwrap_err().0,
             "a step refers back to itself"
         );
-        let token = Pending {
-            refs: BTreeSet::from(["split#1".to_string()]),
-            token: "t".into(),
-        };
+        let token = Pending::of("split#1", Some("t"));
         ex.exp_mut(exp).kind = ExpKind::Pending;
         ex.exp_mut(exp).token = Some(token.clone());
         assert_eq!(ex.view_of(exp, None), Ok(Val::Pending(Box::new(token))));
@@ -1040,10 +1037,7 @@ mod tests {
         );
         ex.exp_mut(group).then = Then::Skip;
         assert_eq!(ex.view_member(root, view, "m"), Ok(Val::Missing));
-        ex.exp_mut(group).until = vec![Until::Pending(Pending {
-            refs: BTreeSet::new(),
-            token: "t".into(),
-        })];
+        ex.exp_mut(group).until = vec![Until::Pending(Pending::new(BTreeSet::new(), &json!("t")))];
         assert!(matches!(
             ex.view_member(root, view, "m"),
             Ok(Val::Pending(_))

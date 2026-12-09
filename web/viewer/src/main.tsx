@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Copy, Download, Ellipsis, FileText, History, List, RefreshCw, Square, Workflow, X } from "lucide-react";
 import { ExternalFileController, FileInventoryController, OutputArchiveController, RunActionsController, RunHistoryController, ServiceIndexProjection, ViewerController, ViewerPage, ViewerPresentation, ViewerPresentationError, WaitingReviewController, elapsedLabel, outputFiles, ownsKeys, priceLabel, readFileInventory, skipExplanation, skipSourceScopes, ViewerEntryController, type Artifact, type CanvasPreview, type CanvasStep, type GraphDocument, type GraphInstance, type PendingRepeat, type RunHistory, type ServiceEntry, type ServiceIndex, type ViewerRun, type WorkflowNote, type ValueView, valueArtifacts, valueInspectionData, valueKindLabel, valueStateLabel, withReviewCards } from "@grida/fx-web";
-import { ExternalFileLink, NoteContent, StateIcon, StateLabel, Status, Value, Values, WorkflowCanvas, money, type WorkflowCanvasHandle } from "@grida/fx-react";
+import { ArtifactPreview, ExternalFileLink, NoteContent, StateIcon, StateLabel, Status, Value, Values, WorkflowCanvas, money, type WorkflowCanvasHandle } from "@grida/fx-react";
 import { RunFavicon } from "./run-favicon";
 import { RunActionsPanel } from "./run-actions";
 import { WaitingReviews } from "./waiting-reviews";
@@ -198,6 +198,7 @@ function RunDetails({ run, node, canvasNode, onInspectSource }: { run: ViewerRun
   </>;
   const [inputs, settings] = split(node.with, canvasNode);
   const skipped = node.state === "skipped" ? skipExplanation(node.skip_reason, run.nodes) : null;
+  const preview = node.attempt_preview ? artifacts.get(node.attempt_preview) : undefined;
   return <>
     <Heading title={node.title || node.path} id={node.id} kind="step id" state={node.state} meta={[canvasNode?.review_label, node.cache === "hit" && "cached", node.state === "waiting" && node.waiting_for && `for ${node.waiting_for}`,
       node.duration_ms !== null && duration(node.duration_ms), !!node.waited_ms && `waited ${duration(node.waited_ms)} for a route`]} />
@@ -207,6 +208,10 @@ function RunDetails({ run, node, canvasNode, onInspectSource }: { run: ViewerRun
       {skipped.related.map((source) => <button key={source.id} type="button" className="fx-detail-skip-source" title={source.id} onClick={() => onInspectSource?.(source.id)}>View {source.label} <ArrowUpRight {...iconProps} /></button>)}
       {node.error && <details className="fx-detail-skip-diagnostic"><summary>Recorded diagnostic</summary><p>{node.error}</p></details>}
     </section> : node.error && <Problem>{node.error}</Problem>}
+    {preview?.kind === "image/png" ? <section className="fx-detail-section">
+      <h3>Preview from failed attempt</h3>
+      <ArtifactPreview artifact={preview} externalFiles={externalFiles} />
+    </section> : null}
     {node.routes && <Section title="Routes" values={Object.fromEntries(Object.entries(node.routes).map(([name, route]) => [name, route.route]))} artifacts={artifacts} />}
     <Section title="Outputs" values={node.outputs} artifacts={artifacts} videoPreview={canvasNode?.preview} />
     <Section title="Inputs" values={inputs} artifacts={artifacts} />

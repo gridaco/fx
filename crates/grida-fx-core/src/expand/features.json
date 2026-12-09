@@ -11,9 +11,12 @@
    "flexible_size",
    "image_input",
    "png_output",
+   "svg_output",
+   "gif_output",
    "maximum_quality",
    "authored_prompt_passthrough"
   ],
+  "image.decompose": [],
   "image.edit": [
    "alpha",
    "opaque_background",

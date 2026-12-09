@@ -100,6 +100,7 @@ fn run(root: &Path, adapter: grida_fx_providers::Adapter) -> Arc<Services> {
         engine,
         ledger: Some(ledger),
         events: Some(events),
+        run_folder: None,
         pacing: Arc::new(Pacing::new()),
         cancel,
         invocation_id: "inv".into(),

@@ -6,8 +6,9 @@
 
 use grida_fx_core::value::{is_digest, parse_json};
 use grida_fx_runtime::folder::{
-    capped, keyed_path, named, step_file_path, step_folder, takes_of_id,
+    attempt_preview_path, capped, keyed_path, named, step_file_path, step_folder, takes_of_id,
 };
+use grida_fx_runtime::store::records::FileEntry;
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -100,6 +101,9 @@ pub struct Node {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<Value>,
+    /// Digest of the most recent preview retained by a failed attempt of this instance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt_preview: Option<String>,
     /// A recorded engine cause, kept separate from diagnostics and never inferred from status.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_reason: Option<Value>,
@@ -195,9 +199,8 @@ pub(crate) fn take_verified_paths() -> Vec<String> {
 }
 
 impl Snapshot {
-    /// Recorded identities and whether this run ever placed their bytes. Export selection
-    /// happens before verification so excluded attachments are never opened.
-    pub(crate) fn export_inventory(&self) -> Vec<(Artifact, bool)> {
+    /// Recorded identities and whether this run ever placed their bytes.
+    pub(crate) fn inventory(&self) -> Vec<(Artifact, bool)> {
         self.candidates
             .values()
             .map(|candidate| (candidate.artifact.clone(), !candidate.paths.is_empty()))
@@ -466,6 +469,7 @@ fn node(value: &Value, steps: &Map<String, Value>, types: &Map<String, Value>) -
         parameters: object(value.get("with")),
         outputs: json!({}),
         review_outcome: None,
+        attempt_preview: None,
         cache: None,
         error: text(value, "reason").map(str::to_string),
         diagnostic: None,
@@ -596,7 +600,7 @@ pub(crate) fn project_records(
     root: &Path,
     observed: &grida_fx_runtime::observation::RunSnapshot,
 ) -> io::Result<Snapshot> {
-    project_inventory(root, &observed.plan, &observed.events, Vec::new())
+    project_inventory(root, &observed.plan, &observed.events, Vec::new(), true)
 }
 
 /// Export values have one explicit encoding. Saved-plan values are plain JSON, unlike
@@ -620,7 +624,9 @@ pub(crate) fn project_export_records(
             encode_plain_map(&mut instance["with"]);
         }
     }
-    project_inventory(root, &plan, &observed.events, Vec::new())
+    // Exclude diagnostic previews before merging identical digests in the inventory. A preview
+    // must never supply the placement or metadata for a recorded export artifact.
+    project_inventory(root, &plan, &observed.events, Vec::new(), false)
 }
 
 fn verify_inventory(root: &Path, mut snapshot: Snapshot) -> io::Result<Snapshot> {
@@ -695,7 +701,7 @@ pub(crate) fn read_recorded_inventory(root: &Path) -> io::Result<Snapshot> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),
     };
-    let mut snapshot = project_inventory(root, &plan, &events, warnings)?;
+    let mut snapshot = project_inventory(root, &plan, &events, warnings, true)?;
     if snapshot.document.state == "unfinished"
         && grida_fx_runtime::observation::is_pausing(root, &events)
     {
@@ -751,6 +757,7 @@ fn project_inventory(
     plan: &Value,
     events: &[Value],
     mut warnings: Vec<String>,
+    include_attempt_previews: bool,
 ) -> io::Result<Snapshot> {
     let steps = plan
         .get("steps")
@@ -789,6 +796,8 @@ fn project_inventory(
     let mut charged = None;
     let mut outputs = json!({});
     let mut candidates = BTreeMap::new();
+    let mut attempt_previews = BTreeMap::new();
+    let mut attempt_preview_files = BTreeMap::new();
     // Each invocation's recorded start, which dates its events' offset_ms.
     let mut invocation_starts = BTreeMap::new();
     // Each invocation's latest offset_ms, and the last record, which time the run.
@@ -879,6 +888,13 @@ fn project_inventory(
                     (charged, event.get("charged_usd").and_then(Value::as_f64))
                 {
                     charged = Some(total + settled);
+                }
+            }
+            Some("call_attempt_failed") if include_attempt_previews => {
+                if let Some((id, preview)) = attempt_preview(event) {
+                    let digest = preview.digest.clone();
+                    attempt_previews.insert(id, digest.clone());
+                    attempt_preview_files.insert(digest, preview);
                 }
             }
             Some(event_name @ ("run_finished" | "run_paused")) => {
@@ -1151,6 +1167,7 @@ fn project_inventory(
     );
     let node_ids: BTreeSet<_> = nodes.iter().map(|node| node.id.clone()).collect();
     for node in &mut nodes {
+        node.attempt_preview = attempt_previews.remove(node.id.as_str());
         if node.state != "skipped"
             || node.skip_reason.as_ref().is_some_and(|reason| {
                 reason["sources"].as_array().is_none_or(|sources| {
@@ -1199,6 +1216,24 @@ fn project_inventory(
             );
         }
     }
+    // Ordinary placements and metadata take precedence over a failed attempt with the same bytes.
+    for (digest, preview) in attempt_preview_files {
+        let Some(path) = attempt_preview_path(&digest) else {
+            continue;
+        };
+        let candidate = candidates.entry(digest).or_insert_with(|| Candidate {
+            artifact: Artifact {
+                digest: preview.digest,
+                kind: preview.kind,
+                name: preview.name,
+                size: preview.size,
+                available: false,
+                url: None,
+            },
+            paths: Vec::new(),
+        });
+        candidate.paths.push(path);
+    }
     warnings.sort();
     warnings.dedup();
     let workflow = plan.get("workflow").cloned().unwrap_or_else(|| json!({}));
@@ -1232,6 +1267,19 @@ fn project_inventory(
         candidates,
         recorded,
     })
+}
+
+fn attempt_preview(event: &Value) -> Option<(&str, FileEntry)> {
+    let id = text(event, "id")?;
+    let preview = FileEntry::from_value(event.get("attempt_preview")?).ok()?;
+    (text(event, "capability") == Some("image.generate")
+        && text(event, "outcome") == Some("failed")
+        && event.get("retryable") == Some(&Value::Bool(false))
+        && preview.kind == "image/png"
+        && preview.name == "preview.png"
+        && preview.size > 0
+        && preview.key.is_none())
+    .then_some((id, preview))
 }
 
 enum Placement<'a> {

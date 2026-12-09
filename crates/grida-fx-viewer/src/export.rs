@@ -178,7 +178,7 @@ pub fn run_export_with_viewer(
     if !options.include_diagnostics {
         layout["diagnostics"] = json!([]);
     }
-    let inventory = snapshot.export_inventory();
+    let inventory = snapshot.inventory();
     if std::fs::symlink_metadata(destination).is_ok() {
         return Err(destination_exists());
     }

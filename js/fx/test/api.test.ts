@@ -34,7 +34,7 @@ import { repoRoot, SLOW, temporaryFolder, testEngine } from "./support.js";
 const engine = testEngine();
 
 /** A PNG of one opaque colour, `width` by `height`. */
-function png(width: number, height: number): Uint8Array {
+function png(width: number, height: number, colour = [40, 90, 160]): Uint8Array {
   const chunk = (tag: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(tag, "latin1"), data]);
     const length = Buffer.alloc(4);
@@ -47,7 +47,7 @@ function png(width: number, height: number): Uint8Array {
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
   header.set([8, 2, 0, 0, 0], 8);
-  const row = Buffer.concat([Buffer.from([0]), ...Array.from({ length: width }, () => Buffer.from([40, 90, 160]))]);
+  const row = Buffer.concat([Buffer.from([0]), ...Array.from({ length: width }, () => Buffer.from(colour))]);
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", header),
@@ -343,6 +343,57 @@ describe.skipIf(engine === null)("the SDK, driving the engine", () => {
         expect((second.outputs.image as RunFile).digest).toBe(image.digest);
       } finally {
         standing.cleanup();
+      }
+    },
+    SLOW,
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "gets the original SVG and ordered raster layers through workflow outputs",
+    async () => {
+      const fixture = temporaryFolder("image-outputs");
+      try {
+        cpSync(join(repoRoot, "fixtures", "image-outputs", "harness"), fixture.path, { recursive: true });
+        const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h2v2H0z"/></svg>');
+        const back = Buffer.from(png(4, 3));
+        const front = Buffer.from(png(4, 3, [170, 43, 167]));
+        writeFileSync(join(fixture.path, "source.png"), back);
+        const standIn: StandIn = (call) => {
+          if (call.capability === "image.generate") {
+            expect(call.request.output_format).toBe("svg");
+            return { files: { image: svg } };
+          }
+          expect(call.capability).toBe("image.decompose");
+          return { files: { front, back }, data: { layers: ["back", "front"] } };
+        };
+        const options = {
+          cwd: fixture.path,
+          env: { ...env, GRIDA_FX_NETWORK: "off" },
+          standIn,
+        };
+        const generated = await run("generate.yaml", {
+          ...options,
+          runDir: "runs/svg",
+          inputs: { format: "svg" },
+          deliver: { image: "design.svg" },
+        });
+        expect(generated.ok).toBe(true);
+        const file = generated.outputs.image as RunFile;
+        expect(file.kind).toBe("image/svg+xml");
+        expect(await file.read()).toEqual(svg);
+        expect(readFileSync(join(fixture.path, "design.svg"))).toEqual(svg);
+        expect(generated.outputs.preview == null).toBe(true);
+        const decomposed = await run("decompose.yaml", {
+          ...options,
+          runDir: "runs/layers",
+          inputs: { source: "source.png" },
+        });
+        expect(decomposed.ok).toBe(true);
+        const layers = decomposed.outputs.layers as RunFile[];
+        expect(layers.map((layer) => layer.kind)).toEqual(["image/png", "image/png"]);
+        expect(await Promise.all(layers.map((layer) => layer.read()))).toEqual([back, front]);
+      } finally {
+        fixture.cleanup();
       }
     },
     SLOW,

@@ -122,13 +122,18 @@ impl StandInChecks {
         files: IndexMap<String, StandInFile>,
         data: Value,
     ) -> Result<Answer, String> {
-        let answer = shape(&call.route.capability, files, data)?;
-        match self.adapters.serving(&call.route) {
-            Some(Adapter::Request(adapter)) => adapter.check(call, &answer)?,
-            Some(Adapter::Job(adapter)) => adapter.check(call, &answer)?,
-            None => checks::every_route(call, &answer)?,
-        }
+        let answer = shape_for_request(&call.route.capability, &call.request, files, data)?;
+        self.check_answer(call, &answer)?;
         Ok(answer)
+    }
+
+    /// Check an answer already normalized by `shape_for_request`.
+    pub fn check_answer(&self, call: &CallRequest, answer: &Answer) -> Result<(), String> {
+        match self.adapters.serving(&call.route) {
+            Some(Adapter::Request(adapter)) => adapter.check(call, answer),
+            Some(Adapter::Job(adapter)) => adapter.check(call, answer),
+            None => checks::every_route(call, answer),
+        }
     }
 }
 
@@ -149,6 +154,48 @@ pub fn shape(
     files: IndexMap<String, StandInFile>,
     data: Value,
 ) -> Result<Answer, String> {
+    shape_for_request(capability, &Value::Null, files, data)
+}
+
+/// Normalize the named answer files according to the requested output format.
+pub fn shape_for_request(
+    capability: &str,
+    request: &Value,
+    files: IndexMap<String, StandInFile>,
+    data: Value,
+) -> Result<Answer, String> {
+    use grida_fx_core::image_format::ImageFormat;
+    if capability == "image.decompose" {
+        let mut answer = Answer::new(data, None);
+        for (name, file) in files {
+            let file = typed_file(&name, "image/png", file)?;
+            answer.files.insert(name, file);
+        }
+        checks::layer_names(&answer)?;
+        return Ok(answer);
+    }
+    if capability == "image.generate" {
+        let format = capabilities::image_output_format(request)?;
+        if format != ImageFormat::Png {
+            if !files.contains_key("image")
+                && !(format == ImageFormat::Svg && files.contains_key("preview"))
+            {
+                return Err("the answer holds no image".into());
+            }
+            let mut answer = Answer::new(Value::Null, None);
+            for (name, file) in files {
+                let expected = match name.as_str() {
+                    "image" => format.mime(),
+                    "preview" if format == ImageFormat::Svg => "image/png",
+                    _ => return Err(format!("{capability} returns no file named {name}")),
+                };
+                let file = typed_file(&name, expected, file)?;
+                answer.files.insert(name, file);
+            }
+            answer.data = shaped_data(capability, &answer, data)?;
+            return Ok(answer);
+        }
+    }
     let Some(shipped) = capabilities::capability(capability) else {
         return unshipped(capability, files, data);
     };
@@ -171,12 +218,9 @@ pub fn shape(
             .find(|(named, _)| *named == name)
             .map_or("", |(_, kind)| *kind);
         let kind = if named.contains('/') {
-            match file.kind {
-                Some(kind) if kind != named => {
-                    return Err(format!("{name} is {}, not {named}", shown(&kind)));
-                }
-                _ => named.to_string(),
-            }
+            let file = typed_file(&name, named, file)?;
+            answer.files.insert(name, file);
+            continue;
         } else {
             model_kind(&name, file.kind.as_deref(), &file.bytes)?
         };
@@ -190,6 +234,18 @@ pub fn shape(
     }
     answer.data = shaped_data(capability, &answer, data)?;
     Ok(answer)
+}
+
+fn typed_file(name: &str, expected: &str, file: StandInFile) -> Result<AnsweredFile, String> {
+    if let Some(kind) = file.kind.as_deref()
+        && kind != expected
+    {
+        return Err(format!("{name} is {}, not {expected}", shown(kind)));
+    }
+    Ok(AnsweredFile {
+        kind: expected.to_string(),
+        bytes: file.bytes,
+    })
 }
 
 /// The kind of `mesh.generate`'s model: the kind its bytes show (module doc, step 3).

@@ -20,7 +20,7 @@ use std::sync::Arc;
 const WITHOUT_ADAPTER: [&str; 3] = ["structured.review", "vision.annotate", "vision.review"];
 
 /// Each capability's section of spec/capabilities.md. Adapters cite these numbers.
-const SECTIONS: [(u32, &str); 11] = [
+const SECTIONS: [(u32, &str); 12] = [
     (2, "image.generate"),
     (3, "image.edit"),
     (4, "structured.generate"),
@@ -32,6 +32,7 @@ const SECTIONS: [(u32, &str); 11] = [
     (10, "sound.generate"),
     (11, "speech.generate"),
     (12, "background.remove"),
+    (15, "image.decompose"),
 ];
 
 const ALL_TYPES: [MemberType; 10] = [
@@ -148,7 +149,7 @@ fn sample(ty: MemberType) -> Value {
 
 #[test]
 fn every_paid_builtin_sends_exactly_its_capability_s_members() {
-    let mut checked = 0;
+    let mut checked = BTreeSet::new();
     for (builtin, name) in paid_builtins() {
         if WITHOUT_ADAPTER.contains(&name) {
             continue;
@@ -157,13 +158,20 @@ fn every_paid_builtin_sends_exactly_its_capability_s_members() {
             .unwrap_or_else(|| panic!("{}: {name} is not in CAPABILITIES", builtin.uses));
         let sent = sent_by(builtin);
         let sent_names: Vec<&str> = sent.iter().map(|s| s.name.as_str()).collect();
-        let members: Vec<&str> = capability.members.iter().map(|m| m.name).collect();
+        let members: Vec<_> = capability
+            .members
+            .iter()
+            .filter(|member| {
+                builtin.uses != "fx/image.generate@1" || member.name != "output_format"
+            })
+            .collect();
         assert_eq!(
-            sent_names, members,
+            sent_names,
+            members.iter().map(|member| member.name).collect::<Vec<_>>(),
             "{}: the members, in order",
             builtin.uses
         );
-        for (sent, member) in sent.iter().zip(capability.members) {
+        for (sent, member) in sent.iter().zip(members) {
             let ty = sent
                 .ty
                 .as_ref()
@@ -184,10 +192,10 @@ fn every_paid_builtin_sends_exactly_its_capability_s_members() {
                 );
             }
         }
-        checked += 1;
+        checked.insert(name);
     }
     assert_eq!(
-        checked,
+        checked.len(),
         CAPABILITIES.len() - 1,
         "every capability but agent.turn"
     );
@@ -256,6 +264,9 @@ fn what_a_paid_builtin_sends_passes_the_capability_check() {
         if name == "mesh.generate" {
             most.remove("image");
         }
+        if let Some(format) = most.get_mut("output_format") {
+            *format = json!("png");
+        }
         assert_eq!(
             check_request(name, &Value::Object(most)),
             Ok(()),
@@ -282,6 +293,29 @@ fn every_output_of_a_paid_builtin_takes_a_file_of_its_answer() {
         let Some(capability) = capability(name) else {
             continue;
         };
+        match builtin.uses.as_str() {
+            "fx/image.generate@2" => {
+                assert_eq!(builtin.spec.outputs.len(), 2);
+                let image = &builtin.spec.outputs["image"];
+                assert_eq!(image.kind, "image");
+                assert_eq!(image.shape, PortShape::One);
+                assert!(!image.optional);
+                let preview = &builtin.spec.outputs["preview"];
+                assert_eq!(preview.kind, "image/png");
+                assert_eq!(preview.shape, PortShape::One);
+                assert!(preview.optional);
+                continue;
+            }
+            "fx/image.decompose@1" => {
+                assert_eq!(builtin.spec.outputs.len(), 1);
+                let layers = &builtin.spec.outputs["layers"];
+                assert_eq!(layers.kind, "image/png");
+                assert_eq!(layers.shape, PortShape::List);
+                assert!(!layers.optional);
+                continue;
+            }
+            _ => {}
+        }
         let mut taken = BTreeSet::new();
         for (port_name, port) in &builtin.spec.outputs {
             if family(&port.kind) == "json" {
@@ -319,7 +353,7 @@ fn every_output_of_a_paid_builtin_takes_a_file_of_its_answer() {
 }
 
 #[test]
-fn the_judge_capabilities_are_exactly_the_ones_without_an_adapter() {
+fn standard_capabilities_and_registry_agree() {
     let declared: BTreeSet<&str> = paid_builtins().into_iter().map(|(_, name)| name).collect();
     let shipped: BTreeSet<&str> = CAPABILITIES.iter().map(|c| c.name).collect();
     let without: BTreeSet<&str> = declared.difference(&shipped).copied().collect();
@@ -327,11 +361,18 @@ fn the_judge_capabilities_are_exactly_the_ones_without_an_adapter() {
     // The engine builds agent.turn; every other capability FX ships has a built-in.
     let unsent: Vec<&str> = shipped.difference(&declared).copied().collect();
     assert_eq!(unsent, vec!["agent.turn"]);
-    // An adapter serves every shipped capability, and none of the others.
+    // Decomposition starts with a managed project adapter.
     let registry = adapters(&setup(Arc::new(NoNetwork), test_keys()));
     let served: BTreeSet<String> = registry.served().into_iter().map(|(c, _)| c).collect();
     let served: BTreeSet<&str> = served.iter().map(String::as_str).collect();
-    assert_eq!(served, shipped);
+    assert_eq!(
+        served,
+        shipped
+            .iter()
+            .copied()
+            .filter(|name| *name != "image.decompose")
+            .collect()
+    );
     for name in WITHOUT_ADAPTER {
         assert_eq!(
             check_request(name, &json!({})),
@@ -543,7 +584,20 @@ fn long_jobs_and_answer_files_are_as_the_sections_say() {
             section.number,
             capability.name
         );
+        if capability.name == "image.decompose" {
+            assert!(text.contains("uniquely named files of kind `image/png`"));
+            assert!(text.contains(r#"`{"layers": [<file name>, …]}`"#));
+            continue;
+        }
         for (file, kind) in capability.files {
+            if capability.name == "image.generate" {
+                // The baseline answer kind comes from the request; omission selects PNG.
+                for kind in ["image/png", "image/svg+xml", "image/gif"] {
+                    assert!(text.contains(&format!("`{kind}`")));
+                }
+                assert!(text.contains("file named `image`"));
+                continue;
+            }
             assert!(
                 text.contains(&format!("the file `{file}`")),
                 "§{} names no answer file {file}",

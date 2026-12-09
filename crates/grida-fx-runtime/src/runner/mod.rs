@@ -669,10 +669,12 @@ fn invoke(
     let ledger = Arc::new(ledger);
     let scoped = first.as_ref().unwrap_or(&plan.expansion);
     ledger.replay(&prior, &|id: &str| scopes_of(scoped, id));
+    let folder = Arc::new(folder);
     let mut services = Services::run(
         Arc::clone(engine),
         Arc::clone(&ledger),
         Arc::clone(&log),
+        Arc::clone(&folder),
         invocation_id,
         cancel.clone(),
     );
@@ -688,7 +690,7 @@ fn invoke(
         planner,
         host,
         options,
-        folder: Arc::new(folder),
+        folder,
         log,
         ledger,
         services,

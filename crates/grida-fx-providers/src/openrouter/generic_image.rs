@@ -143,7 +143,7 @@ impl OpenRouterGenericImages {
             return Err(not_served(call));
         }
         let controls = self.controls(call)?;
-        crate::capabilities::check_request(&route.capability, &call.request)?;
+        crate::checks::png_image_request(call)?;
         let credential = self.client.credential()?;
         let mut owned = OWNED.to_vec();
         if self.discovered {

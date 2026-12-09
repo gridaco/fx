@@ -1,4 +1,4 @@
-//! The built-in node types (`fx/<name>@<major>`), embedded as data: `catalog.json`, the 38
+//! The built-in node types (`fx/<name>@<major>`), embedded as data: `catalog.json`, the 40
 //! standard types.
 //!
 //! `catalog.json` is `{"kind": "fx-std-catalog-v1", "types": [...]}`; each type has `uses`,
@@ -10,7 +10,7 @@
 //!
 //! The catalog is read once, with FX's JSON reader (one number type), and every spec is
 //! validated with its capability and its engine-native output notation when applicable. `nodes`
-//! kinds are 11 paid, 5 judge, 22 free.
+//! kinds are 13 paid, 5 judge, 22 free.
 
 pub mod waiting;
 
@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn the_catalog_parses() {
-        assert_eq!(builtins().len(), 38);
+        assert_eq!(builtins().len(), 40);
         for builtin in builtins() {
             let wire = builtin.spec.to_type_spec();
             let restored = NodeSpec::read_type_spec(
@@ -169,7 +169,17 @@ mod tests {
         assert_eq!(generate.identity(), "fx/image.generate@1.1");
         assert_eq!(generate.body, BodyKind::Capability);
         assert_eq!(generate.spec.capability.as_deref(), Some("image.generate"));
-        assert!(builtin("image.generate", 2).is_none());
+        let formatted = builtin("image.generate", 2).unwrap();
+        assert!(formatted.spec.is_optional_param("output_format"));
+        assert!(
+            formatted.spec.params["output_format"]
+                .get("default")
+                .is_none()
+        );
+        assert_eq!(formatted.spec.outputs["image"].notation(), "image");
+        assert_eq!(formatted.spec.outputs["preview"].notation(), "image/png?");
+        let decompose = builtin("image.decompose", 1).unwrap();
+        assert_eq!(decompose.spec.outputs["layers"].notation(), "image/png[]");
         assert!(builtin("nope", 1).is_none());
         assert_eq!(builtin("select", 1).unwrap().body, BodyKind::Engine);
         let review = &builtin("await", 1).unwrap().spec;

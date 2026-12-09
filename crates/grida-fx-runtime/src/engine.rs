@@ -35,6 +35,7 @@
 
 use crate::calls::pacing::Pacing;
 use crate::events::EventLog;
+use crate::folder::RunFolder;
 use crate::host::pool::HostPools;
 use crate::host::process::HostSpec;
 use crate::ledger::Ledger;
@@ -298,6 +299,8 @@ pub struct Services {
     pub ledger: Option<Arc<Ledger>>,
     /// The run's event log; `None` while planning.
     pub events: Option<Arc<EventLog>>,
+    /// The locked folder used to retain artifacts from failed paid attempts.
+    pub run_folder: Option<Arc<RunFolder>>,
     pub pacing: Arc<Pacing>,
     pub cancel: Cancel,
     /// Serialized execution admission, cancellation acceptance and finalization.
@@ -329,6 +332,7 @@ impl Services {
             engine,
             ledger: None,
             events: None,
+            run_folder: None,
             pacing: Arc::new(Pacing::new()),
             control: crate::run_control::RunControl::unrecorded(cancel.clone()),
             cancel,
@@ -347,6 +351,7 @@ impl Services {
         engine: Arc<Engine>,
         ledger: Arc<Ledger>,
         events: Arc<EventLog>,
+        run_folder: Arc<RunFolder>,
         invocation_id: String,
         cancel: Cancel,
     ) -> Services {
@@ -355,6 +360,7 @@ impl Services {
             engine,
             ledger: Some(ledger),
             events: Some(events),
+            run_folder: Some(run_folder),
             pacing: Arc::new(Pacing::new()),
             cancel,
             invocation_id,

@@ -1,0 +1,15 @@
+fx: workflow/v1
+id: formats
+title: Image formats
+inputs:
+  format: {type: string}
+  prompt: {type: string, default: Draw a kite}
+steps:
+  draw:
+    uses: fx/image.generate@2
+    with:
+      prompt: ${{ inputs.prompt }}
+      output_format: ${{ inputs.format }}
+outputs:
+  image: ${{ steps.draw.outputs.image }}
+  preview: ${{ steps.draw.outputs.preview }}

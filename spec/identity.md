@@ -59,6 +59,7 @@ A file's **kind** comes from its suffix, compared case-insensitively. It is not 
 | `.jpg`, `.jpeg` | `image/jpeg` | `.mp3` | `audio/mpeg` |
 | `.webp` | `image/webp` | `.ogg` | `audio/ogg` |
 | `.gif` | `image/gif` | `.mp4` | `video/mp4` |
+| `.svg` | `image/svg+xml` | | |
 | `.md` | `text/markdown` | `.webm` | `video/webm` |
 | `.txt` | `text/plain` | `.mkv` | `video/x-matroska` |
 | `.json` | `json` | `.glb` | `model/gltf-binary` |

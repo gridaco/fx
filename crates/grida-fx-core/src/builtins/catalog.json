@@ -47,6 +47,84 @@
    "body": "capability"
   },
   {
+   "uses": "fx/image.generate@2",
+   "name": "image.generate",
+   "major": 2,
+   "version": 1,
+   "description": "Generate one PNG, SVG or GIF on a route that supports the requested output format.",
+   "inputs": {
+    "references": "image[]?"
+   },
+   "params": {
+    "prompt": {
+     "type": "string",
+     "x-fx-template": true
+    },
+    "size": {
+     "type": "string",
+     "x-fx-optional": true
+    },
+    "background": {
+     "enum": ["opaque", "transparent", "auto"],
+     "default": "auto"
+    },
+    "output_format": {
+     "enum": ["png", "svg", "gif"],
+     "x-fx-optional": true
+    },
+    "vars": {
+     "type": "object",
+     "default": {}
+    },
+    "provider_options": {
+     "type": "object",
+     "x-fx-optional": true
+    }
+   },
+   "outputs": {
+    "image": "image",
+    "preview": "image/png?"
+   },
+   "judge": false,
+   "capability": "image.generate",
+   "calls": {},
+   "resources": [],
+   "tools": [],
+   "retry": "service",
+   "body": "capability"
+  },
+  {
+   "uses": "fx/image.decompose@1",
+   "name": "image.decompose",
+   "major": 1,
+   "version": 1,
+   "description": "Decompose one raster image into aligned PNG layers in back-to-front order.",
+   "inputs": {
+    "image": "image"
+   },
+   "params": {
+    "prompt": {
+     "type": "string",
+     "x-fx-template": true,
+     "x-fx-optional": true
+    },
+    "provider_options": {
+     "type": "object",
+     "x-fx-optional": true
+    }
+   },
+   "outputs": {
+    "layers": "image/png[]"
+   },
+   "judge": false,
+   "capability": "image.decompose",
+   "calls": {},
+   "resources": [],
+   "tools": [],
+   "retry": "service",
+   "body": "capability"
+  },
+  {
    "uses": "fx/image.edit@1",
    "name": "image.edit",
    "major": 1,

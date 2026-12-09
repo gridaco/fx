@@ -288,19 +288,21 @@ fn raw_plan_marker_objects_stay_opaque_and_never_become_artifacts() {
 
 #[test]
 fn policy_exclusion_never_reads_attachment_bytes() {
-    let fixture = source("text/plain");
-    let parent = tempfile::tempdir().unwrap();
-    std::fs::remove_file(fixture.root().join("files/draw/image.txt")).unwrap();
-    read::take_verified_paths();
-    let result = export(&fixture, &parent, ExportOptions::default()).unwrap();
-    assert_eq!(result.files, 0);
-    assert!(
-        result
-            .omitted_artifacts
-            .iter()
-            .any(|entry| entry.reason == "policy_excluded")
-    );
-    assert!(read::take_verified_paths().is_empty());
+    for (kind, suffix) in [("text/plain", "txt"), ("image/svg+xml", "svg")] {
+        let fixture = source(kind);
+        let parent = tempfile::tempdir().unwrap();
+        std::fs::remove_file(fixture.root().join(format!("files/draw/image.{suffix}"))).unwrap();
+        read::take_verified_paths();
+        let result = export(&fixture, &parent, ExportOptions::default()).unwrap();
+        assert_eq!(result.files, 0);
+        assert!(
+            result
+                .omitted_artifacts
+                .iter()
+                .any(|entry| entry.reason == "policy_excluded")
+        );
+        assert!(read::take_verified_paths().is_empty());
+    }
 }
 
 #[test]

@@ -77,7 +77,7 @@ use grida_fx_providers::adapter::{
 };
 use grida_fx_providers::redact::Redactor;
 use grida_fx_providers::setup::{Client, Setup};
-use grida_fx_providers::stand_in::{StandInFile, shape};
+use grida_fx_providers::stand_in::{StandInFile, shape_for_request};
 use grida_fx_providers::transport::{Body, HttpRequest, Lane, Method, Phase, TransportErrorKind};
 use grida_fx_providers::{Adapters, BoxFuture};
 use indexmap::IndexMap;
@@ -610,7 +610,7 @@ impl AdapterHost {
                 },
             );
         }
-        let mut answer = shape(&call.route.capability, files, wire.data)
+        let mut answer = shape_for_request(&call.route.capability, &call.request, files, wire.data)
             .map_err(|reason| Refusal::Shape { reason, cost })?;
         answer.cost = cost;
         answer.usage = wire.usage.map(|usage| {

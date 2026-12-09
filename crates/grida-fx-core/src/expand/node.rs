@@ -62,7 +62,7 @@ use crate::registry::ResolvedType;
 use crate::routes::Route;
 use crate::spec::{NodeSpec, Port, Shape};
 use crate::text;
-use crate::val::{FileValue, Val};
+use crate::val::{FileValue, PendingFileKind, PendingKind, Val};
 use crate::value::digest_with_fresh_id;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
@@ -853,17 +853,37 @@ impl Expander<'_> {
         let outer = std::mem::replace(&mut self.selecting, selecting);
         self.wiring.begin_capture(name);
         self.wiring.values.begin();
-        let value = self.evaluate_into(frame, raw, &at, &mut gathering.reads);
+        let (value, reads) = self.evaluate_reading(frame, raw, &at);
         let sources = self.wiring.values.end();
         if let Some(consumer) = self.value_consumers.last() {
             self.value_ledger
                 .sources(sources, super::values::ValueEndpoint::input(consumer, name));
         }
         let (bindings, interfaces) = self.wiring.end_capture_full();
-        gathering.bindings.extend(bindings);
-        gathering.interfaces.extend(interfaces);
         self.selecting = outer;
         self.with_entry_value(resolved, name, &at, selecting, value, gathering);
+        if let Some(port) = spec.inputs.get(name) {
+            let typed_outputs: Vec<_> = reads
+                .iter()
+                .filter(|id| {
+                    self.instances.get(*id).is_some_and(|instance| {
+                        matches!(
+                            instance.uses.as_str(),
+                            "fx/image.generate@2" | "fx/image.decompose@1"
+                        )
+                    })
+                })
+                .filter_map(|id| self.env.results.get(id))
+                .flat_map(|result| result.outputs.values())
+                .collect();
+            if let Some(message) = incompatible_input(&gathering.values[name], port, &typed_outputs)
+            {
+                self.problem(&at, message);
+            }
+        }
+        gathering.reads.extend(reads);
+        gathering.bindings.extend(bindings);
+        gathering.interfaces.extend(interfaces);
     }
 
     /// `{type} has no input or setting {name}` at `<w>.with.<name>`.
@@ -1088,6 +1108,71 @@ impl Expander<'_> {
         }
         ids
     }
+}
+
+/// Check the kinds promised by the new image nodes while an upstream result is pending, and
+/// its actual files once present. Other files read by the same expression retain their usual
+/// semantics.
+fn incompatible_input(value: &Val, port: &Port, typed_outputs: &[&Val]) -> Option<String> {
+    let check = |kind: &str, shape: Shape| {
+        let kind_matches =
+            port.kind == "file" || port.kind == kind || port.kind == crate::kinds::family(kind);
+        if kind_matches && shape == port.shape {
+            return None;
+        }
+        let shape = match shape {
+            Shape::One => "",
+            Shape::List => "[]",
+            Shape::Keyed => "{}",
+        };
+        Some(format!(
+            "input expects {}, got {kind}{shape}",
+            port.notation()
+        ))
+    };
+    match value {
+        Val::File(file) if is_typed_output(file, typed_outputs) => check(&file.kind, Shape::One),
+        Val::Pending(pending) => match &pending.kind {
+            Some(PendingKind::File(PendingFileKind::One(kind))) => check(kind, Shape::One),
+            Some(PendingKind::File(PendingFileKind::List(kind))) => check(kind, Shape::List),
+            _ => None,
+        },
+        Val::List(items) => items.iter().find_map(|item| {
+            incompatible_item(item, typed_outputs, |kind| check(kind, Shape::List))
+        }),
+        Val::Object(items) => items.values().find_map(|item| {
+            incompatible_item(item, typed_outputs, |kind| check(kind, Shape::Keyed))
+        }),
+        Val::Collection(collection) => collection.items.iter().find_map(|(_, item)| {
+            incompatible_item(item, typed_outputs, |kind| check(kind, Shape::Keyed))
+        }),
+        _ => None,
+    }
+}
+
+fn incompatible_item(
+    value: &Val,
+    typed_outputs: &[&Val],
+    check: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    match value {
+        Val::File(file) if is_typed_output(file, typed_outputs) => check(&file.kind),
+        Val::Pending(pending) => match &pending.kind {
+            Some(PendingKind::File(PendingFileKind::One(kind))) => check(kind),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A read can come from a condition, a discarded value or another item of a collection. Match
+/// the file to the output itself, including files whose collection keys have changed.
+fn is_typed_output(file: &FileValue, outputs: &[&Val]) -> bool {
+    let same_file = |value: &Val| matches!(value, Val::File(output) if output.digest == file.digest && output.kind == file.kind && output.name == file.name);
+    outputs.iter().any(|output| match output {
+        Val::List(items) => items.iter().any(same_file),
+        output => same_file(output),
+    })
 }
 
 /// `<w>.with.<name>`.

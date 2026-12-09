@@ -13,6 +13,7 @@ pub mod expand;
 pub mod expr;
 pub mod facts;
 pub mod host;
+pub mod image_format;
 pub mod inputs;
 pub mod kinds;
 pub mod lock;

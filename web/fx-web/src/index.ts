@@ -39,6 +39,8 @@ export interface RunNode {
   error: string | null;
   /** Safe provider evidence recorded independently of node facts. */
   diagnostic?: Record<string, unknown>;
+  /** Digest of the most recent PNG from a failed attempt. */
+  attempt_preview?: string;
   /** Structured engine-recorded cause; absent on older or unexplained skips. */
   skip_reason?: SkipReason;
   duration_ms: number | null;
@@ -141,6 +143,7 @@ function node(value: unknown): value is RunNode {
     && nullableString(value.cache)
     && nullableString(value.error)
     && (value.diagnostic === undefined || diagnostic(value.diagnostic))
+    && (value.attempt_preview === undefined || typeof value.attempt_preview === "string" && /^[a-f0-9]{64}$/.test(value.attempt_preview))
     && (value.skip_reason === undefined || value.state === "skipped" && isSkipReason(value.skip_reason))
     && (value.review_outcome === undefined || (
       typeof value.uses === "string" && /^fx\/await@0*1$/.test(value.uses)

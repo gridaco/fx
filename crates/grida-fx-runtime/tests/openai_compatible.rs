@@ -154,6 +154,7 @@ async fn play_with_contract(
         engine: Arc::clone(&engine),
         ledger: Some(Arc::clone(&ledger)),
         events: Some(events),
+        run_folder: None,
         pacing: Arc::new(Pacing::new()),
         cancel,
         invocation_id: "inv".into(),

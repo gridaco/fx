@@ -11,10 +11,12 @@
 use crate::BoxFuture;
 use crate::redact::Redactor;
 use crate::transport::HttpResponse;
+use grida_fx_core::image_format::ImageFormat;
 use grida_fx_core::money::{Units, Usd};
 use grida_fx_core::routes::{PriceUnit, Route};
 use indexmap::IndexMap;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -74,6 +76,8 @@ pub struct RouteLimits {
     /// Whether the route declares the feature `text_to_video`: it draws a clip from the prompt
     /// alone (spec/capabilities.md §6).
     pub text_to_video: bool,
+    /// The declared generation formats. An empty set carries the legacy PNG default.
+    pub image_output_features: BTreeSet<String>,
 }
 
 impl RouteLimits {
@@ -89,6 +93,12 @@ impl RouteLimits {
                 .map(|by| (by, price.tiers.keys().cloned().collect())),
             image_input: route.features.contains("image_input"),
             text_to_video: route.features.contains("text_to_video"),
+            image_output_features: [ImageFormat::Png, ImageFormat::Svg, ImageFormat::Gif]
+                .into_iter()
+                .map(ImageFormat::feature)
+                .filter(|feature| route.features.contains(*feature))
+                .map(str::to_string)
+                .collect(),
         }
     }
 
