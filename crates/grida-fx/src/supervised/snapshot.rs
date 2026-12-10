@@ -110,15 +110,16 @@ pub fn send_call(
     let mut count = 0;
     let mut paths = BTreeSet::from([PathBuf::from(LOCK_FILE)]);
     if let Some(bytes) = config {
-        let (table_files, directories) = call_route_paths(&bytes)?;
-        for directory in directories {
+        let tables = call_route_paths(root, &bytes)?;
+        for directory in tables.directories {
             check()?;
             if !root.join(directory).symlink_metadata()?.is_dir() {
                 return Err(invalid_route_path());
             }
         }
         paths.extend(
-            table_files
+            tables
+                .files
                 .into_iter()
                 .filter(|path| path != Path::new(PROJECT_FILE)),
         );
@@ -164,25 +165,44 @@ fn optional_call_file(
     }
 }
 
-/// Keep the directories traversed by the original spelling, even if a later
-/// parent component cancels them. The worker can then use the unchanged YAML.
-fn call_route_paths(bytes: &[u8]) -> io::Result<(BTreeSet<PathBuf>, BTreeSet<PathBuf>)> {
-    let mut files = BTreeSet::new();
-    let mut directories = BTreeSet::new();
-    let Ok(document) = grida_fx_core::yaml::load(bytes, PROJECT_FILE) else {
-        return Ok((files, directories));
+#[derive(Default)]
+struct CallRoutes {
+    files: BTreeSet<PathBuf>,
+    directories: BTreeSet<PathBuf>,
+    rebased_project: Option<Vec<u8>>,
+}
+
+/// Keep the directories traversed even if a later parent component cancels
+/// them. Rebase absolute declarations so the worker opens only staged paths.
+fn call_route_paths(root: &Path, bytes: &[u8]) -> io::Result<CallRoutes> {
+    let mut routes = CallRoutes::default();
+    let Ok(mut document) = grida_fx_core::yaml::load(bytes, PROJECT_FILE) else {
+        return Ok(routes);
     };
-    for table in document["route_tables"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|table| table.as_str())
-    {
-        if table.len() > NAME_LIMIT {
+    let Some(tables) = document
+        .get_mut("route_tables")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return Ok(routes);
+    };
+    let mut rebased = false;
+    for table in tables {
+        let Some(label) = table.as_str() else {
+            continue;
+        };
+        if label.len() > NAME_LIMIT {
             return Err(invalid_route_path());
         }
+        let original = Path::new(label);
+        let relative = if original.is_absolute() {
+            original
+                .strip_prefix(root)
+                .map_err(|_| invalid_route_path())?
+        } else {
+            original
+        };
         let mut path = PathBuf::new();
-        let mut parts = Path::new(table).components().peekable();
+        let mut parts = relative.components().peekable();
         while let Some(part) = parts.next() {
             match part {
                 Component::Normal(name) if name.to_str().is_some_and(|name| !excluded(name)) => {
@@ -191,8 +211,8 @@ fn call_route_paths(bytes: &[u8]) -> io::Result<(BTreeSet<PathBuf>, BTreeSet<Pat
                         return Err(invalid_route_path());
                     }
                     if parts.peek().is_some() {
-                        directories.insert(path.clone());
-                        budget(files.len() + directories.len(), 0, 0)?;
+                        routes.directories.insert(path.clone());
+                        budget(routes.files.len() + routes.directories.len(), 0, 0)?;
                     }
                 }
                 Component::CurDir => {}
@@ -203,16 +223,25 @@ fn call_route_paths(bytes: &[u8]) -> io::Result<(BTreeSet<PathBuf>, BTreeSet<Pat
         if !safe_relative(&path) {
             return Err(invalid_route_path());
         }
-        files.insert(path);
-        budget(files.len() + directories.len(), 0, 0)?;
+        routes.files.insert(path);
+        budget(routes.files.len() + routes.directories.len(), 0, 0)?;
+        if original.is_absolute() {
+            *table = serde_json::Value::from(relative.to_str().ok_or_else(invalid_route_path)?);
+            rebased = true;
+        }
     }
-    Ok((files, directories))
+    if rebased {
+        let projected = serde_json::to_vec(&document)?;
+        budget(1, projected.len(), projected.len())?;
+        routes.rebased_project = Some(projected);
+    }
+    Ok(routes)
 }
 
 fn invalid_route_path() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "hosted route tables must use regular project-relative paths without links",
+        "hosted route tables must use regular paths inside the project without links",
     )
 }
 
@@ -248,14 +277,14 @@ fn file_bytes(path: &Path, check: &dyn Fn() -> io::Result<()>) -> io::Result<Vec
     }
 }
 
-pub fn receive(root: &Path, source: &mut impl Read, inline: bool) -> io::Result<TempDir> {
+pub fn receive(root: &Path, source: &mut impl Read, inline: Option<&Path>) -> io::Result<TempDir> {
     let stage = tempfile::Builder::new()
         .prefix(".fx-project-")
         .tempdir_in(root)?;
     let mut total = 0;
     let mut count = 0;
     let mut allowed =
-        inline.then(|| BTreeSet::from([PathBuf::from(PROJECT_FILE), PathBuf::from(LOCK_FILE)]));
+        inline.map(|_| BTreeSet::from([PathBuf::from(PROJECT_FILE), PathBuf::from(LOCK_FILE)]));
     loop {
         let (tag, name) = read_frame(source, NAME_LIMIT)?;
         if tag == END && name.is_empty() {
@@ -273,25 +302,30 @@ pub fn receive(root: &Path, source: &mut impl Read, inline: bool) -> io::Result<
                 "an inline call cannot stage this project file",
             ));
         }
-        let (tag, bytes) = read_frame(source, FILE_LIMIT)?;
+        let (tag, mut bytes) = read_frame(source, FILE_LIMIT)?;
         if tag != FILE_BYTES {
             return Err(io::Error::other("invalid hosted project file"));
         }
+        let received = bytes.len();
         if relative == Path::new(PROJECT_FILE)
-            && let Some(paths) = allowed.as_mut()
+            && let Some((project, paths)) = inline.zip(allowed.as_mut())
         {
-            let (table_files, directories) = call_route_paths(&bytes)?;
+            let tables = call_route_paths(project, &bytes)?;
             paths.extend(
-                table_files
+                tables
+                    .files
                     .into_iter()
                     .filter(|path| path != Path::new(PROJECT_FILE)),
             );
-            for directory in directories {
+            for directory in tables.directories {
                 fs::create_dir_all(stage.path().join(directory))?;
+            }
+            if let Some(rebased) = tables.rebased_project {
+                bytes = rebased;
             }
         }
         count += 1;
-        total += bytes.len();
+        total += received.max(bytes.len());
         budget(count, total, bytes.len())?;
         let destination = stage.path().join(relative);
         fs::create_dir_all(destination.parent().expect("stage parent"))?;
@@ -349,7 +383,7 @@ mod tests {
         fs::create_dir(root.join("tables")).unwrap();
         let mut request = Vec::new();
         send_call(&root, &mut request, &|| Ok(())).unwrap();
-        let stage = receive(state.path(), &mut request.as_slice(), true).unwrap();
+        let stage = receive(state.path(), &mut request.as_slice(), Some(&root)).unwrap();
         assert_eq!(
             fs::read(stage.path().join(PROJECT_FILE)).unwrap(),
             declaration
@@ -369,8 +403,40 @@ mod tests {
             ".fx/routes.yaml",
         ] {
             let declaration = format!("fx: project/v1\nroute_tables: [{table}]\n");
-            assert!(call_route_paths(declaration.as_bytes()).is_err());
+            assert!(call_route_paths(&root, declaration.as_bytes()).is_err());
         }
+    }
+
+    #[test]
+    fn inline_snapshot_rebases_an_absolute_table_before_the_worker_reads_it() {
+        let caller = tempfile::tempdir().unwrap();
+        let root = caller.path().canonicalize().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let table = root.join("routes.yaml");
+        let declaration = serde_json::json!({
+            "fx": "project/v1",
+            "route_tables": [table],
+            "routes": {"image.generate": "paper@acme"},
+        });
+        fs::write(root.join(PROJECT_FILE), declaration.to_string()).unwrap();
+        let routes = b"fx: routes/v1\nroutes: []\n";
+        fs::write(&table, routes).unwrap();
+        let mut request = Vec::new();
+        send_call(&root, &mut request, &|| Ok(())).unwrap();
+        fs::remove_file(&table).unwrap();
+
+        let stage = receive(state.path(), &mut request.as_slice(), Some(&root)).unwrap();
+        let project = grida_fx_core::docs::project::Project::find(stage.path()).unwrap();
+        assert_eq!(project.document.route_tables, ["routes.yaml"]);
+        assert_eq!(fs::read(stage.path().join("routes.yaml")).unwrap(), routes);
+        assert!(
+            grida_fx_core::routes::load_catalog(
+                &project,
+                &grida_fx_core::routes::RouteTable::new(),
+                &[]
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -397,7 +463,12 @@ mod tests {
         write_frame(&mut request, FILE_BYTES, b"not an inline input").unwrap();
         write_frame(&mut request, END, &[]).unwrap();
 
-        let error = receive(state.path(), &mut request.as_slice(), true).unwrap_err();
+        let error = receive(
+            state.path(),
+            &mut request.as_slice(),
+            Some(Path::new("/workspace")),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("inline call cannot stage"));
         assert!(fs::read_dir(state.path()).unwrap().next().is_none());
     }

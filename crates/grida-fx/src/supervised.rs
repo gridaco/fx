@@ -189,7 +189,12 @@ fn write_output(mut output: impl Write, data: &[u8]) -> Result<(), Error> {
 fn broker() -> Result<u8, Error> {
     let stream = fd_three()?;
     let active = Arc::new(AtomicUsize::new(0));
-    while let Some([command, nodes]) = rights::recv(&stream).map_err(transport)? {
+    let end = loop {
+        let [command, nodes] = match rights::recv(&stream) {
+            Ok(Some(pair)) => pair,
+            Ok(None) => break Ok(0),
+            Err(error) => break Err(transport(error)),
+        };
         let command = UnixStream::from(command);
         if active.fetch_add(1, Ordering::AcqRel) >= MAX_WORKERS {
             active.fetch_sub(1, Ordering::AcqRel);
@@ -201,11 +206,12 @@ fn broker() -> Result<u8, Error> {
             let _ = supervise(command, Some(nodes));
             active.fetch_sub(1, Ordering::AcqRel);
         });
-    }
+    };
+    // Even if the shell's broker channel fails, each active invocation still owns its stream.
     while active.load(Ordering::Acquire) != 0 {
         std::thread::sleep(Duration::from_millis(20));
     }
-    Ok(0)
+    end
 }
 
 fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error> {
@@ -241,7 +247,7 @@ fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error
         .ok_or_else(|| Error::usage("the launcher did not configure private FX state"))?;
     let stage = match request.project.as_deref() {
         Some(project) if !project.starts_with(&state) && !state.starts_with(project) => {
-            let inline = request.args[0] == "call";
+            let inline = (request.args[0] == "call").then_some(project);
             match snapshot::receive(&state, &mut stream, inline) {
                 Ok(stage) => Some(stage),
                 Err(_) => {

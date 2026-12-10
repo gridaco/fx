@@ -151,6 +151,9 @@ pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result
     };
     let mut planner = make_bound_planner(&request, &mut host, bound)?;
     let destinations = destinations(args, &cwd, &planner)?;
+    if !destinations.is_empty() {
+        session.require_explicit_publisher()?;
+    }
     let runtime = crate::engine::runtime()?;
     let engine = crate::engine::engine_for(
         &runtime,
@@ -169,7 +172,7 @@ pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result
             print_line(&render::render(&plan, &planner));
             return Ok(1);
         }
-        if !destinations.is_empty() || plan.expansion.outputs.values().any(Val::may_contain_files) {
+        if plan.expansion.outputs.values().any(Val::may_contain_files) {
             session.require_publisher()?;
         }
         let graph_digest = output::plan_digest(&plan, &planner)

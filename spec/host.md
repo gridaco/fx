@@ -60,10 +60,12 @@ mapping, transport and explicitly supplied credential.
 
 The trusted worker reads project files from a private snapshot supplied by the
 caller. A one-shot `call` stages only `fx.yaml`, `fx.lock`, and regular route tables
-declared in `fx.yaml` at paths relative to the project root. A path such as
-`tables/../routes.yaml` works when every traversed folder exists inside the
-project and the path follows no links. A linked `fx.yaml` is refused. One-shot
-generation inputs are scalar CLI arguments. Workflow snapshots accept up to
+declared in `fx.yaml` beneath the project root. FX resolves project-relative
+paths against the staged project and rebases in-project absolute declarations
+to the same snapshot. A path such as `tables/../routes.yaml` works when every
+traversed folder exists inside the project and the path follows no links.
+A linked `fx.yaml` is refused. One-shot generation inputs are scalar CLI
+arguments. Workflow snapshots accept up to
 4,096 regular files, 32 MiB per file and 128 MiB total. Linked files and
 directories, environment files,
 dependency trees and FX coordination state are excluded from the snapshot.
@@ -148,17 +150,17 @@ references after FX verifies the saved bytes. Each output has `name`,
 may apply a publication policy to ordinary `--out` or workflow `--deliver`
 destinations. The reply `{paths}` maps names to caller-visible file paths.
 Caller-relayed file generation requires a publisher before approval.
-An explicit call `--out` also requires a publisher before approval in a native
-attachment.
+An explicit call `--out` or workflow `--deliver` also requires a publisher before
+approval in a native attachment.
 Forecasts and workflows with known file-free outputs can proceed without one,
 including mixed text templates that render after a step runs.
 For relayed commands, the publisher must return paths outside private FX state.
 The caller must be able to read and verify the published bytes before FX
 reports a delivered path.
-Trusted native SDK calls without a requested destination may use verified
-private paths. Applications can make publication idempotent using the operation
-ID and output name. A lost acknowledgement or failed copy leaves the result in
-private FX state for another delivery.
+Trusted native calls and workflows without a requested destination may use
+verified private paths. Applications can make publication idempotent using the
+operation ID and output name. A lost acknowledgement or failed copy leaves the
+result in private FX state for another delivery.
 
 The [Node session API](sdk.md#launcher-attached-cli-and-workflows) separates
 status, recovery and delivery. CLI text and project output are not receipts.

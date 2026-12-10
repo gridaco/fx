@@ -384,9 +384,20 @@ async function scopedDiscovery(grida) {
     writeFileSync(table, "fx: routes/v1\nroutes: []\n");
     assert.equal((await preview(args, child)).route, "paper@acme", "nearest project default survives staging");
     assert.equal((await preview([...args, "--route", imageRoute], child)).route, imageRoute);
+    const projectFile = join(cwd, "fx.yaml");
+    const absolute = `${realpathSync(cwd)}/tables/../app/routes.yaml`;
+    const configWithTable = (path) => "fx: project/v1\nroutes:\n  image.generate: paper@acme\nroute_tables: [" + JSON.stringify(path) + "]\n";
+    writeFileSync(projectFile, configWithTable(absolute));
+    assert.equal((await preview(args, child)).route, "paper@acme", "an in-project absolute route table survives staging");
     writeFileSync(table, "fx: routes/v1\nroutes:\n  - capability: image.generate\n    route: ink@acme\n    price: { usd: 1 }\n");
     const override = refused(await launch(grida, child, [...args, "--route", imageRoute], session.env));
     assert.match(JSON.parse(override.stdout).error.message, /cannot override attached host route ink@acme/);
+    const externalTable = join(state, "routes.yaml");
+    writeFileSync(externalTable, "fx: routes/v1\nroutes: []\n");
+    writeFileSync(projectFile, configWithTable(externalTable));
+    const outside = refused(await launch(grida, child, args, session.env));
+    assert.match(outside.stderr, /hosted route tables must use regular paths inside the project without links/);
+    writeFileSync(projectFile, configWithTable(absolute));
 
     const linked = directory("linked-project");
     symlinkSync(join(cwd, "fx.yaml"), join(linked, "fx.yaml"));
@@ -412,7 +423,7 @@ async function scopedDiscovery(grida) {
   const disconnected = refused(await launch(grida, cwd, ["call", "image.generate", "--prompt", "A copper compass", "--live"], session.env));
   assert.match(disconnected.stderr, /host attachment is unavailable or disconnected/);
   assert.match(succeeded(await launch(grida, cwd, ["--version"], session.env)).stdout, /grida-fx /);
-  console.log("Attached discovery → unchanged with unused 33 MiB asset · defaults and override guard through a relative route-table alias · linked project refused · local discovery · zero approvals");
+  console.log("Attached discovery → unchanged with unused 33 MiB asset · in-project relative and absolute route-table aliases work · external and linked paths refused · local discovery · zero approvals");
 }
 
 async function workflows(grida) {
@@ -1434,6 +1445,7 @@ async function nativeOutPreflight(grida) {
   const { adapterRecordOf } = await import(new URL("./adapter.js", entry));
   let approvals = 0;
   let sends = 0;
+  let accepted;
   const pictures = adapter({
     version: 1, requests: ["image.generate"], send: async () => {
       sends++;
@@ -1446,22 +1458,38 @@ async function nativeOutPreflight(grida) {
     environment: { GRIDA_FX_BIN: process.env.GRIDA_FX_BIN, GRIDA_FX_NETWORK: "off" },
   }, {
     authorize: () => { approvals++; return { maxUsd: 0.20 }; },
+    onAccepted: (receipt) => { accepted = receipt; },
   });
   const args = ["call", "image.generate", "--prompt", "A native compass", "--live", "--json"];
+  const workflow = ["run", "poster.yaml", "--live", "--no-view"];
   try {
     const refusedRun = refused(await launch(grida, cwd, [...args, "--out", "native.png"], session.engineEnv));
     const response = JSON.parse(refusedRun.stdout);
     assert.equal(response.error.code, "delivery_required");
     assert.match(response.error.message, /explicit output destination/);
     assert.equal(response.operation_id ?? null, null);
+    const refusedWorkflow = refused(await launch(grida, cwd, [
+      ...workflow, "--deliver", "poster=workflow.png",
+    ], session.engineEnv));
     assert.equal(approvals, 0);
     assert.equal(sends, 0);
+    assert.equal(accepted, undefined);
+    assert.match(refusedWorkflow.stderr, /explicit output destination/);
     assert.equal(existsSync(join(cwd, "native.png")), false);
+    assert.equal(existsSync(join(cwd, "workflow.png")), false);
     const trusted = JSON.parse(succeeded(await launch(grida, cwd, args, session.engineEnv)).stdout);
     assert.deepEqual(readFileSync(trusted.output), png);
     assert.equal(approvals, 1);
     assert.equal(sends, 1);
-    console.log("Native attached publication → explicit --out without a publisher refused before approval · private SDK fallback verified");
+    succeeded(await launch(grida, cwd, workflow, session.engineEnv));
+    assert.equal(accepted.kind, "workflow");
+    const delivered = await session.deliver(accepted.id);
+    assert.equal(delivered.status, "ok");
+    assert.ok(delivered.paths.poster.startsWith(realpathSync(state) + "/"));
+    assert.deepEqual(readFileSync(delivered.paths.poster), png);
+    assert.equal(approvals, 2);
+    assert.equal(sends, 2);
+    console.log("Native attached publication → explicit --out and --deliver refused before approval without a publisher · private call and workflow outputs verified");
   } finally {
     await session.close();
   }

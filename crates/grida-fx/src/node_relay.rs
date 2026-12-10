@@ -1,5 +1,7 @@
 //! Runs authored node hosts and verifies delivered files inside the confined caller.
 
+mod process_group;
+
 use crate::supervised::rights;
 use grida_fx_core::{Error, host::Language};
 use grida_fx_providers::KeyName;
@@ -445,7 +447,6 @@ fn start_node(request: Launch, spawning: &Mutex<()>) -> io::Result<tokio::proces
     command.spawn()
 }
 
-#[allow(unsafe_code)]
 async fn run_node(
     request: Launch,
     socket: UnixStream,
@@ -506,21 +507,12 @@ async fn run_node(
         _ = &mut output => true,
         () = cancel.cancelled() => false,
     };
-    let group = pid
-        .and_then(|pid| i32::try_from(pid).ok())
-        .filter(|pid| *pid > 1)
-        .ok_or_else(|| io::Error::other("the authored node host group is unavailable"))?;
-    let signalled = unsafe { libc::kill(-group, libc::SIGKILL) };
-    let signal_error = (signalled != 0).then(io::Error::last_os_error);
-    child.wait().await?;
+    let ended = process_group::end(&mut child, pid).await;
     if !output_finished {
         let _ = tokio::time::timeout(Duration::from_secs(1), output).await;
     }
     let _ = tokio::time::timeout(Duration::from_secs(1), errors).await;
-    match signal_error {
-        Some(error) if error.raw_os_error() != Some(libc::ESRCH) => Err(error),
-        _ => Ok(CleanupAcknowledgement::GroupReaped),
-    }
+    ended.map(|()| CleanupAcknowledgement::GroupReaped)
 }
 
 #[cfg(test)]

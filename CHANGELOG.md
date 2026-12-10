@@ -24,6 +24,7 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 - Attached one-shot calls read only the project files they need. Help, version, schema and template discovery work locally with an attachment present. Relayed commands preserve the caller's offline restriction. [#183](https://github.com/gridaco/fx/pull/183)
 - Supervised commands forward Ctrl-C and SIGTERM and verify authored-node cleanup. A lost connection leaves accepted provider jobs recoverable. [#183](https://github.com/gridaco/fx/pull/183)
 - Attached commands verify that the caller can read published bytes, stop before dispatch if interrupted during staging, and check the approved routing settings before recovering a deferred workflow. [#183](https://github.com/gridaco/fx/pull/183)
+- Attached file destinations require a publisher before approval. Calls stage absolute route-table paths inside the project, and workflow cleanup verifies that the authored process group has ended. [#183](https://github.com/gridaco/fx/pull/183)
 
 ## [0.14.0] - 2026-12-09
 
