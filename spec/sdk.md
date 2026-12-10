@@ -143,6 +143,11 @@ one exact selector, using `{ capability, route, credentials? }` for an
 installed adapter or `{ route, adapter }` with a routes/v1 declaration and
 a versioned `adapter()` for application-owned execution.
 
+The SDK sends bindings for the requested capability on list and the exact
+selector on estimate and start. Collection uses the configured bindings to
+reattach the original route by request ID. The engine's 32 KiB request limit
+applies to each operation.
+
 - `routes.list(capability)` lists admitted route facts for that capability.
   `calls.estimate(request)` resolves the exact selector and returns an advisory
   forecast without creating run state or connecting to a provider adapter.

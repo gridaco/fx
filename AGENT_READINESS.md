@@ -715,9 +715,11 @@ video and GIF through packed `grida fx` and `@grida/fx`, including direct start
 on a fresh engine, offline forecasts, repricing, same-ID replay and conflicts,
 retained-job collection across processes, and verified output resolution. It
 decodes both GIF frames and verifies the MP4 bytes and the engine's video facts.
-It also compares exact-resolution GG forecasts, checks discovery and recovery
-with unrelated unavailable bindings, recovers with the selected route's admitted
-facts, and distinguishes a provider-confirmed failure from a lost reply.
+It also compares exact-resolution forecasts for installed GG and application
+adapters, checks discovery and recovery with unrelated unavailable bindings,
+recovers with the selected route's admitted facts, and distinguishes a
+provider-confirmed failure from a lost reply. The Node SDK tests check scoped
+list, estimate and start requests with a host catalog larger than the wire limit.
 
 For AR-28, [the example checker](tools/check_examples.py) installs starters
 through the public CLI from a release-shaped archive, verifies the receipt, and

@@ -169,7 +169,7 @@ def check(grida: Path, env: dict[str, str]) -> None:
         prepare(directory, python)
         cli_check([str(grida), "fx"], directory, env, python)
         subprocess.run(
-            ["node", str(directory / "check.mjs"), python],
+            ["node", str(directory / "check.mjs"), python, str(grida)],
             cwd=directory,
             env=env,
             check=True,

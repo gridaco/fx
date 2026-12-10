@@ -282,31 +282,34 @@ export class Fx {
     const sockets: Awaited<ReturnType<typeof openCapabilityAdapter>>[] = [];
     const live = command.kind === "start" || command.kind === "collect";
     const readBindings = command.kind !== "status" && command.kind !== "resolve_file";
+    const requested = "call" in command ? command.call : undefined;
     let invocation: Awaited<ReturnType<typeof hostedCommand>>;
     try {
       const bindings: Record<string, unknown>[] = [];
       for (const binding of readBindings ? this.#bindings : []) {
-        if ("key" in binding) {
-          const selected = command.kind !== "start" ||
-            (command.call.capability === binding.capability && command.call.route === binding.route);
-          bindings.push({ capability: binding.capability, route: binding.route, credential: live && selected ? binding.key : undefined });
+        const installed = "key" in binding;
+        const capability = installed ? binding.capability : binding.route.capability;
+        const selector = installed ? binding.route : binding.route.route;
+        // Apply the engine's binding scope before allocating sockets or encoding the request.
+        if ((command.kind === "list" && capability !== command.capability) ||
+            (requested !== undefined && (capability !== requested.capability || selector !== requested.route))) {
           continue;
         }
-        const route = binding.route;
-        const selected = command.kind !== "start" ||
-          (command.call.capability === route.capability && command.call.route === route.route);
+        if (installed) {
+          bindings.push({ capability, route: selector, credential: live ? binding.key : undefined });
+          continue;
+        }
         let socket: string | undefined;
-        if (live && selected) {
-          const listener = await openCapabilityAdapter(binding.adapter, route.capability, binding.kind, route.route, command.kind === "collect");
+        if (live) {
+          const listener = await openCapabilityAdapter(binding.adapter, capability, binding.kind, selector, command.kind === "collect");
           sockets.push(listener);
           socket = listener.path;
         }
-        bindings.push({ route, adapter_version: binding.adapter.version, adapter_kind: binding.kind, adapter_socket: socket });
+        bindings.push({ route: binding.route, adapter_version: binding.adapter.version, adapter_kind: binding.kind, adapter_socket: socket });
       }
       invocation = await hostedCommand({ ...command, version: 2, authority: this.#authority, ...(readBindings ? { bindings } : {}) }, directory, this.#env, {
         version: 2, kind: command.kind, id: "request_id" in command ? command.request_id : undefined,
-        route: "call" in command ? command.call.route : undefined,
-        capability: "call" in command ? command.call.capability : undefined, signal, onAccepted,
+        route: requested?.route, capability: requested?.capability, signal, onAccepted,
       });
     } finally {
       await Promise.all(sockets.map((socket) => socket.close()));

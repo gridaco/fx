@@ -246,6 +246,8 @@ A `call` is `{capability, route, inputs}`. The selector is an exact
 text-initiated [image](capabilities.md#2-imagegenerate) and
 [video](capabilities.md#6-videogenerate) generation. File inputs use authored
 workflows. Provider-specific inputs use the standard `provider_options` object.
+The adapter defines supported video resolutions. A resolution outside the
+named price tiers uses the route's overall price range.
 
 The `bindings` array admits one entry per capability and selector. Listing
 resolves the bindings for the requested capability. Estimation, start and

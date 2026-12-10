@@ -18,6 +18,7 @@ use grida_fx_core::value::digest;
 use grida_fx_protocol::CallKind;
 use grida_fx_providers::Adapters;
 use grida_fx_providers::adapter::{CallRequest, RouteLimits, RouteRef};
+use grida_fx_providers::fal::video as fal_video;
 use grida_fx_providers::gg::video as gg_video;
 use grida_fx_providers::live::Network;
 use grida_fx_runtime::engine::Engine;
@@ -664,12 +665,13 @@ fn valid_inputs(call: &Call, route: &Route) -> bool {
                         .is_none_or(|max| duration.min(max) == duration)
             })
             && call.inputs["resolution"].as_str().is_none_or(|resolution| {
-                if route.contract["adapter"] == gg_video::ADAPTER {
-                    gg_video::accepts_resolution(resolution)
-                } else {
-                    limits
-                        .tiers_by("resolution")
-                        .is_none_or(|tiers| tiers.iter().any(|tier| tier == resolution))
+                match route.contract["adapter"].as_str() {
+                    Some(gg_video::ADAPTER) => gg_video::accepts_resolution(resolution),
+                    Some(fal_video::CONTRACT_ADAPTER) => {
+                        fal_video::accepts_resolution(resolution, limits)
+                    }
+                    // Application adapters own their supported resolutions. Tiers price calls.
+                    _ => true,
                 }
             })
     } else {

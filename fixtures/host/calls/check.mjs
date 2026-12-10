@@ -140,6 +140,68 @@ async function direct(python) {
   }
 }
 
+async function applicationResolution(python, grida) {
+  const request = { ...video, inputs: { ...video.inputs, resolution: "64x48" } };
+  const route = {
+    ...routes.find((entry) => entry.route === video.route),
+    price: {
+      unit: "second", max_units: 10, low_usd: 0.03, high_usd: 0.2, by: "resolution",
+      tiers: { "720p": { low_usd: 0.04, high_usd: 0.11 } },
+    },
+  };
+  const project = directory("cli-exact-resolution");
+  for (const name of ["fx.yaml", "adapters.mjs", "source.mp4"]) {
+    copyFileSync(new URL(`./${name}`, import.meta.url), join(project, name));
+  }
+  writeFileSync(join(project, "routes.json"), JSON.stringify({ fx: "routes/v1", routes: [route] }));
+  const call = (...flags) => {
+    const done = spawnSync(grida, [
+      "fx", "call", request.capability, "--route", request.route,
+      "--prompt", request.inputs.prompt, "--duration", String(request.inputs.duration),
+      "--resolution", request.inputs.resolution, "--json", ...flags,
+    ], { cwd: project, encoding: "utf8", timeout: 60_000 });
+    assert.equal(done.status, 0, done.stderr ?? String(done.error));
+    return JSON.parse(done.stdout);
+  };
+  const cliEstimate = call("--dry-run");
+  assert.equal(cliEstimate.status, "planned", JSON.stringify(cliEstimate));
+  assert.deepEqual(cliEstimate.forecast, { low_usd: 0.03003, high_usd: 0.2002, unpriced_calls: 0 });
+  assert.equal(existsSync(join(project, ".fx")), false);
+  assert.deepEqual(trace(project), []);
+
+  const cliStarted = call("--live", "--max-usd", "1", "--out", "lantern.mp4");
+  assert.equal(cliStarted.status, "ok", JSON.stringify(cliStarted));
+  assert.deepEqual(methodNames(project), ["submit", "collect"]);
+  assert.equal(trace(project)[0].request.resolution, "64x48");
+  assert.deepEqual(readFileSync(join(project, "lantern.mp4")), readFileSync(join(project, "source.mp4")));
+
+  const estimateState = directory("estimate-exact-resolution");
+  const estimate = await client(estimateState, { routes: [route] }).calls.estimate(request);
+  assert.equal(estimate.status, "estimated", JSON.stringify(estimate));
+  assert.equal(estimate.route, request.route);
+  assert.deepEqual(estimate.forecast, {
+    lowUsd: cliEstimate.forecast.low_usd,
+    highUsd: cliEstimate.forecast.high_usd,
+    unpricedCalls: cliEstimate.forecast.unpriced_calls,
+  });
+  assert.equal(existsSync(join(estimateState, ".fx")), false);
+  assert.deepEqual(trace(estimateState), []);
+
+  const state = directory("start-exact-resolution");
+  const wire = observeWire(state);
+  const approval = approve(1);
+  const result = await client(state, { bin: wire.bin, routes: [route] }).calls.start(request, approval);
+  assert.deepEqual(wire.hit(), [{
+    args: ["call-host"], version: 2, kind: "start", call: request,
+    request_id: approval.requestId, max_usd: "1", has_plan: false,
+  }]);
+  assert.deepEqual(methodNames(state), ["submit", "collect"]);
+  assert.equal(trace(state)[0].request.resolution, "64x48");
+  await verifyFile(client(state, { offline: true }), result, "video", "mp4", python);
+  console.log(`Application 64x48 forecast → CLI planned · SDK estimated · USD ${estimate.forecast.lowUsd}–${estimate.forecast.highUsd}`);
+  console.log("Application 64x48 output → CLI ok · SDK ok · one hosted start · verified MP4");
+}
+
 async function invalidRequests() {
   const state = directory("unsupported");
   const fx = client(state);
@@ -355,15 +417,17 @@ async function legacyPng() {
   assert.equal(sent, 1);
 }
 
-const [, , mode, state] = process.argv;
-if (mode === "interrupt") {
+if (process.argv[2] === "interrupt") {
+  const [, , , state] = process.argv;
   await client(state, { waitForInterruption: true }).calls.start(video, approve(1));
 } else {
-  await direct(mode);
+  const [, , python, grida] = process.argv;
+  await direct(python);
+  await applicationResolution(python, grida);
   await invalidRequests();
-  await scopedBindings(mode);
-  await admittedRouteFacts(mode);
-  await recovery(mode);
+  await scopedBindings(python);
+  await admittedRouteFacts(python);
+  await recovery(python);
   await checkRequestFailures();
   await legacyPng();
   console.log("check_host_calls: installed Node SDK direct wire starts, offline files, recovery and legacy PNG");

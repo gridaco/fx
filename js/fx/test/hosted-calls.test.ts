@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { FxError, HostedCalls } from "../src/index.js";
+import { adapter, Fx, FxError, HostedCalls, type HostedRouteBinding } from "../src/index.js";
 import { SLOW, temporaryFolder, testEngine } from "./support.js";
 
 const unix = process.platform !== "win32";
@@ -271,7 +271,7 @@ function fake() {
     reply: (stdout: string, status = 0) => writeFileSync(reply, JSON.stringify({ stdout, status })),
     requests: (): {
       args: string[];
-      input: { kind: string; adapter_socket?: string };
+      input: { kind: string; adapter_socket?: string; bindings?: Record<string, unknown>[] };
       credentials: { openai: boolean; openrouter: boolean; fal: boolean };
     }[] => existsSync(dump) ? readFileSync(dump, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [],
   };
@@ -283,6 +283,69 @@ const response = {
   forecast: { low_usd: 0.01, high_usd: 0.02, unpriced_calls: 0 }, stand_in: false, error: null,
   request_id: null, plan_id: "b".repeat(64), attempt: null, setup: "verified",
 };
+
+describe.skipIf(!unix || !node)("hosted capability binding scope", () => {
+  test("sends only the relevant bindings before applying the 32 KiB request cap", async () => {
+    const engine = fake();
+    const dispatch = () => { throw new Error("the test engine must never dispatch"); };
+    const video = adapter({ version: 1, jobs: ["video.generate"], submit: dispatch, collect: dispatch });
+    const pictures = adapter({ version: 1, requests: ["image.generate"], send: dispatch });
+    const selected = {
+      route: { capability: "video.generate", route: "motion-a@acme", features: ["text_to_video"] },
+      adapter: video,
+    } as const;
+    const alternate = { capability: "video.generate", route: "alibaba/wan-3.0@gg" } as const;
+    const unrelated: HostedRouteBinding[] = Array.from({ length: 40 }, (_, index) => ({
+      route: {
+        capability: "image.generate", route: `image-${index}@acme`,
+        contract: { provider_options: { acme: { label: "x".repeat(1024) } } },
+      },
+      adapter: pictures,
+    }));
+    const selectedWire = { route: selected.route, adapter_version: 1, adapter_kind: "job" };
+    const request = { capability: selected.route.capability, route: selected.route.route, inputs: { prompt } };
+    const client = new Fx({ host: {
+      ...engine.options, bindings: [
+        ...unrelated,
+        { capability: "image.generate", route: builtInRoute, credentials: {
+          provider: "openrouter", apiKey: "synthetic-unrelated-key",
+        } },
+        selected, alternate,
+      ],
+    } });
+    const reply = {
+      kind: "fx-host-call-result-v2", capability: "video.generate", route: request.route, request_id: null,
+      forecast: response.forecast, run: null, invocation_id: null, attempt: null, ceiling_usd: null,
+      charged_usd: null, outputs: null, data: null, dispatch: null, error: null,
+    };
+    try {
+      engine.reply(`${JSON.stringify({ ...reply, status: "ok", routes: [] })}\n`);
+      expect(await client.routes.list("video.generate")).toEqual([]);
+      engine.reply(`${JSON.stringify({ ...reply, status: "estimated" })}\n`);
+      await expect(client.calls.estimate(request)).resolves.toMatchObject({ status: "estimated" });
+      engine.reply(`${JSON.stringify({
+        ...reply, status: "refused", request_id: requestId,
+        error: { code: "budget_required", message: "synthetic budget refusal" },
+      })}\n`, 1);
+      await expect(client.calls.start(request, { requestId, maxUsd: 0 })).resolves.toMatchObject({ status: "refused" });
+      await expect(client.routes.list("image.generate")).rejects.toThrow("exceeds 32 KiB");
+
+      const requests = engine.requests();
+      expect(requests.map(({ args, input }) => ({ args, kind: input.kind }))).toEqual([
+        { args: ["call-host"], kind: "list" },
+        { args: ["call-host"], kind: "estimate" },
+        { args: ["call-host"], kind: "start" },
+      ]);
+      expect(requests.map(({ input }) => input.bindings)).toEqual([
+        [selectedWire, alternate],
+        [selectedWire],
+        [{ ...selectedWire, adapter_socket: expect.any(String) }],
+      ]);
+    } finally {
+      engine.cleanup();
+    }
+  }, SLOW);
+});
 
 describe.skipIf(!unix || !node)("hosted call reply validation", () => {
   test("reports unknown versions, malformed fields, and extra protocol replies without retrying", async () => {

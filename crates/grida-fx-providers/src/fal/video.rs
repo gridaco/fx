@@ -208,14 +208,10 @@ fn clip<'a>(request: &'a Value, limits: Option<&RouteLimits>) -> Result<Clip<'a>
         Some(value) => value.as_str(),
     };
     let (resolution, aspect_ratio) = (text("resolution", "720p"), text("aspect_ratio", "9:16"));
-    let drawn = |resolution: &str| match limits.map(|limits| limits.tiers_by("resolution")) {
-        None => true,
-        Some(Some(tiers)) => tiers.iter().any(|tier| tier == resolution),
-        Some(None) => RESOLUTIONS.iter().any(|(name, _)| *name == resolution),
-    };
     match (resolution, aspect_ratio) {
         (Some(resolution), Some(aspect_ratio))
-            if drawn(resolution) && ASPECTS.contains(&aspect_ratio) =>
+            if limits.is_none_or(|limits| accepts_resolution(resolution, limits))
+                && ASPECTS.contains(&aspect_ratio) =>
         {
             Ok(Clip {
                 prompt,
@@ -231,6 +227,14 @@ fn clip<'a>(request: &'a Value, limits: Option<&RouteLimits>) -> Result<Clip<'a>
             resolution.map_or_else(|| value_text(&request["resolution"]), str::to_string),
             aspect_ratio.map_or_else(|| value_text(&request["aspect_ratio"]), str::to_string),
         )),
+    }
+}
+
+/// The fal queue adapter takes the route's resolution tiers or its built-in resolution names.
+pub fn accepts_resolution(resolution: &str, limits: &RouteLimits) -> bool {
+    match limits.tiers_by("resolution") {
+        Some(tiers) => tiers.iter().any(|tier| tier == resolution),
+        None => RESOLUTIONS.iter().any(|(name, _)| *name == resolution),
     }
 }
 
