@@ -84,7 +84,7 @@ export function launch(argv: readonly string[], options: LaunchOptions = {}): vo
   }
   const unix = process.platform !== "win32";
   // The confined-launcher binding gives this wrapper one connected descriptor.
-  const stdio: StdioOptions = unix && env.GRIDA_FX_HOST === "fd:3"
+  const stdio: StdioOptions = unix && (env.GRIDA_FX_HOST === "fd:3" || env.GRIDA_FX_HOST === "broker:3")
     ? ["inherit", "inherit", "inherit", 3] : "inherit";
   const child = spawn(engine, [...argv], { stdio, detached: unix, env });
   const listeners = forwardSignals(child, unix);

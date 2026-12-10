@@ -8,10 +8,14 @@ export interface ViewerRoute {
 const identifier = "[a-f0-9]{64}";
 const entryPath = new RegExp(`^/p/(${identifier})/(runs|plans)/(${identifier})/?$`);
 const entryApi = new RegExp(`^/p/${identifier}/(?:runs|plans)/${identifier}/api$`);
+const hostedPath = new RegExp(`^/r/(${identifier})/$`);
+const hostedApi = new RegExp(`^/r/${identifier}/api$`);
 
 /** Only canonical same-origin viewer routes can select an API or artifact scope. */
 export function parseViewerRoute(pathname: string): ViewerRoute {
   if (pathname === "/") return { api_base: "/api", project_id: null, entry_id: null, kind: "root" };
+  const hosted = hostedPath.exec(pathname);
+  if (hosted) return { api_base: `/r/${hosted[1]}/api`, project_id: null, entry_id: null, kind: "run" };
   const match = entryPath.exec(pathname);
   if (!match) throw new Error("This is not a supported FX viewer address.");
   return {
@@ -21,7 +25,7 @@ export function parseViewerRoute(pathname: string): ViewerRoute {
 }
 
 export function validateViewerApiBase(apiBase: string): string {
-  if (apiBase !== "/api" && !entryApi.test(apiBase)) throw new Error("This is not a supported FX viewer API address.");
+  if (apiBase !== "/api" && !entryApi.test(apiBase) && !hostedApi.test(apiBase)) throw new Error("This is not a supported FX viewer API address.");
   return apiBase;
 }
 

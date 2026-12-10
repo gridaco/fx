@@ -49,6 +49,12 @@ loopback listener. The browser protections guard against foreign web pages, and
 the submission channel identifies the interface used. See [the service
 boundary](service.md#5-http-boundary).
 
+An [attached run](host.md#3-recovery-and-delivery) uses a fresh loopback URL
+with an unguessable per-viewer path prefix. The prefix scopes the page, data
+and artifacts to the exact authorized run until the viewer or attachment closes.
+Bare or different prefixes return no run data. Private responses use
+`Cache-Control: no-store` and the same origin and referrer protections.
+
 ## Recognizing a viewer document
 
 The engine-shipped viewer includes this marker in the initial HTML head for its

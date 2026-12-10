@@ -114,7 +114,9 @@ pub fn load(bytes: &[u8], file: &str) -> Result<Value, YamlError> {
 /// Reads and loads a file. `label` is how messages name it. A missing or unreadable file is an
 /// [`ErrorKind::Io`] error; a refused stream is an [`ErrorKind::Yaml`] error.
 pub fn load_file(path: &Path, label: &str) -> Result<Value, Error> {
-    let bytes = std::fs::read(path).map_err(|error| Error::io(label, &error))?;
+    let bytes = crate::project_access::path(path)
+        .and_then(std::fs::read)
+        .map_err(|error| Error::io(label, &error))?;
     Ok(load(&bytes, label)?)
 }
 

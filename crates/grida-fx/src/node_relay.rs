@@ -1,0 +1,327 @@
+//! Runs authored node hosts in the confined caller, using the existing node protocol.
+
+use crate::supervised::rights;
+use grida_fx_core::{Error, host::Language};
+use grida_fx_providers::KeyName;
+use grida_fx_runtime::engine::Cancel;
+use grida_fx_runtime::host::process::{HostLauncher, HostSpec, Launcher};
+use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{ExitCode, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+
+pub const LOCATOR: &str = "GRIDA_FX_NODE_RELAY";
+pub const STAGE: &str = "GRIDA_FX_NODE_RELAY_STAGE";
+pub const PROJECT: &str = "GRIDA_FX_NODE_RELAY_PROJECT";
+pub const WORK: &str = "GRIDA_FX_NODE_RELAY_WORK";
+const PROXY: &str = "host-node-proxy";
+const MAX_REQUEST: usize = 32 * 1024;
+
+static RELAY: OnceLock<Launcher> = OnceLock::new();
+static WORK_ROOT: OnceLock<PathBuf> = OnceLock::new();
+static WORKSPACE: OnceLock<Workspace> = OnceLock::new();
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Launch {
+    language: String,
+    project: PathBuf,
+    planning: Option<PathBuf>,
+    cwd: PathBuf,
+}
+
+struct Broker {
+    control: Mutex<UnixStream>,
+    workspace: Workspace,
+    engine: PathBuf,
+}
+
+#[derive(Clone)]
+struct Workspace {
+    stage: PathBuf,
+    project: PathBuf,
+}
+
+pub fn initialize() -> Result<(), Error> {
+    let Some(locator) = std::env::var_os(LOCATOR) else {
+        return Ok(());
+    };
+    let unavailable = || Error::usage("the authored workflow's caller relay is unavailable");
+    if locator != "fd:4" {
+        return Err(unavailable());
+    }
+    let socket = crate::attached::inherited_socket("4").map_err(|_| unavailable())?;
+    socket.set_nonblocking(false).map_err(|_| unavailable())?;
+    socket
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|_| unavailable())?;
+    let directory = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(unavailable)
+    };
+    let workspace = Workspace {
+        stage: directory(STAGE)?,
+        project: directory(PROJECT)?,
+    };
+    let broker = Broker {
+        control: Mutex::new(socket),
+        workspace: workspace.clone(),
+        engine: std::env::current_exe().map_err(|_| unavailable())?,
+    };
+    WORK_ROOT.set(directory(WORK)?).map_err(|_| unavailable())?;
+    WORKSPACE.set(workspace).map_err(|_| unavailable())?;
+    RELAY.set(Launcher::new(broker)).map_err(|_| unavailable())
+}
+
+pub fn launcher() -> Option<Launcher> {
+    RELAY.get().cloned()
+}
+
+pub fn work_root() -> Option<&'static Path> {
+    WORK_ROOT.get().map(PathBuf::as_path)
+}
+
+pub fn workspace_root() -> Option<&'static Path> {
+    WORKSPACE.get().map(|workspace| workspace.project.as_path())
+}
+
+pub fn caller_path(path: &Path) -> Result<PathBuf, Error> {
+    WORKSPACE.get().map_or_else(
+        || Ok(path.to_owned()),
+        |workspace| {
+            if path.starts_with(&workspace.project) {
+                Ok(path.to_owned())
+            } else {
+                mapped(path, &workspace.stage, &workspace.project).map_err(Error::usage)
+            }
+        },
+    )
+}
+
+pub fn staged_path(path: &Path) -> Result<PathBuf, Error> {
+    let workspace = WORKSPACE
+        .get()
+        .ok_or_else(|| Error::usage("recovery needs the original confined workflow workspace"))?;
+    mapped(path, &workspace.project, &workspace.stage).map_err(Error::usage)
+}
+
+fn mapped(path: &Path, from: &Path, to: &Path) -> Result<PathBuf, String> {
+    let suffix = path
+        .strip_prefix(from)
+        .map_err(|_| "the authored path is outside the caller's admitted workspace".to_string())?;
+    if suffix.as_os_str().is_empty() {
+        Ok(to.to_owned())
+    } else {
+        Ok(to.join(suffix))
+    }
+}
+
+impl HostLauncher for Broker {
+    fn project_path(&self, path: &Path) -> Result<PathBuf, String> {
+        mapped(path, &self.workspace.stage, &self.workspace.project)
+    }
+
+    #[allow(unsafe_code)]
+    fn command(
+        &self,
+        language: Language,
+        project: &Path,
+        planning: Option<&Path>,
+        cwd: &Path,
+    ) -> Result<Command, String> {
+        let request = Launch {
+            language: language.name().into(),
+            project: self.project_path(project)?,
+            planning: planning.map(|path| self.project_path(path)).transpose()?,
+            cwd: self.project_path(cwd)?,
+        };
+        let unavailable = |_| "the authored workflow's caller relay disconnected".to_string();
+        let (proxy, caller) = UnixStream::pair().map_err(unavailable)?;
+        let descriptor = rights::duplicate(proxy.as_raw_fd(), 6).map_err(unavailable)?;
+        let mut control = self
+            .control
+            .lock()
+            .map_err(|_| "the authored workflow's caller relay disconnected".to_string())?;
+        rights::send(&control, &[caller.as_raw_fd()]).map_err(unavailable)?;
+        write_request(&mut control, &request).map_err(unavailable)?;
+        let mut command = Command::new(&self.engine);
+        command
+            .arg(PROXY)
+            .env_remove(LOCATOR)
+            .env_remove(crate::attached::VARIABLE);
+        // The one node-protocol stream is the only private descriptor the proxy inherits.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::dup2(descriptor.as_raw_fd(), 3) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Ok(command)
+    }
+}
+
+pub fn entry(args: &[OsString]) -> Option<ExitCode> {
+    if args.len() != 2 || args[1] != PROXY {
+        return None;
+    }
+    Some(ExitCode::from(if proxy().is_ok() { 0 } else { 2 }))
+}
+
+#[allow(unsafe_code)]
+fn proxy() -> io::Result<()> {
+    let mut output = crate::attached::inherited_socket("3")?;
+    output.set_nonblocking(false)?;
+    let mut input = output.try_clone()?;
+    std::thread::spawn(move || {
+        let mut stdin = unsafe { File::from_raw_fd(libc::STDIN_FILENO) };
+        let _ = io::copy(&mut stdin, &mut input);
+        let _ = input.shutdown(Shutdown::Write);
+    });
+    let mut stdout = unsafe { File::from_raw_fd(libc::STDOUT_FILENO) };
+    io::copy(&mut output, &mut stdout).map(|_| ())
+}
+
+/// Waits for trusted node launches and spawns the interpreters in this process's sandbox.
+pub fn serve(mut control: UnixStream) -> io::Result<()> {
+    let runtime = crate::engine::runtime().map_err(|error| io::Error::other(error.message))?;
+    let cancel = Cancel::new();
+    let mut children = Vec::new();
+    let result = (|| {
+        while let Some([socket]) = rights::recv(&control)? {
+            let request = read_request(&mut control)?;
+            let socket = UnixStream::from(socket);
+            socket.set_nonblocking(true)?;
+            let cancel = cancel.clone();
+            children.retain(|child: &tokio::task::JoinHandle<()>| !child.is_finished());
+            children.push(runtime.spawn(async move {
+                let _ = run_node(request, socket, cancel).await;
+            }));
+        }
+        Ok(())
+    })();
+    cancel.cancel();
+    runtime.block_on(async {
+        for child in children {
+            let _ = child.await;
+        }
+    });
+    result
+}
+
+fn write_request(socket: &mut UnixStream, request: &Launch) -> io::Result<()> {
+    let bytes = serde_json::to_vec(request)?;
+    if bytes.len() > MAX_REQUEST {
+        return Err(io::Error::other(
+            "node launch request exceeds its size limit",
+        ));
+    }
+    socket.write_all(&(bytes.len() as u32).to_le_bytes())?;
+    socket.write_all(&bytes)
+}
+
+fn read_request(socket: &mut UnixStream) -> io::Result<Launch> {
+    let mut size = [0; 4];
+    socket.read_exact(&mut size)?;
+    let size = u32::from_le_bytes(size) as usize;
+    if size > MAX_REQUEST {
+        return Err(io::Error::other(
+            "node launch request exceeds its size limit",
+        ));
+    }
+    let mut bytes = vec![0; size];
+    socket.read_exact(&mut bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[allow(unsafe_code)]
+async fn run_node(request: Launch, socket: UnixStream, cancel: Cancel) -> io::Result<()> {
+    let language = match request.language.as_str() {
+        "python" => Language::Python,
+        "typescript" => Language::TypeScript,
+        _ => return Err(io::Error::other("unsupported node language")),
+    };
+    let spec = HostSpec::locate(
+        language,
+        &request.project,
+        request.planning.as_deref(),
+        Vec::new(),
+        &|name| std::env::var(name).ok(),
+    )
+    .map_err(io::Error::other)?;
+    let program = if spec.program.is_relative() && spec.program.components().count() > 1 {
+        std::path::absolute(&spec.program)?
+    } else {
+        spec.program
+    };
+    let mut command = Command::new(program);
+    command
+        .args(spec.args)
+        .current_dir(request.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .process_group(0)
+        .kill_on_drop(true)
+        .env_remove(crate::attached::VARIABLE)
+        .env_remove(LOCATOR)
+        .env_remove(STAGE)
+        .env_remove(PROJECT)
+        .env_remove(WORK);
+    for key in KeyName::ALL {
+        command.env_remove(key.variable());
+    }
+    if language == Language::Python
+        && std::env::var_os("PYTHONSAFEPATH").is_none_or(|value| value.is_empty())
+    {
+        command.env("PYTHONSAFEPATH", "1");
+    }
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    let (mut receive, mut send) = tokio::net::UnixStream::from_std(socket)?.into_split();
+    let mut input = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("node input unavailable"))?;
+    let mut output = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("node output unavailable"))?;
+    let input = async {
+        tokio::io::copy(&mut receive, &mut input).await?;
+        input.shutdown().await
+    };
+    let output = async {
+        tokio::io::copy(&mut output, &mut send).await?;
+        send.shutdown().await
+    };
+    tokio::pin!(input, output);
+    let output_finished = tokio::select! {
+        _ = child.wait() => false,
+        _ = &mut input => false,
+        _ = &mut output => true,
+        () = cancel.cancelled() => false,
+    };
+    if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) {
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.wait().await;
+    if !output_finished {
+        let _ = tokio::time::timeout(Duration::from_secs(1), output).await;
+    }
+    Ok(())
+}

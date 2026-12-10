@@ -178,6 +178,7 @@ const session = await fx.listen({
     await journal.link(commandId, operation.id);
     return spendingPolicy.decide(operation); // { maxUsd } or null
   },
+  authorizeFiles: (transfer) => filePolicy.allows(transfer),
   onAccepted: (receipt) => journal.recordAcceptance(receipt),
   deliver: ({ id, outputs }) => publishNamedFiles(id, outputs),
 });
@@ -195,15 +196,19 @@ try {
 }
 ```
 
-The launcher and the host callbacks are application code. To pass authority
-to a confined process, create a fresh `session.connect()` and pass its
-`socket` as the fourth entry in `stdio` and its `env` to the child. Close the
-launcher's socket copy after spawning. With the same retained host scope,
+The launcher and the host callbacks are application code. For a confined shell,
+call `session.connect()` and pass its `socket` as the fourth entry in `stdio` and
+its `env` to the child. Close the launcher's socket copy after spawning. One shell
+can run sequential and concurrent commands over that connection. The supervisor
+keeps provider credentials and the receipt store outside the shell. With the same retained host scope,
 `session.status(id)`, `session.collect(id)`, and `session.deliver(id)` reconcile
 the operation from the ID saved during authorization. For direct SDK workflow
 execution, call `fx.workflows.prepare(target)` and
 `fx.workflows.run(plan, { live: true, name, maxUsd, onAuthorize })`. The optional
 `onAuthorize` callback can save the operation ID before the SDK approves spend.
+`authorizeFiles` approves exact reference bytes for a concrete provider call.
+To reopen an accepted workflow viewer, run
+`grida fx inspect OPERATION_ID --standalone` under the original attachment.
 [Host protocol](../../spec/host.md) · [SDK contract](../../spec/sdk.md#launcher-attached-cli-and-workflows)
 
 ## One-shot image calls

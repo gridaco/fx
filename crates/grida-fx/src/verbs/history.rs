@@ -25,6 +25,9 @@ pub(super) fn recorded(folder: &Path) -> Result<Option<Attempt>, Error> {
     let folder = folder
         .canonicalize()
         .map_err(|error| Error::io("run folder", &error))?;
+    if grida_fx_runtime::folder::is_hosted_run(&folder) {
+        super::check_run_access(&folder)?;
+    }
     attempts::read(&folder).map_err(|error| Error::io("run history", &error))
 }
 

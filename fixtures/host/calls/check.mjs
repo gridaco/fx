@@ -7,8 +7,9 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync
 import { basename, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { binary, Fx, HostedCalls } from "@grida/fx";
+import { adapter, binary, Fx, HostedCalls } from "@grida/fx";
 import { fixtureAdapters } from "./adapters.mjs";
+import { checkLosingCollector } from "./check-contention.mjs";
 import { checkRequestFailures } from "./check-failure.mjs";
 
 const self = fileURLToPath(import.meta.url);
@@ -307,7 +308,12 @@ async function scopedBindings(python) {
   const state = directory("unrelated-binding");
   const { offline, status } = await interruptVideo(state);
   const additionalBindings = [{ capability: "image.generate", route: "unavailable@openrouter" }];
-  const scoped = client(state, { additionalBindings });
+  // The unrelated contracts exceed the request cap when sent together.
+  const unrelated = Array.from({ length: 40 }, (_, index) => ({
+    capability: "image.generate", route: `unused-${index}@acme`,
+    contract: { provider_options: { acme: { label: "x".repeat(1024) } } },
+  }));
+  const scoped = client(state, { routes: [...routes, ...unrelated], additionalBindings });
   const listed = await scoped.routes.list("video.generate");
   assert.deepEqual(listed.map(({ route }) => route), [video.route]);
   const motion = routes.find(({ route }) => route === video.route);
@@ -320,7 +326,18 @@ async function scopedBindings(python) {
 
   const final = await scoped.calls.collect(status.requestId);
   await verifyRecovery(state, offline, status, final, python);
-  console.log("SDK scope → listed and recovered the video beside an unavailable image binding");
+  console.log("SDK scope → listed and recovered the video beside 41 unrelated image bindings");
+}
+
+async function largeRouteList() {
+  const state = directory("large-route-list");
+  const declarations = Array.from({ length: 150 }, (_, index) => ({
+    capability: "image.generate", route: `image-${index}@acme`,
+  }));
+  const listed = await client(state, { routes: declarations }).routes.list("image.generate");
+  assert.deepEqual(new Set(listed.map(({ route }) => route)), new Set(declarations.map(({ route }) => route)));
+  assert.deepEqual(trace(state), []);
+  console.log(`SDK route list → ${listed.length} admitted image routes · zero dispatches`);
 }
 
 async function admittedRouteFacts(python) {
@@ -351,6 +368,29 @@ async function admittedRouteFacts(python) {
   const final = await reopened.calls.collect(status.requestId);
   await verifyRecovery(state, offline, status, final, python);
   console.log("SDK admitted route → recovered after removing current text_to_video · one submission, one settlement");
+}
+
+async function competingCollector(python) {
+  const state = directory("competing-collector");
+  const { offline, status } = await interruptVideo(state);
+  const route = routes.find((entry) => entry.route === video.route);
+  let collections = 0;
+  const jobs = adapter({
+    version: 1, jobs: ["video.generate"],
+    submit: () => { throw new Error("recovery must not submit"); },
+    collect: () => {
+      collections++;
+      return { outcome: "unreachable", reason: "fixture collection unavailable" };
+    },
+  });
+  await checkLosingCollector(state, authority, status.requestId, route, async () => {
+    const winner = client(state, { routes: [], additionalBindings: [{ route, adapter: jobs }] });
+    assert.equal((await winner.calls.collect(status.requestId)).status, "recoverable");
+    assert.equal(collections, 1);
+  });
+  const final = await client(state).calls.collect(status.requestId);
+  await verifyRecovery(state, offline, status, final, python);
+  console.log("SDK stale collector → refused after a second invocation · original job recovered on retry");
 }
 
 async function recovery(python) {
@@ -426,7 +466,9 @@ if (process.argv[2] === "interrupt") {
   await applicationResolution(python, grida);
   await invalidRequests();
   await scopedBindings(python);
+  await largeRouteList();
   await admittedRouteFacts(python);
+  await competingCollector(python);
   await recovery(python);
   await checkRequestFailures();
   await legacyPng();

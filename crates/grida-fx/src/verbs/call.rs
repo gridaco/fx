@@ -367,6 +367,17 @@ struct Delivery {
 
 impl Delivery {
     fn prepare(cwd: &Path, typed: &Path) -> Result<Self, Error> {
+        let delivery = Self::validate(cwd, typed)?;
+        let parent = delivery
+            .target
+            .parent()
+            .expect("canonical destination parent");
+        crate::interrupt::with_delivery_staging(parent, tempfile::NamedTempFile::close)
+            .map_err(|error| Error::io(&delivery.label, &error))?;
+        Ok(delivery)
+    }
+
+    fn validate(cwd: &Path, typed: &Path) -> Result<Self, Error> {
         let label = typed
             .to_str()
             .ok_or_else(|| Error::usage("--out needs a UTF-8 file path"))?
@@ -386,8 +397,6 @@ impl Delivery {
             Err(error) => return Err(Error::io(&label, &error)),
             Ok(_) => return Err(Error::usage(format!("{label}: output already exists"))),
         }
-        crate::interrupt::with_delivery_staging(&parent, tempfile::NamedTempFile::close)
-            .map_err(|error| Error::io(&label, &error))?;
         Ok(Self {
             requested,
             target,

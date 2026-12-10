@@ -45,14 +45,27 @@ use grida_fx_core::val::{FileContent, FileValue, Val};
 use grida_fx_protocol::{FileRef, RunBody, RunInstance, RunParams, StagedInput};
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A file as the host receives it (module doc).
 pub fn file_ref(store: &Store, file: &FileValue, files: &RunFiles) -> Result<FileRef, String> {
+    file_ref_for_node(store, file, files, None)
+}
+
+/// The confined node gets a scoped scratch copy of a private store file.
+pub(crate) fn file_ref_for_node(
+    store: &Store,
+    file: &FileValue,
+    files: &RunFiles,
+    scratch: Option<&Path>,
+) -> Result<FileRef, String> {
     let path = store
         .file_path(&file.digest)
         .map_err(|error| format!("{}: {error}", file.name))?;
-    let path_text = utf8(&path, || {
+    let exposed = scratch
+        .map(|scratch| scratch_copy(&path, scratch, file))
+        .transpose()?;
+    let path_text = utf8(exposed.as_deref().unwrap_or(&path), || {
         format!(
             "the store's copy of {} is not at a UTF-8 path, which a node host cannot be handed",
             file.name
@@ -86,6 +99,62 @@ pub fn file_ref(store: &Store, file: &FileValue, files: &RunFiles) -> Result<Fil
     })
 }
 
+#[cfg(unix)]
+fn scratch_copy(path: &Path, scratch: &Path, file: &FileValue) -> Result<PathBuf, String> {
+    use rustix::fs::{Mode, OFlags, openat};
+    use std::fs::File;
+    use std::io::{Read, Seek, SeekFrom};
+    let failure = || format!("cannot prepare a confined copy of {}", file.name);
+    let folder = super::workspace::open_dir(scratch).map_err(|_| failure())?;
+    if !grida_fx_core::value::is_digest(&file.digest) {
+        return Err(failure());
+    }
+    let name = format!(".input-{}", file.digest);
+    let verify = |source: &mut File| {
+        let meta = source.metadata().map_err(|_| failure())?;
+        if !meta.is_file() || meta.len() != file.size {
+            return Err(failure());
+        }
+        let (digest, size) =
+            crate::store::hash_reader(&mut source.take(file.size.saturating_add(1)))
+                .map_err(|_| failure())?;
+        if digest != file.digest || size != file.size {
+            return Err(failure());
+        }
+        Ok(())
+    };
+    let mut source = File::open(path).map_err(|_| failure())?;
+    verify(&mut source)?;
+    match openat(
+        &folder,
+        name.as_str(),
+        OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    ) {
+        Ok(fd) => {
+            source.seek(SeekFrom::Start(0)).map_err(|_| failure())?;
+            let copied = std::io::copy(&mut source.take(file.size), &mut File::from(fd))
+                .map_err(|_| failure())?;
+            if copied != file.size {
+                return Err(failure());
+            }
+        }
+        Err(rustix::io::Errno::EXIST) => {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let file_path =
+                openat(&folder, name.as_str(), flags, Mode::empty()).map_err(|_| failure())?;
+            verify(&mut File::from(file_path))?;
+        }
+        Err(_) => return Err(failure()),
+    }
+    Ok(scratch.join(name))
+}
+
+#[cfg(not(unix))]
+fn scratch_copy(_: &Path, _: &Path, _: &FileValue) -> Result<PathBuf, String> {
+    Err("confined node scratch is unavailable on this platform".into())
+}
+
 /// `run`'s params for one attempt (module doc).
 pub fn run_params(
     job: &InstanceJob,
@@ -93,6 +162,17 @@ pub fn run_params(
     work_dir: &Path,
     store: &Store,
     files: &RunFiles,
+) -> Result<RunParams, String> {
+    run_params_for_node(job, run_id, work_dir, store, files, None)
+}
+
+pub(crate) fn run_params_for_node(
+    job: &InstanceJob,
+    run_id: &str,
+    work_dir: &Path,
+    store: &Store,
+    files: &RunFiles,
+    launcher: Option<&crate::host::process::Launcher>,
 ) -> Result<RunParams, String> {
     let body = match &job.body {
         JobBody::Project { path, attribute } => RunBody::Project {
@@ -106,7 +186,8 @@ pub fn run_params(
             return Err(format!("{} has no body a node host runs", job.uses));
         }
     };
-    let mut stage = |file: &FileValue| file_ref(store, file, files);
+    let mut stage =
+        |file: &FileValue| file_ref_for_node(store, file, files, launcher.map(|_| work_dir));
     let read = |file: &FileValue| read_stored(store, file);
     let (inputs, params, param_files) = stage_values(job, &mut stage, &read)?;
     let work_dir = utf8(work_dir, || {
@@ -114,6 +195,10 @@ pub fn run_params(
     })?;
     let mut resources = IndexMap::with_capacity(job.resources.len());
     for (declared, path) in &job.resources {
+        let remapped = launcher
+            .map(|launcher| launcher.project_path(path))
+            .transpose()?;
+        let path = remapped.as_deref().unwrap_or(path);
         let path = utf8(path, || {
             format!(
                 "the resource {declared} is not at a UTF-8 path, which a node host cannot be handed"

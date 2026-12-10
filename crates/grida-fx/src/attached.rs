@@ -17,7 +17,7 @@ use grida_fx_runtime::runner::ReadyRun;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::os::fd::FromRawFd;
@@ -28,7 +28,9 @@ use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 use std::time::Duration;
 
 pub const VARIABLE: &str = "GRIDA_FX_HOST";
-const MARKER: &str = "host-bound.json";
+pub const TOKEN_VARIABLE: &str = "GRIDA_FX_HOST_TOKEN";
+use grida_fx_runtime::folder::HOST_BOUND_MARKER as MARKER;
+const RECEIPT_LIMIT: usize = 16 * 1024 * 1024;
 static SESSION: OnceLock<Session> = OnceLock::new();
 
 pub struct Session {
@@ -107,8 +109,10 @@ pub fn current() -> Option<&'static Session> {
 
 /// Takes the locator before FX starts its runtime or any child processes.
 #[allow(unsafe_code)]
-pub fn startup_locator() -> Option<OsString> {
+pub fn startup_locator() -> Option<(OsString, Option<String>)> {
     let locator = std::env::var_os(VARIABLE);
+    let token = std::env::var(TOKEN_VARIABLE).ok();
+    unsafe { std::env::remove_var(TOKEN_VARIABLE) };
     if locator.is_some() {
         // Called once on the executable's main thread, before FX starts any other thread.
         unsafe {
@@ -118,10 +122,10 @@ pub fn startup_locator() -> Option<OsString> {
             }
         }
     }
-    locator
+    locator.map(|locator| (locator, token))
 }
 
-pub fn attach(locator: OsString) -> Result<(), Error> {
+pub fn attach(locator: OsString, token: Option<String>) -> Result<(), Error> {
     let unavailable =
         || Error::usage("the requested FX host attachment is unavailable or incompatible");
     let locator = locator
@@ -174,7 +178,7 @@ pub fn attach(locator: OsString) -> Result<(), Error> {
         &runtime,
         &connection,
         "host.attach",
-        json!({"version":1}),
+        json!({"version":1,"token":token}),
         Duration::from_secs(5),
     )
     .map_err(|_| unavailable())?;
@@ -213,7 +217,7 @@ pub fn attach(locator: OsString) -> Result<(), Error> {
 }
 
 #[allow(unsafe_code)]
-fn inherited_socket(text: &str) -> std::io::Result<UnixStream> {
+pub(crate) fn inherited_socket(text: &str) -> std::io::Result<UnixStream> {
     let fd = text
         .parse::<i32>()
         .ok()
@@ -258,6 +262,18 @@ fn request(
 }
 
 impl Session {
+    pub async fn authorize_provider_files(&self, params: Value) -> Result<bool, String> {
+        let answer = tokio::time::timeout(
+            Duration::from_secs(300),
+            self.connection
+                .request("host.authorize_files", Some(params)),
+        )
+        .await
+        .map_err(|_| "the FX host did not authorize the provider-bound files".to_string())?
+        .map_err(|_| "the FX host disconnected or declined the provider-bound files".to_string())?;
+        Ok(answer.as_bool() == Some(true))
+    }
+
     fn admit(&mut self, declaration: Declaration) -> Result<(), Error> {
         let unsupported = || Error::usage("the host declared an unavailable route binding");
         let (routes, binding) = match declaration {
@@ -309,6 +325,10 @@ impl Session {
         }
         self.routes.overlay(routes);
         Ok(())
+    }
+
+    pub(crate) async fn disconnected(&self) {
+        self.connection.closed().await;
     }
 
     pub fn routes(&self) -> &RouteTable {
@@ -449,6 +469,7 @@ impl Session {
         let path = receipts.join(format!("{}.json", receipt.id));
         publish(&path, &receipt)?;
         publish(&run.join(MARKER), &receipt.id)?;
+        crate::interrupt::runner_started();
         self.reannounce(&receipt);
         Ok(())
     }
@@ -507,14 +528,15 @@ impl Session {
         if receipt.run != run {
             return Err(unknown());
         }
+        let placed = delivery_files(outputs);
         let expanded;
         let destinations = if receipt.kind == "workflow" {
-            expanded = crate::verbs::run::hosted_destinations(outputs, destinations)?;
+            expanded = crate::verbs::run::hosted_destinations(outputs, destinations, &placed)?;
             &expanded
         } else {
             destinations
         };
-        let output = self.output_refs(run, outputs, destinations)?;
+        let output = self.output_refs(run, &placed, destinations)?;
         self.publish_outputs(id, output)
     }
 
@@ -556,52 +578,62 @@ impl Session {
     fn output_refs(
         &self,
         run: &Path,
-        outputs: &IndexMap<String, Val>,
+        files_by_port: &DeliveryFiles,
         destinations: &BTreeMap<String, PathBuf>,
     ) -> Result<Vec<Value>, Error> {
+        let verification_error = || Error::usage("the original hosted output cannot be verified");
+        let placed = files_by_port.values().flatten();
+        let verified = grida_fx_viewer::files::resolve_run_artifacts(
+            run,
+            placed.clone().map(|(_, digest)| digest.as_str()),
+        )
+        .map_err(|_| verification_error())?;
         let mut files = Vec::new();
-        let inventory = grida_fx_viewer::files::list(run, None)
-            .map_err(|_| Error::usage("the original hosted output cannot be verified"))?;
         let mut requested = destinations.clone();
-        for (name, value) in outputs {
-            let placed = grida_fx_runtime::folder::output_files(name, value);
-            for (index, (_, digest)) in placed.iter().enumerate() {
-                let named = if placed.len() == 1 {
-                    name.clone()
-                } else {
-                    format!("{name}[{index}]")
-                };
-                let target = inventory["files"]
-                    .as_array()
-                    .and_then(|entries| {
-                        entries.iter().find_map(|entry| {
-                            let target = &entry["target"];
-                            (target["kind"] == "artifact"
-                                && target["artifact"]["digest"] == *digest)
-                                .then_some(target)
-                        })
-                    })
-                    .ok_or_else(|| Error::usage("the original hosted output cannot be verified"))?;
-                let native = json!({"subject":{"kind":"run"},"target":target});
-                let verified = grida_fx_viewer::files::resolve(run, &native, None, None)
-                    .map_err(|_| Error::usage("the original hosted output cannot be verified"))?;
-                if verified["local_path"].is_null() {
-                    return Err(Error::usage(
-                        "the original hosted output cannot be verified",
-                    ));
-                }
-                let destination = requested.remove(&named);
-                files.push(
-                    json!({"name": named, "reference": target, "local_path": verified["local_path"],
-                    "requested_path": destination}),
-                );
-            }
+        for (name, digest) in placed {
+            let artifact = verified.get(digest).ok_or_else(verification_error)?;
+            files.push(
+                json!({"name":name,"reference":artifact.target,"local_path":artifact.local_path,
+                "requested_path":requested.remove(name)}),
+            );
         }
         if !requested.is_empty() {
             return Err(Error::usage("a requested hosted output is unavailable"));
         }
         Ok(files)
     }
+}
+
+pub(crate) type DeliveryFiles = BTreeMap<String, Vec<(String, String)>>;
+
+fn delivery_files(outputs: &IndexMap<String, Val>) -> DeliveryFiles {
+    let mut reserved: BTreeSet<String> = outputs.keys().cloned().collect();
+    outputs
+        .iter()
+        .map(|(port, value)| {
+            let files = grida_fx_runtime::folder::output_files(port, value);
+            let count = files.len();
+            let named = files
+                .into_iter()
+                .enumerate()
+                .map(|(index, (_, digest))| {
+                    if count == 1 {
+                        return (port.clone(), digest);
+                    }
+                    let base = format!("{port}[{index}]");
+                    let mut name = base.clone();
+                    for suffix in 2.. {
+                        if reserved.insert(name.clone()) {
+                            break;
+                        }
+                        name = format!("{base}#{suffix}");
+                    }
+                    (name, digest)
+                })
+                .collect();
+            (port.clone(), named)
+        })
+        .collect()
 }
 
 impl Receipt {
@@ -636,7 +668,7 @@ impl Launch for Shared {
 }
 
 pub fn is_managed_run(path: &Path) -> bool {
-    path.join(MARKER).symlink_metadata().is_ok()
+    grida_fx_runtime::folder::is_hosted_run(path)
 }
 
 /// A run folder or a saved plan inside it needs its original attached authority.
@@ -685,7 +717,7 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error> {
     if path.canonicalize().ok().as_deref() != Some(path)
         || !path
             .metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.len() <= 16 * 1024 * 1024)
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= RECEIPT_LIMIT as u64)
     {
         return Err(unknown());
     }
@@ -695,6 +727,11 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Error> {
 fn publish(path: &Path, value: &impl Serialize) -> Result<(), Error> {
     let data =
         serde_json::to_vec(value).map_err(|_| Error::internal("cannot encode hosted receipt"))?;
+    if data.len() > RECEIPT_LIMIT {
+        return Err(Error::usage(
+            "the accepted operation exceeds the hosted receipt limit",
+        ));
+    }
     grida_fx_runtime::store::atomic_write(path, &data, true)
         .map_err(|error| Error::io("hosted receipt", &error))?;
     host::sync_directory(path.parent().expect("receipt parent"))
@@ -717,32 +754,45 @@ pub fn operation(action: &str, id: &str) -> Result<u8, Error> {
         .map_err(|_| unknown())?;
     let last = events.last().unwrap_or(&Value::Null);
     let store = grida_fx_runtime::store::Store::open(&session.cache_dir());
-    let jobs = events
-        .iter()
-        .filter_map(|event| {
-            (event["event"] == "budget_reserved")
-                .then_some(&event["call"])
-                .and_then(Value::as_str)
-        })
-        .filter_map(|key| store.load_job(key).ok().flatten())
-        .collect::<Vec<_>>();
     use grida_fx_runtime::store::records::JobState;
     let status = if completed_run(&events) {
         "ok"
     } else if active {
         "pending"
-    } else if jobs
-        .iter()
-        .any(|job| job.handle.is_some() && job.state != JobState::Unavailable)
+    } else if last["event"] == "run_paused" {
+        "paused"
+    } else if last["event"] == "run_finished"
+        && last["awaiting"]
+            .as_array()
+            .is_some_and(|requests| !requests.is_empty())
     {
-        "recoverable"
-    } else if jobs.iter().any(|job| job.state == JobState::Submitting) {
-        "uncertain"
+        "waiting"
     } else {
-        match last["event"].as_str() {
-            Some("run_finished") => "failed",
-            Some("run_cancelled") => "cancelled",
-            _ => "uncertain",
+        let jobs = retained_call_keys(&events)
+            .iter()
+            .map(|key| store.load_job(key))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                Error::usage("the hosted operation's retained provider job is unreadable")
+            })?;
+        if jobs
+            .iter()
+            .flatten()
+            .any(|job| job.handle.is_some() && job.state != JobState::Unavailable)
+        {
+            "recoverable"
+        } else if jobs
+            .iter()
+            .flatten()
+            .any(|job| job.state == JobState::Submitting)
+        {
+            "uncertain"
+        } else {
+            match last["event"].as_str() {
+                Some("run_finished") => "failed",
+                Some("run_cancelled") => "cancelled",
+                _ => "uncertain",
+            }
         }
     };
     let paths = if action == "deliver" {
@@ -772,8 +822,47 @@ pub fn operation(action: &str, id: &str) -> Result<u8, Error> {
     } else {
         None
     };
+    let mut public = receipt.public();
+    if crate::supervised::caller_cwd().is_some() {
+        public["run"] = json!(receipt.id);
+    }
     crate::print::print_json(&json!({
-        "kind":"fx-host-operation-v1","receipt":receipt.public(),"status":status,"paths":paths,
+        "kind":"fx-host-operation-v1","receipt":public,"status":status,"paths":paths,
     }));
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_preserves_single_port_names_and_disambiguates_collection_files() {
+        let file = Val::File(Box::new(grida_fx_core::val::FileValue {
+            digest: "b".repeat(64),
+            kind: "image/png".into(),
+            size: 1,
+            name: "photo.png".into(),
+            key: None,
+            location: None,
+            content: None,
+        }));
+        let outputs = IndexMap::from([
+            ("images".into(), Val::List(vec![file.clone(), file.clone()])),
+            ("images[0]".into(), file),
+        ]);
+        let outputs = delivery_files(&outputs);
+        assert_eq!(outputs["images"][0].0, "images[0]#2");
+        assert_eq!(outputs["images"][1].0, "images[1]");
+        assert_eq!(outputs["images[0]"][0].0, "images[0]");
+    }
+
+    #[test]
+    fn unreadable_large_receipt_is_never_published() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("receipt.json");
+        let payload = "s".repeat(RECEIPT_LIMIT);
+        assert!(publish(&path, &payload).is_err());
+        assert!(!path.exists());
+    }
 }

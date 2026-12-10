@@ -358,6 +358,9 @@ locations. Discovery is bounded to the configured run storage, not a scan of a
 project's source tree or the machine. Registration is through local CLI filesystem
 operations; web requests cannot register arbitrary paths. Missing or changed
 records are surfaced without silently pointing an old URL at different data.
+[Launcher-hosted runs](host.md#3-recovery-and-delivery) remain outside project
+discovery, entries and history. View them through their scoped standalone URL
+with the original attachment.
 New registrations retain the verified run ID and attempt number so a damaged
 latest record can still block the stable selector. History keeps other verified
 exact links when an attempt cannot be opened.

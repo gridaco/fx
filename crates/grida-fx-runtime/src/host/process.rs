@@ -110,7 +110,54 @@ pub struct HostSpec {
     /// §9). Both empty for every other host, which inherits FX's environment as it is.
     pub withheld: Vec<String>,
     pub given: Vec<(String, Secret)>,
+    launcher: Option<Launcher>,
+    planning_root: Option<PathBuf>,
 }
+
+/// Starts a node host under the caller's execution restrictions.
+pub trait HostLauncher: Send + Sync {
+    /// Maps an authoritative project path to the one visible to the node host.
+    fn project_path(&self, path: &Path) -> Result<PathBuf, String>;
+
+    /// A local I/O relay using the existing node protocol on its stdin and stdout.
+    fn command(
+        &self,
+        language: Language,
+        project: &Path,
+        planning: Option<&Path>,
+        cwd: &Path,
+    ) -> Result<Command, String>;
+}
+
+/// A launch authority shared by planning hosts and run-time host pools.
+#[derive(Clone)]
+pub struct Launcher(Arc<dyn HostLauncher>);
+
+impl Launcher {
+    /// Uses this authority for later starts.
+    pub fn new(launcher: impl HostLauncher + 'static) -> Self {
+        Self(Arc::new(launcher))
+    }
+
+    /// The path visible to the authored node process.
+    pub fn project_path(&self, path: &Path) -> Result<PathBuf, String> {
+        self.0.project_path(path)
+    }
+}
+
+impl std::fmt::Debug for Launcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Launcher")
+    }
+}
+
+impl PartialEq for Launcher {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Launcher {}
 
 impl HostSpec {
     /// The Python host of `project_root`: `<python> -P -m grida.fx.host`, checked before it
@@ -131,6 +178,8 @@ impl HostSpec {
             check_version: true,
             withheld: Vec::new(),
             given: Vec::new(),
+            launcher: None,
+            planning_root: None,
         }
     }
 
@@ -153,6 +202,31 @@ impl HostSpec {
             check_version: true,
             withheld: Vec::new(),
             given: Vec::new(),
+            launcher: None,
+            planning_root: None,
+        }
+    }
+
+    /// Leaves interpreter selection and execution to the caller's launch authority.
+    pub fn relayed(
+        language: Language,
+        project_root: PathBuf,
+        planning_root: Option<PathBuf>,
+        sources: Vec<String>,
+        launcher: Launcher,
+    ) -> HostSpec {
+        HostSpec {
+            language,
+            program: PathBuf::new(),
+            args: Vec::new(),
+            label: "the caller's node host".into(),
+            project_root,
+            sources,
+            check_version: false,
+            withheld: Vec::new(),
+            given: Vec::new(),
+            launcher: Some(launcher),
+            planning_root,
         }
     }
 
@@ -315,7 +389,11 @@ impl HostProcess {
         let shown = &spec.label;
         let title = spec.language.title();
         let sdk = spec.language.sdk();
-        let Some(project_root) = spec.project_root.to_str() else {
+        let project = spec.launcher.as_ref().map_or_else(
+            || Ok(spec.project_root.clone()),
+            |launcher| launcher.project_path(&spec.project_root),
+        )?;
+        let Some(project_root) = project.to_str() else {
             return Err(
                 "the project folder's path is not UTF-8, which the node protocol needs".into(),
             );
@@ -366,8 +444,18 @@ impl HostProcess {
                 return Err(refusal);
             }
         }
-        let mut command = Command::new(program(&spec.program));
-        command.args(&spec.args).current_dir(cwd);
+        let mut command = if let Some(launcher) = &spec.launcher {
+            launcher.0.command(
+                spec.language,
+                &spec.project_root,
+                spec.planning_root.as_deref(),
+                cwd,
+            )?
+        } else {
+            let mut command = Command::new(program(&spec.program));
+            command.args(&spec.args).current_dir(cwd);
+            command
+        };
         for name in &spec.withheld {
             command.env_remove(name);
         }

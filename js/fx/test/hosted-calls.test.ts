@@ -294,7 +294,7 @@ describe.skipIf(!unix || !node)("hosted capability binding scope", () => {
       route: { capability: "video.generate", route: "motion-a@acme", features: ["text_to_video"] },
       adapter: video,
     } as const;
-    const alternate = { capability: "video.generate", route: "alibaba/wan-3.0@gg" } as const;
+    const alternate = { capability: "video.generate", route: "motion-b@acme" } as const;
     const unrelated: HostedRouteBinding[] = Array.from({ length: 40 }, (_, index) => ({
       route: {
         capability: "image.generate", route: `image-${index}@acme`,

@@ -1,5 +1,6 @@
 /** Launcher attachment for ordinary CLI commands. */
-import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdtemp, open, realpath, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
@@ -7,8 +8,8 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import {
   AdapterCall, AdapterServer, functionFor,
 } from "./adapter.js";
-import type { Environment } from "./binary.js";
-import { call, failure } from "./engine.js";
+import { binary, mergeEnvironment, type Environment } from "./binary.js";
+import { call, failure, hostVariables } from "./engine.js";
 import { FxError } from "./errors.js";
 import type { BoundRoute, HostedCapabilityForecast, HostedRouteSelector } from "./fx.js";
 import { INVOCATION_ID, isMoney, positiveInt, privateDirectory, requestId } from "./hosted-command.js";
@@ -17,14 +18,15 @@ import {
   parseMessage, validId,
 } from "./protocol.js";
 import { amountText } from "./request.js";
-import { socketPair, socketRoot } from "./socket.js";
+import { socketRoot } from "./socket.js";
 import { ViewerProtocol } from "./viewer-protocol.js";
 
 const HOST = "GRIDA_FX_HOST";
+const HOST_TOKEN = "GRIDA_FX_HOST_TOKEN";
 const DIGEST = /^[0-9a-f]{64}$/;
 const REQUEST_ID = /^[0-9a-f]{32}$/;
 const MAX_FRAME_BYTES = 16 * 1024 * 1024;
-const OPERATION_STATUSES = ["pending", "recoverable", "uncertain", "ok", "failed", "cancelled"] as const;
+const OPERATION_STATUSES = ["pending", "recoverable", "uncertain", "ok", "failed", "cancelled", "waiting", "paused"] as const;
 
 export interface FxHostOperation {
   /** Persist this invocation's operation ID before approving spend. */
@@ -69,9 +71,29 @@ export interface FxHostDelivery {
   readonly outputs: readonly FxHostOutput[];
 }
 
+export interface FxHostTransferFile {
+  readonly digest: string;
+  readonly kind: string;
+  readonly name: string;
+  readonly size: number;
+  /** Verified private snapshot of the exact bytes proposed for transfer. */
+  readonly localPath: string;
+}
+
+export interface FxHostFileTransfer {
+  /** The accepted operation containing this concrete call. */
+  readonly id: string;
+  readonly capability: string;
+  readonly route: string;
+  readonly callKey: string;
+  readonly files: readonly FxHostTransferFile[];
+}
+
 export interface FxHostSessionOptions {
   /** Journal the operation ID before returning an authorization. Return null to decline. */
   readonly authorize: (operation: FxHostOperation) => FxHostApproval | null | Promise<FxHostApproval | null>;
+  /** Authorize the exact files for one managed provider call. Missing consent declines transfer. */
+  readonly authorizeFiles?: ((transfer: FxHostFileTransfer) => boolean | Promise<boolean>) | undefined;
   /** The engine has recorded the receipt before calling this observer. */
   readonly onAccepted?: ((receipt: FxHostReceipt) => void | Promise<void>) | undefined;
   /** Publish verified outputs and return caller-visible paths by output name. */
@@ -87,12 +109,12 @@ export interface FxHostOperationResult {
   readonly paths?: Readonly<Record<string, string>>;
 }
 
-/** A one-use attachment for a launcher that cannot connect to a filesystem socket. */
+/** A shell attachment that forwards separate FX invocations over an inherited descriptor. */
 export interface FxHostConnection {
-  readonly env: { readonly GRIDA_FX_HOST: "fd:3" };
+  readonly env: { readonly GRIDA_FX_HOST: "broker:3" };
   /** Pass as descriptor 3 in the launched process's stdio array. */
   readonly socket: Socket;
-  /** Close the launcher's copy once the launched process has inherited it. */
+  /** Close the launcher's copy once the launched shell has inherited it. */
   close(): void;
 }
 
@@ -117,19 +139,39 @@ interface Context {
   readonly environment: Environment;
 }
 
-export async function openHostSession(context: Context, options: FxHostSessionOptions): Promise<FxHostSession> {
+export interface InternalHostSession extends FxHostSession {
+  readonly engineEnv: Environment;
+}
+
+export async function openHostSession(context: Context, options: FxHostSessionOptions): Promise<InternalHostSession> {
   if (typeof options?.authorize !== "function" ||
+      options.authorizeFiles !== undefined && typeof options.authorizeFiles !== "function" ||
       options.onAccepted !== undefined && typeof options.onAccepted !== "function" ||
       options.deliver !== undefined && typeof options.deliver !== "function") {
-    throw new TypeError("a host session needs an authorize callback and optional onAccepted and deliver callbacks");
+    throw new TypeError("a host session needs an authorize callback and accepts authorizeFiles, onAccepted and deliver callbacks");
   }
   const directory = await privateDirectory(context.directory);
+  const supervisorBinary = binary({ cwd: directory, env: context.environment });
   const scope = authorityScope(directory, context.authority);
   let root = await realpath(socketRoot());
   if (Buffer.byteLength(join(root, "fx-host-XXXXXX", "s")) > 103) root = await realpath("/tmp");
   const temporary = await mkdtemp(join(root, "fx-host-"));
   const path = join(temporary, "s");
-  const env = Object.freeze({ [HOST]: path });
+  const relayPath = join(temporary, "r");
+  const token = randomBytes(32).toString("hex");
+  const env = Object.freeze({ [HOST]: `relay:${relayPath}` });
+  const engineEnv = Object.freeze({ [HOST]: path, [HOST_TOKEN]: token });
+  const supervisorEnv = mergeEnvironment({
+    ...hostVariables(), ...context.environment, ...engineEnv, GRIDA_FX_HOST_STATE: directory,
+  });
+  const launchSupervisor = (verb: "host-broker" | "host-supervise", socket: Socket) => {
+    const child = spawn(supervisorBinary, [verb], {
+      cwd: directory, env: supervisorEnv, stdio: ["ignore", "ignore", "ignore", socket],
+    });
+    child.on("error", () => socket.destroy());
+    child.unref();
+    socket.destroy();
+  };
   const connections = new Set<Socket>();
   let closing: Promise<void> | undefined;
   const track = (socket: Socket) => {
@@ -138,29 +180,37 @@ export async function openHostSession(context: Context, options: FxHostSessionOp
   };
   const serve = (socket: Socket) => {
     track(socket);
-    servePeer(socket, { ...context, directory }, scope, options);
+    servePeer(socket, { ...context, directory }, scope, token, options);
   };
   const server = createServer((socket) => closing === undefined ? serve(socket) : socket.destroy());
+  const relayServer = createServer({ pauseOnConnect: true }, (socket) => {
+    if (closing !== undefined) socket.destroy();
+    else launchSupervisor("host-supervise", socket);
+  });
   const close = () => closing ??= (async () => {
     for (const socket of connections) socket.destroy();
-    if (server.listening) await new Promise<void>((done) => server.close(() => done()));
+    for (const listener of [relayServer, server]) {
+      if (listener.listening) await new Promise<void>((done) => listener.close(() => done()));
+    }
     await rm(temporary, { recursive: true, force: true });
   })();
   try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(path, () => {
-        server.removeListener("error", reject);
-        resolve();
+    for (const [listener, address] of [[server, path], [relayServer, relayPath]] as const) {
+      await new Promise<void>((resolve, reject) => {
+        listener.once("error", reject);
+        listener.listen(address, () => {
+          listener.removeListener("error", reject);
+          resolve();
+        });
       });
-    });
-    server.on("error", () => { void close().catch(() => undefined); });
+      listener.on("error", () => { void close().catch(() => undefined); });
+    }
   } catch (error) {
     await close();
     throw error;
   }
 
-  const engine = { cwd: directory, env: { ...context.environment, ...env } };
+  const engine = { cwd: directory, env: { ...context.environment, ...engineEnv } };
   const operation = async (verb: "status" | "deliver", id: string): Promise<FxHostOperationResult> => {
     requestId(id);
     const done = await call(["host-operation", verb, id], engine);
@@ -178,25 +228,25 @@ export async function openHostSession(context: Context, options: FxHostSessionOp
   };
   return {
     env,
+    engineEnv,
     async connect() {
       if (closing !== undefined) throw new FxError("the host session is closed");
-      const { ours, theirs } = await socketPair();
-      if (closing !== undefined) {
-        ours.destroy();
-        theirs.destroy();
-        throw new FxError("the host session is closed");
-      }
-      serve(ours);
-      track(theirs);
-      theirs.on("error", () => theirs.destroy());
-      return { env: { [HOST]: "fd:3" }, socket: theirs, close: () => theirs.destroy() };
+      const broker = spawn(supervisorBinary, ["host-broker"], {
+        cwd: directory, env: supervisorEnv, stdio: ["ignore", "ignore", "ignore", "pipe"],
+      });
+      const socket = broker.stdio[3] as Socket;
+      broker.unref();
+      broker.on("error", () => socket.destroy());
+      track(socket);
+      socket.on("error", () => socket.destroy());
+      return { env: { [HOST]: "broker:3" }, socket, close: () => socket.destroy() };
     },
     status: (id) => operation("status", id),
     deliver: (id) => operation("deliver", id),
     async collect(id) {
       const current = await operation("status", id);
       if (current.status === "ok") return current;
-      const done = await call(["resume", current.receipt.run, "--live", "--recover", "--no-view"], engine);
+      const done = await call(["resume", current.receipt.run, "--live", "--recover", "--no-view", "--collect-only"], engine);
       if (done.status !== 0) throw failure("resume", done);
       return operation("status", id);
     },
@@ -204,7 +254,7 @@ export async function openHostSession(context: Context, options: FxHostSessionOp
   };
 }
 
-function servePeer(socket: Socket, context: Context, scope: string, options: FxHostSessionOptions): void {
+function servePeer(socket: Socket, context: Context, scope: string, token: string, options: FxHostSessionOptions): void {
   const frames = new FrameReader(MAX_FRAME_BYTES);
   const adapters = new AdapterServer({ errorText: () => "the application adapter could not answer" });
   let attached = false;
@@ -219,7 +269,7 @@ function servePeer(socket: Socket, context: Context, scope: string, options: FxH
   const handle = async (id: Id, method: string, params: unknown) => {
     switch (method) {
       case "host.attach":
-        if (attached || !isPlainObject(params) || params.version !== 1) throw new TypeError();
+        if (attached || !isPlainObject(params) || params.version !== 1 || params.token !== token) throw new TypeError();
         attached = true;
         reply(id, { result: {
           version: 1, directory: context.directory, authority: context.authority,
@@ -275,6 +325,15 @@ function servePeer(socket: Socket, context: Context, scope: string, options: FxH
           throw new FxError("delivery needs one caller-visible path for each named output");
         }
         reply(id, { result: { paths } });
+        return;
+      }
+      case "host.authorize_files": {
+        if (receipt === undefined) throw new TypeError();
+        const allowed = options.authorizeFiles === undefined
+          ? false
+          : await options.authorizeFiles(await readTransfer(params, scope, receipt.id));
+        if (typeof allowed !== "boolean") throw new TypeError();
+        reply(id, { result: allowed });
         return;
       }
       case "adapter.load": {
@@ -415,6 +474,39 @@ function inside(directory: string, candidate: unknown): candidate is string {
   return label !== "" && label !== ".." && !label.startsWith(`..${sep}`) && !isAbsolute(label);
 }
 
+async function readTransfer(value: unknown, scope: string, id: string): Promise<FxHostFileTransfer> {
+  if (!isPlainObject(value) || typeof value.capability !== "string" || typeof value.route !== "string" ||
+      typeof value.call !== "string" || !DIGEST.test(value.call) ||
+      !Array.isArray(value.files) || value.files.length === 0) throw new TypeError();
+  const files: FxHostTransferFile[] = [];
+  for (const item of value.files) {
+    if (!isPlainObject(item) || typeof item.digest !== "string" || !DIGEST.test(item.digest) ||
+        typeof item.kind !== "string" || typeof item.name !== "string" || typeof item.size !== "number" ||
+        !Number.isSafeInteger(item.size) || item.size < 0) throw new TypeError();
+    const localPath = join(scope, "cache", "files", item.digest.slice(0, 2), item.digest);
+    if (item.local_path !== localPath) throw new TypeError();
+    if (!await matchesFile(localPath, item.digest, item.size)) throw new FxError("the recorded input changed");
+    files.push(Object.freeze({ digest: item.digest, kind: item.kind, name: item.name, size: item.size, localPath }));
+  }
+  return Object.freeze({
+    id, capability: value.capability, route: value.route, callKey: value.call, files: Object.freeze(files),
+  });
+}
+
+async function matchesFile(path: string, digest: string, size: number): Promise<boolean> {
+  if (await realpath(path) !== path) return false;
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const metadata = await file.stat();
+    if (!metadata.isFile() || metadata.size !== size) return false;
+    const hash = createHash("sha256");
+    for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk as Buffer);
+    return hash.digest("hex") === digest;
+  } finally {
+    await file.close();
+  }
+}
+
 async function readOutputs(value: unknown, directory: string): Promise<FxHostOutput[]> {
   if (!Array.isArray(value)) throw new TypeError();
   const names = new Set<string>();
@@ -427,16 +519,8 @@ async function readOutputs(value: unknown, directory: string): Promise<FxHostOut
       throw new TypeError();
     }
     const localPath = item.local_path;
-    if (await realpath(localPath) !== localPath) throw new FxError("the recorded output path changed");
-    const file = await open(localPath, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      const metadata = await file.stat();
-      if (!metadata.isFile() || metadata.size !== item.reference.artifact.size) throw new FxError("the recorded output changed");
-      const hash = createHash("sha256");
-      for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk as Buffer);
-      if (hash.digest("hex") !== item.reference.artifact.digest) throw new FxError("the recorded output changed");
-    } finally {
-      await file.close();
+    if (!await matchesFile(localPath, item.reference.artifact.digest, item.reference.artifact.size)) {
+      throw new FxError("the recorded output changed");
     }
     names.add(item.name);
     outputs.push({

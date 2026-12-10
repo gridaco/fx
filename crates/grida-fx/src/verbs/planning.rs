@@ -259,10 +259,25 @@ pub(crate) fn approval_plan_id(
         })
         .collect();
     let estimate = plan.estimate();
+    let step_routes: BTreeMap<_, Vec<_>> = plan
+        .expansion
+        .ordered()
+        .filter(|step| !step.routes.is_empty())
+        .map(|step| {
+            (
+                &step.id,
+                step.routes
+                    .values()
+                    .map(|route| route.fingerprint())
+                    .collect(),
+            )
+        })
+        .collect();
     Some(grida_fx_core::value::digest(&serde_json::json!({
         "kind": "fx-host-workflow-approval-v1",
         "graph": graph,
         "routes": facts,
+        "step_routes": step_routes,
         "defaults": deferred.then(|| session.defaults()),
         "defaulted_file_inputs": crate::verbs::repeat::defaulted_file_inputs_digest(planner),
         "forecast": [estimate.low.0, estimate.high.0, estimate.unpriced_calls],

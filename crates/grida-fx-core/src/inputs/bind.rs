@@ -131,6 +131,8 @@ pub fn anchor(schema: &Value, value: Value, base: &Path) -> Result<Value> {
 
 /// Reads one input file as a file value with content. `label` names it.
 pub fn read_input_file(path: &Path, label: &str, declared_kind: &str) -> Result<FileValue> {
+    let scoped = crate::project_access::path(path).map_err(|error| Error::io(label, &error))?;
+    let path = scoped.as_path();
     if !path.is_file() {
         return Err(Error::input(format!("no file {label}")));
     }
@@ -715,7 +717,7 @@ fn walk(folder: &Path, segments: &[Segment], out: &mut Vec<PathBuf>, seen: &mut 
 
 /// A folder's entries: name, path, and whether it is a folder (following links).
 fn entries(folder: &Path) -> Vec<(String, PathBuf, bool)> {
-    let Ok(listing) = std::fs::read_dir(folder) else {
+    let Ok(listing) = crate::project_access::path(folder).and_then(std::fs::read_dir) else {
         return Vec::new();
     };
     let mut out: Vec<(String, PathBuf, bool)> = listing

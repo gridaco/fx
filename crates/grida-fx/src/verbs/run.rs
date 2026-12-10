@@ -950,6 +950,7 @@ enum OutputFiles {
 pub(crate) fn hosted_destinations(
     outputs: &IndexMap<String, Val>,
     patterns: &std::collections::BTreeMap<String, PathBuf>,
+    placed: &crate::attached::DeliveryFiles,
 ) -> Result<std::collections::BTreeMap<String, PathBuf>, Error> {
     let mut destinations = std::collections::BTreeMap::new();
     for (name, pattern) in patterns {
@@ -964,14 +965,12 @@ pub(crate) fn hosted_destinations(
             pattern: pattern.into(),
         };
         let targets = request.targets(files)?;
-        let count = targets.len();
-        for (index, (path, _)) in targets.into_iter().enumerate() {
-            let name = if count == 1 {
-                name.clone()
-            } else {
-                format!("{name}[{index}]")
-            };
-            destinations.insert(name, PathBuf::from(path));
+        let names = placed
+            .get(name)
+            .filter(|names| names.len() == targets.len())
+            .ok_or_else(|| Error::internal("hosted output names did not match the saved files"))?;
+        for ((name, _), (path, _)) in names.iter().zip(targets) {
+            destinations.insert(name.clone(), PathBuf::from(path));
         }
     }
     Ok(destinations)

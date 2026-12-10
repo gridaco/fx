@@ -199,7 +199,15 @@ pub fn engine_with_env(
     );
     #[cfg(unix)]
     if let Some(session) = attached {
-        engine = engine.with_private_roots([session.cache_dir(), session.runs_dir()]);
+        engine = engine
+            .with_private_roots([session.cache_dir(), session.runs_dir()])
+            .with_provider_file_consent(Arc::new(HostedFileConsent(session)));
+    }
+    #[cfg(unix)]
+    if let Some(launcher) = crate::node_relay::launcher()
+        && let Some(work) = crate::node_relay::work_root()
+    {
+        engine = engine.with_node_workspace(launcher, work.to_path_buf());
     }
     for package in packages {
         engine = engine.with_labelled_root(package, Language::TypeScript.sdk());
@@ -208,6 +216,37 @@ pub fn engine_with_env(
         Some(stand_in) => engine.with_stand_in(stand_in),
         None => engine,
     }))
+}
+
+#[cfg(unix)]
+struct HostedFileConsent(&'static crate::attached::Session);
+
+#[cfg(unix)]
+impl grida_fx_runtime::engine::ProviderFileConsent for HostedFileConsent {
+    fn authorize<'a>(
+        &'a self,
+        capability: &'a str,
+        route: &'a str,
+        key: &'a str,
+        files: &'a [grida_fx_core::val::FileValue],
+    ) -> grida_fx_providers::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let files: Vec<_> = files
+                .iter()
+                .map(|file| {
+                    serde_json::json!({
+                        "digest": file.digest, "name": file.name, "kind": file.kind,
+                        "size": file.size, "local_path": file.location,
+                    })
+                })
+                .collect();
+            self.0
+                .authorize_provider_files(serde_json::json!({
+                    "capability": capability, "route": route, "call": key, "files": files,
+                }))
+                .await
+        })
+    }
 }
 
 /// The stand-in store of the planning project (spec/store.md §1, §8 "Stand-in runs").
@@ -423,6 +462,16 @@ fn home_spec(
 ) -> Result<HostSpec, String> {
     let home = &planner.home;
     let sources = home.document.sources.clone();
+    #[cfg(unix)]
+    if let Some(launcher) = crate::node_relay::launcher() {
+        return Ok(HostSpec::relayed(
+            language,
+            home.root.clone(),
+            Some(planner.project.root.clone()),
+            sources,
+            launcher,
+        ));
+    }
     HostSpec::locate(
         language,
         &home.root,

@@ -107,6 +107,38 @@ pub fn list(path: &Path, instance: Option<&str>) -> Result<Value, FileError> {
     RecordedSource::open(path)?.list(instance, None)
 }
 
+/// A recorded artifact and its verified native path.
+pub struct VerifiedArtifact {
+    pub target: Value,
+    pub local_path: PathBuf,
+}
+
+/// Resolves the selected artifact digests against a single snapshot of an exact run.
+pub fn resolve_run_artifacts<'a>(
+    path: &Path,
+    digests: impl IntoIterator<Item = &'a str>,
+) -> Result<BTreeMap<String, VerifiedArtifact>, FileError> {
+    let mut resolved = BTreeMap::new();
+    let digests: BTreeSet<_> = digests.into_iter().collect();
+    if digests.is_empty() {
+        return Ok(resolved);
+    }
+    let RecordedSource::Run(root, snapshot) = RecordedSource::open(path)? else {
+        return Err(invalid_source());
+    };
+    for digest in digests {
+        if !is_digest(digest) {
+            return Err(invalid_request());
+        }
+        let (_, artifact, local_path) = snapshot
+            .open_artifact_with_path(&root, digest)
+            .map_err(|_| not_found())?;
+        let target = artifact_target(&artifact, None).ok_or_else(not_found)?;
+        resolved.insert(digest.to_owned(), VerifiedArtifact { target, local_path });
+    }
+    Ok(resolved)
+}
+
 /// The shared, portable inventory for a hosted run. `prefix` is its scoped HTTP route prefix.
 pub(crate) fn list_run(
     root: &Path,
@@ -214,12 +246,7 @@ fn inventory(
                 let url = prefix
                     .filter(|_| placed)
                     .map(|prefix| format!("{prefix}/api/artifacts/{}", artifact.digest));
-                let target = json!({"kind":"artifact","artifact":{
-                    "digest":artifact.digest,"kind":artifact.kind,
-                    "name":portable_name(&artifact.name, &artifact.digest),
-                    "size":artifact.size,"url":url,
-                }});
-                valid_target(&target).then_some((artifact.digest, target))
+                artifact_target(&artifact, url).map(|target| (artifact.digest, target))
             })
             .collect()
     });
@@ -278,6 +305,15 @@ fn inventory(
         }
     }
     Ok(json!({"kind":"fx-files-v1","files":files}))
+}
+
+fn artifact_target(artifact: &crate::Artifact, url: Option<String>) -> Option<Value> {
+    let target = json!({"kind":"artifact","artifact":{
+        "digest":artifact.digest,"kind":artifact.kind,
+        "name":portable_name(&artifact.name, &artifact.digest),
+        "size":artifact.size,"url":url,
+    }});
+    valid_target(&target).then_some(target)
 }
 
 fn file_digests(value: &Value, digests: &mut BTreeSet<String>) {

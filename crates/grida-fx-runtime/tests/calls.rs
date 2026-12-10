@@ -3278,6 +3278,84 @@ async fn a_cancelled_question_sends_cancel_and_drops_the_late_answer() {
 }
 
 #[tokio::test]
+async fn provider_file_consent_covers_the_concrete_verified_bytes() {
+    use grida_fx_runtime::engine::ProviderFileConsent;
+
+    struct Consent(&'static str);
+
+    impl ProviderFileConsent for Consent {
+        fn authorize<'a>(
+            &'a self,
+            capability: &'a str,
+            route: &'a str,
+            key: &'a str,
+            files: &'a [FileValue],
+        ) -> grida_fx_providers::BoxFuture<'a, Result<bool, String>> {
+            Box::pin(async move {
+                assert_eq!((capability, route), ("image.generate", "img-a@acme"));
+                assert!(grida_fx_core::value::is_digest(key));
+                let [file] = files else {
+                    panic!("expected precisely the referenced file");
+                };
+                assert_eq!(
+                    (file.name.as_str(), file.kind.as_str(), file.size),
+                    ("brief.txt", "text/plain", 5)
+                );
+                let path = file.location.as_ref().unwrap();
+                assert_eq!(std::fs::read(path).unwrap(), b"first");
+                assert_eq!(file.digest, file_digest(b"first"));
+                if self.0 == "change" {
+                    std::fs::remove_file(path).unwrap();
+                    std::fs::write(path, b"other").unwrap();
+                }
+                Ok(self.0 != "deny")
+            })
+        }
+    }
+
+    for decision in ["approve", "deny", "change"] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeAdapter::plain(vec![Sent::Answered(answered(&lantern_png(), Some(Usd(1))))]);
+        let mut adapters = Adapters::new();
+        adapters.register("image.generate", "acme", fake.as_request());
+        let engine = engine(dir.path(), adapters, true);
+        let engine = Arc::new(
+            Arc::into_inner(engine)
+                .unwrap_or_else(|| panic!("unshared engine"))
+                .with_provider_file_consent(Arc::new(Consent(decision))),
+        );
+        let input = file(b"first", "text/plain", "brief.txt");
+        let files = RunFiles::new();
+        files.insert(&input);
+        engine.store.put_bytes(b"first").unwrap();
+        let services = live(engine, Some(Usd(1_000_000)));
+        let result = call(
+            &services,
+            &site(vec![img_a()], &[("image.generate", 1)]),
+            &CallCounter::new(),
+            &files,
+            "image.generate",
+            json!({"prompt":"A kite", "input": {"file":input.digest}}),
+        )
+        .await;
+        if decision == "approve" {
+            assert!(result.is_ok(), "{result:?}");
+            assert!(matches!(fake.log().as_slice(), [FakeCall::Send(_)]));
+        } else {
+            let error = rpc(result);
+            assert_eq!(error.code, ErrorCode::CapabilityRefused.code());
+            assert!(error.message.contains(if decision == "change" {
+                "changed before transfer"
+            } else {
+                "host declined"
+            }));
+            assert!(fake.log().is_empty());
+            assert_eq!(services.ledger.as_ref().unwrap().charged(), Usd::ZERO);
+        }
+    }
+}
+
+#[tokio::test]
 async fn tripo_single_image_runs_through_managed_calls_and_preserves_provider_evidence() {
     use grida_fx_providers::adapter::Adapter;
     use grida_fx_providers::testing::{setup, test_keys};

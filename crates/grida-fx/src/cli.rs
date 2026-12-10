@@ -418,6 +418,9 @@ pub struct RerunArgs {
 
 #[derive(Debug, Args)]
 pub struct SavedRunOptions {
+    /// Recover an attached operation without publishing its recorded outputs.
+    #[arg(long, requires = "live", hide = true)]
+    pub collect_only: bool,
     /// require an applicable cost forecast for uncached paid work
     #[arg(long)]
     pub require_estimates: bool,
@@ -876,8 +879,8 @@ pub fn main(argv: Vec<OsString>) -> ExitCode {
     }
     let ran = on_big_stack(move || {
         #[cfg(unix)]
-        if let Some(locator) = attachment {
-            crate::attached::attach(locator)?;
+        if let Some((locator, token)) = attachment {
+            crate::attached::attach(locator, token)?;
         }
         dispatch(cli.verb, rest)
     });

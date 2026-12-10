@@ -21,6 +21,7 @@ pub mod money;
 pub mod notes;
 pub mod plan;
 pub mod project;
+pub mod project_access;
 pub mod providers;
 pub mod registry;
 pub mod routes;

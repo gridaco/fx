@@ -179,6 +179,7 @@ export type {
   FxHostApproval,
   FxHostConnection,
   FxHostDelivery,
+  FxHostFileTransfer,
   FxHostOperation,
   FxHostOperationResult,
   FxHostOperationStatus,
@@ -186,6 +187,7 @@ export type {
   FxHostReceipt,
   FxHostSession,
   FxHostSessionOptions,
+  FxHostTransferFile,
 } from "./host-session.js";
 export {
   HostedCalls,

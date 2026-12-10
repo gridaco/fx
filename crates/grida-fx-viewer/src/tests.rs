@@ -89,6 +89,20 @@ impl Fixture {
     }
 }
 
+#[test]
+fn batch_artifact_resolution_verifies_each_selected_digest_once() {
+    let fixture = Fixture::new("image/png");
+    let digest = fixture.digest.as_str();
+    let verified = files::resolve_run_artifacts(&fixture.root(), [digest, digest]).unwrap();
+    assert_eq!(verified.len(), 1);
+    assert_eq!(read::take_verified_paths().len(), 1);
+    let artifact = &verified[digest];
+    assert_eq!(artifact.target["artifact"]["digest"], digest);
+    assert_eq!(std::fs::read(&artifact.local_path).unwrap(), fixture.bytes);
+    std::fs::write(&artifact.local_path, b"changed offline artifact").unwrap();
+    assert!(files::resolve_run_artifacts(&fixture.root(), [digest]).is_err());
+}
+
 #[tokio::test]
 async fn answers_are_exact_run_same_origin_and_share_the_runtime_winner() {
     use grida_fx_runtime::waiting::{self, RequestSpec, ResponseChannel};

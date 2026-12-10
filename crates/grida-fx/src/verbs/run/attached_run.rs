@@ -10,7 +10,7 @@ use grida_fx_core::Error;
 use grida_fx_core::money::Usd;
 use grida_fx_core::plan::{output, render};
 use grida_fx_core::project::{
-    BoundRoutes, PlanRequest, make_bound_planner, workflow_record_target,
+    BoundRoutes, PlanRequest, Target, make_bound_planner, workflow_record_target,
 };
 use grida_fx_core::routes::RouteTable;
 use grida_fx_core::val::Val;
@@ -31,6 +31,10 @@ struct SavedWorkflow {
     cwd: PathBuf,
     project: PathBuf,
     inputs: Value,
+    #[serde(default)]
+    caller_workspace: Option<PathBuf>,
+    #[serde(default)]
+    input_sources: BTreeMap<String, PathBuf>,
     arguments: Vec<String>,
     project_routes: Vec<String>,
     graph_digest: String,
@@ -49,9 +53,10 @@ pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result
         ));
     }
     if args.open || args.standalone {
-        return Err(Error::usage(
-            "an attached workflow's run stays in the host's private state",
-        ));
+        return Err(Error::usage(format!(
+            "use {} inspect OPERATION_ID --standalone to open an accepted hosted run",
+            crate::invoker::command(),
+        )));
     }
     if args.recover {
         let receipt = match (&args.run, &args.resume) {
@@ -70,7 +75,7 @@ pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result
                 ));
             }
         };
-        return run_saved(session, &receipt);
+        return run_saved(session, &receipt, args.wait_for_answers, false);
     }
     if args.run.is_some() || args.resume.is_some() {
         return Err(Error::usage(
@@ -149,13 +154,26 @@ pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result
             print_line(&format!("refused: {message}"));
             return Ok(1);
         }
+        let caller_workspace = crate::node_relay::workspace_root().map(Path::to_owned);
+        let mut input_sources = BTreeMap::new();
+        let inputs = input_value(
+            &Val::Object(planner.inputs.given.clone()),
+            "",
+            &mut input_sources,
+        )?;
         let saved = SavedWorkflow {
-            target: args.target.clone(),
-            cwd,
-            project: planner.project.root.clone(),
-            inputs: input_value(&Val::Object(planner.inputs.given.clone()))?,
+            target: mapped_target(&args.target, crate::node_relay::caller_path)?,
+            cwd: crate::node_relay::caller_path(&cwd)?,
+            project: crate::node_relay::caller_path(&planner.project.root)?,
+            inputs,
+            caller_workspace,
+            input_sources,
             arguments: args.arg.clone(),
-            project_routes: args.routes.clone(),
+            project_routes: args
+                .routes
+                .iter()
+                .map(|path| mapped_argument(path, crate::node_relay::caller_path))
+                .collect::<Result<_, _>>()?,
             graph_digest,
             defaulted_inputs_digest: crate::verbs::repeat::defaulted_file_inputs_digest(&planner),
             workflow: workflow.clone(),
@@ -194,6 +212,7 @@ pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result
             yes_up_to,
             ..RunOptions::default()
         };
+        let mut accepted = false;
         let outcome = runner::run_with_fallible_ready(
             engine.clone(),
             &mut planner,
@@ -202,17 +221,19 @@ pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result
             options,
             |ready| {
                 session.accept(&approval, KIND, ready, recovery)?;
+                accepted = true;
                 crate::interrupt::runner_started();
                 print_line(&labelled("operation", &approval.id));
                 print_line(&labelled("run", &label));
                 Ok(())
             },
         );
-        if outcome.is_err() {
-            // A pre-start refusal can leave an empty name claim.
-            let _ = std::fs::remove_dir(&folder);
+        crate::interrupt::runner_ended();
+        if outcome.is_err() && !accepted && session.receipt(&approval.id).is_err() {
+            // No paid work could start without acceptance. Release only this new claim.
+            let _ = std::fs::remove_dir_all(&folder);
         }
-        finish(session, &approval.id, outcome, &saved.destinations)
+        finish(session, &approval.id, outcome, Some(&saved.destinations))
     })();
     crate::engine::shutdown(&runtime, &engine);
     completed
@@ -234,33 +255,78 @@ fn request(args: &RunArgs, cwd: &Path, max_usd: Option<Usd>) -> Result<PlanReque
 // Capture the values already admitted by the planner. In particular, an SDK may remove
 // its temporary argument file when its CLI invocation ends. File inputs still refer to
 // the original source files and must match the original plan's digests on recovery.
-fn input_value(value: &Val) -> Result<Value, Error> {
+fn input_value(
+    value: &Val,
+    pointer: &str,
+    file_sources: &mut BTreeMap<String, PathBuf>,
+) -> Result<Value, Error> {
     match value {
-        Val::File(file) => file
-            .location
-            .as_ref()
-            .and_then(|path| path.to_str())
-            .map(Value::from)
-            .ok_or_else(|| Error::input("a hosted input file has no recoverable source path")),
+        Val::File(file) => {
+            let location = file.location.as_deref().ok_or_else(|| {
+                Error::input("a hosted input file has no recoverable source path")
+            })?;
+            let path = crate::node_relay::caller_path(location)?;
+            if crate::node_relay::workspace_root().is_some() {
+                file_sources.insert(pointer.to_owned(), path.clone());
+            }
+            path_text(path).map(Value::from)
+        }
         Val::Object(entries) => entries
             .iter()
-            .map(|(key, value)| input_value(value).map(|value| (key.clone(), value)))
+            .map(|(key, value)| {
+                let key_part = key.replace('~', "~0").replace('/', "~1");
+                input_value(value, &format!("{pointer}/{key_part}"), file_sources)
+                    .map(|value| (key.clone(), value))
+            })
             .collect::<Result<serde_json::Map<_, _>, _>>()
             .map(Value::Object),
         Val::List(items) => items
             .iter()
-            .map(input_value)
+            .enumerate()
+            .map(|(index, value)| input_value(value, &format!("{pointer}/{index}"), file_sources))
             .collect::<Result<_, _>>()
             .map(Value::Array),
         Val::Collection(items) => items
             .items
             .iter()
-            .map(|(_, value)| input_value(value))
+            .enumerate()
+            .map(|(index, (_, value))| {
+                input_value(value, &format!("{pointer}/{index}"), file_sources)
+            })
             .collect::<Result<_, _>>()
             .map(Value::Array),
         value => value
             .plain()
             .ok_or_else(|| Error::input("a hosted workflow input is unresolved")),
+    }
+}
+
+fn path_text(path: PathBuf) -> Result<String, Error> {
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| Error::usage("a hosted workflow path needs UTF-8"))
+}
+
+fn mapped_argument(
+    text: &str,
+    map: impl FnOnce(&Path) -> Result<PathBuf, Error>,
+) -> Result<String, Error> {
+    if Path::new(text).is_absolute() {
+        path_text(map(Path::new(text))?)
+    } else {
+        Ok(text.to_owned())
+    }
+}
+
+fn mapped_target(
+    text: &str,
+    map: impl FnOnce(&Path) -> Result<PathBuf, Error>,
+) -> Result<String, Error> {
+    match Target::parse(text) {
+        Target::Workflow(target) => mapped_argument(&target, map),
+        Target::Builder { file, function } => {
+            Ok(format!("{}:{function}", mapped_argument(&file, map)?))
+        }
     }
 }
 
@@ -276,6 +342,7 @@ fn destinations(
         .keys()
         .map(String::as_str)
         .collect();
+    let cwd = crate::node_relay::caller_path(cwd)?;
     let mut destinations = BTreeMap::new();
     for pair in &args.deliver {
         let delivery = Delivery::parse(pair)?;
@@ -307,10 +374,13 @@ fn select(session: &Session, label: &str, cwd: &Path) -> Result<Receipt, Error> 
     Err(Error::usage("the attached workflow run was not found"))
 }
 
-pub(crate) fn resume_attached(label: &str, live: bool) -> Result<u8, Error> {
+pub(crate) fn resume_attached(
+    label: &str,
+    options: &crate::cli::SavedRunOptions,
+) -> Result<u8, Error> {
     let session = crate::attached::current()
         .ok_or_else(|| Error::usage("the workflow needs its original FX host attachment"))?;
-    if !live {
+    if !options.live {
         return Err(Error::usage("attached workflow recovery needs --live"));
     }
     let receipt = select(
@@ -319,28 +389,55 @@ pub(crate) fn resume_attached(label: &str, live: bool) -> Result<u8, Error> {
         &crate::verbs::planning::working_directory()?,
     )?;
     if receipt.kind == "call" {
-        return crate::verbs::call::recover_attached(&receipt);
+        return crate::verbs::call::recover_attached(&receipt, options.collect_only);
     }
-    recover_attached(&receipt)
+    run_saved(
+        session,
+        &receipt,
+        options.wait_for_answers,
+        options.collect_only,
+    )
 }
 
-/// Recover the original invocation and deliver its named outputs through the reattached host.
-fn recover_attached(receipt: &Receipt) -> Result<u8, Error> {
-    let session = crate::attached::current()
-        .ok_or_else(|| Error::usage("the workflow needs its original FX host attachment"))?;
-    run_saved(session, receipt)
-}
-
-fn run_saved(session: &Session, receipt: &Receipt) -> Result<u8, Error> {
+fn run_saved(
+    session: &Session,
+    receipt: &Receipt,
+    wait_for_answers: bool,
+    collect_only: bool,
+) -> Result<u8, Error> {
     if receipt.kind != KIND {
         return Err(Error::usage("this hosted operation is not a workflow run"));
     }
     let events = read_log(&receipt.run, &receipt.id, true)?;
     if crate::attached::completed_run(&events) {
-        return crate::attached::operation("deliver", &receipt.id);
+        return if collect_only {
+            Ok(0)
+        } else {
+            crate::attached::operation("deliver", &receipt.id)
+        };
     }
-    let saved: SavedWorkflow = serde_json::from_value(receipt.recovery.clone())
+    let mut saved: SavedWorkflow = serde_json::from_value(receipt.recovery.clone())
         .map_err(|_| Error::usage("the hosted workflow lacks its original execution context"))?;
+    if let Some(workspace) = &saved.caller_workspace {
+        if crate::node_relay::workspace_root() != Some(workspace) {
+            return Err(Error::usage(
+                "recovery needs the original confined workflow workspace",
+            ));
+        }
+        saved.cwd = crate::node_relay::staged_path(&saved.cwd)?;
+        saved.project = crate::node_relay::staged_path(&saved.project)?;
+        saved.target = mapped_target(&saved.target, crate::node_relay::staged_path)?;
+        for route in &mut saved.project_routes {
+            *route = mapped_argument(route, crate::node_relay::staged_path)?;
+        }
+        for (pointer, path) in saved.input_sources {
+            let value = saved
+                .inputs
+                .pointer_mut(&pointer)
+                .ok_or_else(|| Error::usage("the hosted workflow lacks a recorded file input"))?;
+            *value = Value::from(path_text(crate::node_relay::staged_path(&path)?)?);
+        }
+    }
     if saved.cwd.canonicalize().ok().as_ref() != Some(&saved.cwd) {
         return Err(Error::usage(
             "the hosted workflow's working directory is unavailable",
@@ -357,7 +454,12 @@ fn run_saved(session: &Session, receipt: &Receipt) -> Result<u8, Error> {
         &json!({ "fx": "routes/v1", "routes": saved.routes }),
         "admitted host routes",
     )?;
-    let mut inputs = tempfile::NamedTempFile::new_in(&receipt.run)
+    let inputs_root = if saved.caller_workspace.is_some() {
+        &saved.cwd
+    } else {
+        &receipt.run
+    };
+    let mut inputs = tempfile::NamedTempFile::new_in(inputs_root)
         .map_err(|error| Error::io("hosted workflow inputs", &error))?;
     serde_json::to_writer(inputs.as_file_mut(), &saved.inputs)
         .map_err(|_| Error::internal("could not restore hosted workflow inputs"))?;
@@ -419,6 +521,7 @@ fn run_saved(session: &Session, receipt: &Receipt) -> Result<u8, Error> {
             recover: true,
             recovery_calls: Some(recovery_calls),
             existing: true,
+            wait_for_answers,
             ..RunOptions::default()
         };
         let outcome = runner::run_with_guarded_ready(
@@ -429,14 +532,20 @@ fn run_saved(session: &Session, receipt: &Receipt) -> Result<u8, Error> {
             options,
             Some(expected),
             |_| {
-                session.reannounce(receipt);
                 crate::interrupt::runner_started();
+                session.reannounce(receipt);
                 print_line(&labelled("operation", &receipt.id));
                 print_line(&labelled("mode", "recovery only"));
                 Ok(())
             },
         );
-        finish(session, &receipt.id, outcome, &saved.destinations)
+        crate::interrupt::runner_ended();
+        finish(
+            session,
+            &receipt.id,
+            outcome,
+            (!collect_only).then_some(&saved.destinations),
+        )
     })();
     crate::engine::shutdown(&runtime, &engine);
     recovered
@@ -491,7 +600,7 @@ fn finish(
     session: &Session,
     id: &str,
     outcome: Result<runner::RunOutcome, RunError>,
-    destinations: &BTreeMap<String, PathBuf>,
+    destinations: Option<&BTreeMap<String, PathBuf>>,
 ) -> Result<u8, Error> {
     let outcome = match outcome {
         Ok(outcome) => outcome,
@@ -506,6 +615,8 @@ fn finish(
     }
     let status = if outcome.ok {
         "ok"
+    } else if outcome.paused {
+        "paused"
     } else if outcome.incomplete {
         "incomplete"
     } else {
@@ -530,9 +641,11 @@ fn finish(
     if !outcome.ok {
         return Ok(1);
     }
-    let delivered = session.deliver(id, &outcome.folder, &outcome.outputs, destinations)?;
-    for (name, path) in delivered {
-        print_line(&labelled("delivered", &format!("{name} {path}")));
+    if let Some(destinations) = destinations {
+        let delivered = session.deliver(id, &outcome.folder, &outcome.outputs, destinations)?;
+        for (name, path) in delivered {
+            print_line(&labelled("delivered", &format!("{name} {path}")));
+        }
     }
     Ok(0)
 }

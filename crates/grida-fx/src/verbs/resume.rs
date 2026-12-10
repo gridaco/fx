@@ -15,7 +15,15 @@ use std::path::{Path, PathBuf};
 pub fn run(args: &ResumeArgs) -> Result<u8, Error> {
     #[cfg(unix)]
     if crate::attached::current().is_some() {
-        return super::run::resume_attached(&args.run, args.options.live);
+        if args.options.collect_only && !args.recover {
+            return Err(Error::usage("--collect-only requires attached --recover"));
+        }
+        return super::run::resume_attached(&args.run, &args.options);
+    }
+    if args.options.collect_only {
+        return Err(Error::usage(
+            "--collect-only requires an FX host attachment",
+        ));
     }
     let cwd = super::planning::working_directory()?;
     let folder = select(&args.run, &cwd)?;
@@ -32,6 +40,11 @@ pub fn run(args: &ResumeArgs) -> Result<u8, Error> {
 }
 
 pub fn rerun(args: &RerunArgs) -> Result<u8, Error> {
+    if args.options.collect_only {
+        return Err(Error::usage(
+            "--collect-only is available with attached resume",
+        ));
+    }
     #[cfg(unix)]
     if crate::attached::current().is_some() {
         return Err(Error::usage(
@@ -88,6 +101,7 @@ pub(super) fn viewer_start(
         request.folder.clone(),
         request.project_root.clone(),
         &SavedRunOptions {
+            collect_only: false,
             require_estimates: false,
             live: false,
             max_usd: None,

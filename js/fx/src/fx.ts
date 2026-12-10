@@ -228,13 +228,14 @@ export interface FxWorkflowRunOptions extends Pick<RunOptions, "signal" | "name"
   readonly maxUsd: number | string;
   /** Persist the operation ID before the matching plan's allowance is sent to the engine. */
   readonly onAuthorize?: ((operation: FxHostOperation) => void | Promise<void>) | undefined;
+  readonly authorizeFiles?: FxHostSessionOptions["authorizeFiles"];
   readonly onAccepted?: FxHostSessionOptions["onAccepted"];
   readonly onDelivery?: FxHostSessionOptions["deliver"];
 }
 
 export interface FxWorkflowCollectOptions {
   readonly onAccepted?: FxHostSessionOptions["onAccepted"];
-  readonly deliver?: FxHostSessionOptions["deliver"];
+  readonly authorizeFiles?: FxHostSessionOptions["authorizeFiles"];
 }
 
 export interface FxHostWorkflows {
@@ -251,7 +252,11 @@ type Command =
   | { readonly kind: "list"; readonly capability: HostedCapability }
   | { readonly kind: "estimate"; readonly call: HostedCapabilityRequest }
   | { readonly kind: "start"; readonly call: HostedCapabilityRequest; readonly request_id: string; readonly max_usd: string }
-  | { readonly kind: "status" | "collect"; readonly request_id: string }
+  | { readonly kind: "status"; readonly request_id: string }
+  | {
+      readonly kind: "collect"; readonly request_id: string;
+      readonly retained: { readonly capability: HostedCapability; readonly route: HostedRouteSelector };
+    }
   | { readonly kind: "resolve_file"; readonly request_id: string; readonly reference: HostedArtifactReference };
 
 /** Bind FX to a private directory and funding authority in a trusted Node application. */
@@ -299,9 +304,9 @@ export class Fx {
   /** Prepare, approve, and collect authored workflows under this host context. */
   readonly workflows: FxHostWorkflows = Object.freeze({
     prepare: async (target: string, options: FxWorkflowPlanOptions = {}) => {
-      const session = await this.listen({ authorize: () => null });
+      const session = await this.#listen({ authorize: () => null });
       try {
-        const prepared = await plan(target, { ...options, env: { ...this.#env, ...options.env, ...session.env } });
+        const prepared = await plan(target, { ...options, env: { ...this.#env, ...options.env, ...session.engineEnv } });
         const reusable = new Plan(prepared.graph, prepared.price, { ...prepared.request, env: options.env }, prepared.hostPlanId);
         this.#workflowPlans.add(reusable);
         return reusable;
@@ -311,7 +316,7 @@ export class Fx {
     },
     run: (prepared: Plan, options: FxWorkflowRunOptions) => this.#runWorkflow(prepared, options),
     collect: async (operationId: string, options: FxWorkflowCollectOptions = {}) => {
-      const session = await this.listen({ authorize: () => null, ...options });
+      const session = await this.#listen({ authorize: () => null, ...options });
       try { return await session.collect(operationId); }
       finally { await session.close(); }
     },
@@ -327,7 +332,12 @@ export class Fx {
   }
 
   /** Register an application host for ordinary CLI commands launched with its environment. */
-  listen(options: FxHostSessionOptions): Promise<FxHostSession> {
+  async listen(options: FxHostSessionOptions): Promise<FxHostSession> {
+    const { engineEnv: _private, ...session } = await this.#listen(options);
+    return session;
+  }
+
+  #listen(options: FxHostSessionOptions) {
     return openHostSession({
       directory: this.#directory, authority: this.#authority, bindings: this.#bindings,
       defaults: this.#defaults, environment: this.#env,
@@ -338,7 +348,7 @@ export class Fx {
     if (!this.#workflowPlans.has(prepared)) throw new TypeError("prepare this workflow with the same Fx host first");
     if (!prepared.ok) throw new PlanRefused(prepared);
     if (prepared.hostPlanId === null) throw new FxError("the engine did not supply a hosted plan identity");
-    const { onAuthorize, onAccepted, onDelivery, maxUsd, ...execution } = options;
+    const { onAuthorize, onAccepted, onDelivery, authorizeFiles, maxUsd, ...execution } = options;
     if (execution.live !== true) throw new TypeError("a hosted workflow run needs live: true");
     if (execution.deliver !== undefined && onDelivery === undefined) {
       throw new TypeError("requested destinations need an onDelivery callback");
@@ -346,7 +356,7 @@ export class Fx {
     const ceiling = amountText("maxUsd", maxUsd);
     let receipt: FxHostReceipt | undefined;
     let changed = false;
-    const session = await this.listen({
+    const session = await this.#listen({
       authorize: async (operation) => {
         changed = operation.kind !== "workflow" || operation.planId !== prepared.hostPlanId;
         if (changed) return null;
@@ -357,11 +367,12 @@ export class Fx {
         receipt = accepted;
         await onAccepted?.(accepted);
       },
+      authorizeFiles,
       deliver: onDelivery,
     });
     try {
       const attached = new Plan(prepared.graph, prepared.price, {
-        ...prepared.request, maxUsd: ceiling, env: { ...this.#env, ...prepared.request.env, ...session.env },
+        ...prepared.request, maxUsd: ceiling, env: { ...this.#env, ...prepared.request.env, ...session.engineEnv },
       }, prepared.hostPlanId);
       return await runAttachedPlan(attached, execution, () => receipt?.run);
     } catch (error) {
@@ -374,8 +385,14 @@ export class Fx {
 
   async #observe(kind: "status" | "collect", id: string, signal: AbortSignal | undefined): Promise<HostedCapabilityResult> {
     requestId(id);
-    const { reply, done, directory } = await this.#execute({ kind, request_id: id }, signal);
-    return readResult(reply, done, directory, id);
+    const observed = await this.#execute({ kind: "status", request_id: id }, signal);
+    const status = readResult(observed.reply, observed.done, observed.directory, id);
+    if (kind === "status" || status.status !== "recoverable") return status;
+    // The receipt identifies the funding-authority-scoped binding before any live sockets open.
+    const { capability, route } = status;
+    if (capability === null || route === null) throw invalidReply(observed.done);
+    const collected = await this.#execute({ kind, request_id: id, retained: { capability, route } }, signal);
+    return readResult(collected.reply, collected.done, collected.directory, id);
   }
 
   async #execute(
@@ -386,7 +403,9 @@ export class Fx {
     const sockets: Awaited<ReturnType<typeof openCapabilityAdapter>>[] = [];
     const live = command.kind === "start" || command.kind === "collect";
     const readBindings = command.kind !== "status" && command.kind !== "resolve_file";
-    const requested = "call" in command ? command.call : undefined;
+    const requested = command.kind === "collect" ? command.retained
+      : "call" in command ? command.call : undefined;
+    const operation = command.kind === "collect" ? { kind: command.kind, request_id: command.request_id } : command;
     let invocation: Awaited<ReturnType<typeof hostedCommand>>;
     try {
       const bindings: Record<string, unknown>[] = [];
@@ -411,7 +430,7 @@ export class Fx {
         }
         bindings.push({ route: binding.route, adapter_version: binding.adapter.version, adapter_kind: binding.kind, adapter_socket: socket });
       }
-      invocation = await hostedCommand({ ...command, version: 2, authority: this.#authority, ...(readBindings ? { bindings } : {}) }, directory, this.#env, {
+      invocation = await hostedCommand({ ...operation, version: 2, authority: this.#authority, ...(readBindings ? { bindings } : {}) }, directory, this.#env, {
         version: 2, kind: command.kind, id: "request_id" in command ? command.request_id : undefined,
         route: requested?.route, capability: requested?.capability, signal, onAccepted,
       });

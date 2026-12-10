@@ -1,6 +1,6 @@
 //! Direct CLI calls admitted by the attached launcher.
 
-use super::{CallArgs, Report, fresh_id, host, video_facts};
+use super::{CallArgs, Delivery, Report, fresh_id, host, video_facts};
 use crate::attached::{Receipt, Session};
 use crate::{engine, interrupt};
 use grida_fx_core::Error;
@@ -34,6 +34,12 @@ pub(super) fn execute(
             "a hosted call uses the attached provider binding",
         ));
     }
+    let caller_cwd = crate::supervised::caller_cwd();
+    let destination = args
+        .out
+        .as_deref()
+        .map(|path| Delivery::validate(caller_cwd.as_deref().unwrap_or(&request.cwd), path))
+        .transpose()?;
     let project = Project::find(&request.cwd)?;
     let name = capability.name();
     let candidate = args
@@ -147,10 +153,8 @@ pub(super) fn execute(
         );
         return Ok(1);
     }
-    let destinations: BTreeMap<String, PathBuf> = args
-        .out
-        .as_deref()
-        .map(|path| BTreeMap::from([(capability.output().to_owned(), request.cwd.join(path))]))
+    let destinations: BTreeMap<String, PathBuf> = destination
+        .map(|delivery| BTreeMap::from([(capability.output().to_owned(), delivery.requested)]))
         .unwrap_or_default();
     let recovery = json!({
         "capability":name,"route":selector,"inputs":inputs,"fresh_id":fresh,
@@ -175,13 +179,17 @@ pub(super) fn execute(
         },
         |ready| {
             session.accept(&approval, "call", ready, recovery)?;
-            interrupt::runner_started();
-            report.run = Some(run.to_string_lossy().into_owned());
+            report.run = Some(if caller_cwd.is_some() {
+                approval.id.clone()
+            } else {
+                run.to_string_lossy().into_owned()
+            });
             report.invocation = Some(ready.invocation_id.clone());
             report.operation = Some(approval.id.clone());
             Ok(())
         },
     );
+    interrupt::runner_ended();
     engine::shutdown(&runtime, &worker);
     let outcome = match result {
         Ok(outcome) => outcome,
@@ -212,6 +220,15 @@ pub(super) fn execute(
     }
     if let Some(Val::File(file)) = outcome.outputs.get(port) {
         report.media_kind = Some(file.kind.clone());
+        let artifact_root = if caller_cwd.is_some() {
+            Path::new(&approval.id)
+        } else {
+            &run
+        };
+        report.artifact = grida_fx_runtime::folder::output_files(port, &Val::File(file.clone()))
+            .into_iter()
+            .next()
+            .map(|(path, _)| artifact_root.join(path).to_string_lossy().into_owned());
     }
     if capability == GenerationCapability::Video
         && let Some(node) = events
@@ -257,12 +274,16 @@ fn worker(
     ))
 }
 
-pub(crate) fn recover(receipt: &Receipt) -> Result<u8, Error> {
+pub(crate) fn recover(receipt: &Receipt, collect_only: bool) -> Result<u8, Error> {
     let session = crate::attached::current()
         .ok_or_else(|| Error::usage("attach the original FX host to recover this call"))?;
     let events = super::super::read_log(&receipt.run, "hosted call", true)?;
     if crate::attached::completed_run(&events) {
-        return crate::attached::operation("deliver", &receipt.id);
+        return if collect_only {
+            Ok(0)
+        } else {
+            crate::attached::operation("deliver", &receipt.id)
+        };
     }
     let invalid = || Error::usage("the original hosted call could not be recovered");
     let stored = &receipt.recovery;
@@ -324,12 +345,14 @@ pub(crate) fn recover(receipt: &Receipt) -> Result<u8, Error> {
         },
         Some(expected),
         |_| {
-            session.reannounce(receipt);
             interrupt::runner_started();
+            session.reannounce(receipt);
         },
     );
+    interrupt::runner_ended();
     engine::shutdown(&runtime, &engine);
     match result {
+        Ok(outcome) if outcome.ok && collect_only => Ok(0),
         Ok(outcome) if outcome.ok => crate::attached::operation("deliver", &receipt.id),
         Ok(outcome) if outcome.cancelled => Ok(super::INTERRUPTED),
         Ok(_) => Ok(1),

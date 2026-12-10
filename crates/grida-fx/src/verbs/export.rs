@@ -11,7 +11,7 @@ pub fn run(args: &ExportArgs) -> Result<u8, Error> {
     let result = super::check_run_access(&run).map_err(|_| ExportError {
         kind: "fx-run-export-error-v1",
         code: "unavailable",
-        message: "The run or its existing ownership lock is unavailable.",
+        message: "The run requires its original FX host funding scope for export.",
     }).and_then(|()| {
         Project::find(&cwd).map(|project| project.document.viewer).map_err(|_| ExportError {
             kind: "fx-run-export-error-v1",

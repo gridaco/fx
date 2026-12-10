@@ -37,17 +37,17 @@ use crate::calls::pacing::Pacing;
 use crate::events::EventLog;
 use crate::folder::RunFolder;
 use crate::host::pool::HostPools;
-use crate::host::process::HostSpec;
+use crate::host::process::{HostSpec, Launcher};
 use crate::ledger::Ledger;
 use crate::stand_in::StandIn;
 use crate::store::Store;
 use grida_fx_core::host::Language;
 use grida_fx_core::money::Usd;
 use grida_fx_core::val::FileValue;
-use grida_fx_providers::Adapters;
+use grida_fx_providers::{Adapters, BoxFuture};
 use indexmap::IndexMap;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
@@ -74,6 +74,20 @@ pub struct Engine {
     private_roots: Vec<PathBuf>,
     /// Private roots [`Engine::scrub`] replaces with a label of their own (module doc).
     labelled_roots: Vec<(PathBuf, String)>,
+    node_workspace: Option<(Launcher, PathBuf)>,
+    pub(crate) provider_files: Option<Arc<dyn ProviderFileConsent>>,
+}
+
+/// Requests permission for a concrete provider call's verified file snapshots.
+pub trait ProviderFileConsent: Send + Sync {
+    /// The digest, kind, name and size of each file are verified by the engine.
+    fn authorize<'a>(
+        &'a self,
+        capability: &'a str,
+        route: &'a str,
+        key: &'a str,
+        files: &'a [FileValue],
+    ) -> BoxFuture<'a, Result<bool, String>>;
 }
 
 impl Engine {
@@ -121,7 +135,27 @@ impl Engine {
             stand_in: None,
             private_roots: Vec::new(),
             labelled_roots: Vec::new(),
+            node_workspace: None,
+            provider_files: None,
         }
+    }
+
+    /// The separate scratch directory visible to restricted node processes.
+    pub fn with_node_workspace(mut self, launcher: Launcher, work: PathBuf) -> Self {
+        self.node_workspace = Some((launcher, work));
+        self
+    }
+
+    pub(crate) fn node_workspace(&self) -> Option<(&Launcher, &Path)> {
+        self.node_workspace
+            .as_ref()
+            .map(|(launcher, path)| (launcher, path.as_path()))
+    }
+
+    /// Delegates consent for provider-bound files while the engine owns verification and dispatch.
+    pub fn with_provider_file_consent(mut self, consent: Arc<dyn ProviderFileConsent>) -> Self {
+        self.provider_files = Some(consent);
+        self
     }
 
     /// The same engine with a pool for `language`'s hosts started from `spec` (at most as many

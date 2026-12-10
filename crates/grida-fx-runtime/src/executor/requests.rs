@@ -43,7 +43,7 @@ use crate::agent::{AGENT_TURN, AgentBody, AgentError, TurnCaller, run_agent_into
 use crate::calls::{self, CallAnswer, CallCounter, CallError, file_value_digest, file_values};
 use crate::engine::{Cancel, RunFiles, Services};
 use crate::executor::InstanceJob;
-use crate::executor::stage::file_ref;
+use crate::executor::stage::file_ref_for_node;
 use crate::host::connection::{Connection, ConnectionError};
 use crate::host::pool::RunRequests;
 use crate::store::records::FileEntry;
@@ -198,11 +198,9 @@ impl RunHandler {
         let answer = spawn_call(self.paid(), params.capability, request)
             .await
             .map_err(|error| self.call_failed(error))?;
-        let store = &self.services.engine.store;
         let mut refs = IndexMap::new();
         for (name, file) in &answer.files {
-            let reference =
-                file_ref(store, file, &self.files).map_err(|e| self.faulted(e.to_string()))?;
+            let reference = self.node_file_ref(file)?;
             refs.insert(name.clone(), reference);
         }
         let result = CapabilityResult {
@@ -348,8 +346,20 @@ impl RunHandler {
         };
         let (stored, kind, name) = match &params.source {
             FilePutSource::WorkPath { work_path } => {
-                let path = work_file(&self.work_dir, work_path)?;
-                let stored = store.put_file(&path, work_path).map_err(stored_error)?;
+                let stored = if self.services.engine.node_workspace().is_some() {
+                    let file =
+                        super::workspace::open_work(&self.work_dir, work_path).map_err(|_| {
+                            RpcError::new(
+                                ErrorCode::OutsideWorkDir,
+                                "file.put names a file inside the work dir",
+                            )
+                        })?;
+                    store.put_open_file(file, work_path)
+                } else {
+                    let path = work_file(&self.work_dir, work_path)?;
+                    store.put_file(&path, work_path)
+                }
+                .map_err(stored_error)?;
                 let name = work_path
                     .rsplit('/')
                     .find(|segment| !segment.is_empty() && *segment != ".")
@@ -378,8 +388,18 @@ impl RunHandler {
         };
         let file = store.file_value(&entry).map_err(stored_error)?;
         self.files.insert(&file);
-        let reference = file_ref(store, &file, &self.files).map_err(|e| self.faulted(e))?;
+        let reference = self.node_file_ref(&file)?;
         to_json(&reference)
+    }
+
+    fn node_file_ref(
+        &self,
+        file: &grida_fx_core::val::FileValue,
+    ) -> Result<grida_fx_protocol::FileRef, RpcError> {
+        let engine = &self.services.engine;
+        let scratch = engine.node_workspace().map(|_| self.work_dir.as_path());
+        file_ref_for_node(&engine.store, file, &self.files, scratch)
+            .map_err(|error| self.faulted(error))
     }
 
     /// The `progress` notification (spec/protocol.md §6.5).

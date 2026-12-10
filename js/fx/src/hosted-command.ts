@@ -7,6 +7,7 @@ import { FxError } from "./errors.js";
 import { encodeMessage, isPlainObject, parseMessage } from "./protocol.js";
 
 const MAX_MESSAGE = 32 * 1024;
+const MAX_ROUTE_LIST_REPLY = 1024 * 1024;
 const REQUEST_ID = /^[0-9a-f]{32}$/;
 const AUTHORITY = /^[A-Za-z0-9_-]{1,128}$/;
 export const INVOCATION_ID = /^[0-9a-f]{16}$/;
@@ -66,12 +67,14 @@ export async function hostedCommand(
 ): Promise<{ readonly done: Exit; finish(): Promise<Record<string, unknown>> }> {
   const message = encodeMessage(input);
   if (message.length > MAX_MESSAGE) throw new TypeError("the hosted call request exceeds 32 KiB");
-  const output = new HostedOutput(directory, options);
+  // Route descriptors add declared and inherited facts to each binding in the bounded request.
+  const maxReplyBytes = options.kind === "list" ? MAX_ROUTE_LIST_REPLY : MAX_MESSAGE;
+  const output = new HostedOutput(directory, options, maxReplyBytes);
   const done = await call(
     ["call-host"], { cwd: directory, env, ...(options.signal === undefined ? {} : { signal: options.signal }) },
     message.toString("utf8"),
     {
-      maxBytes: MAX_MESSAGE, ownsRun: options.kind === "start" || options.kind === "collect",
+      maxBytes: maxReplyBytes, ownsRun: options.kind === "start" || options.kind === "collect",
       isolatedEnvironment: true, onStdout: (chunk) => output.push(chunk),
     },
   );
@@ -113,11 +116,12 @@ class HostedOutput {
   constructor(
     readonly directory: string,
     readonly options: ReplyOptions,
+    readonly maxReplyBytes: number,
   ) {}
 
   push(chunk: Buffer): void {
     this.#bytes += chunk.length;
-    if (this.#invalid || this.#bytes > MAX_MESSAGE) {
+    if (this.#invalid || this.#bytes > this.maxReplyBytes) {
       this.#invalid = true;
       return;
     }

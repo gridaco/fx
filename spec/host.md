@@ -11,25 +11,22 @@ authored work under the same authority.
 
 ## 1. Attach at startup
 
-The launcher sets `GRIDA_FX_HOST` in the child process environment. On Unix the
-value is either an absolute socket path in a private same-user directory or
-`fd:N` for an inherited, connected Unix stream descriptor numbered at least 3.
-`@grida/fx/cli` forwards `fd:3` to the engine. One connected descriptor serves
-one invocation. Use the pathname to attach multiple invocations from a shell
-with one environment, or connect a fresh descriptor for each confined child.
+The launcher sets `GRIDA_FX_HOST` from the Node session. On Unix, the session
+offers `relay:PATH` for an ordinary local connection and `broker:3` for an
+inherited anonymous Unix stream. `@grida/fx/cli` forwards descriptor 3. A shell
+can reuse one broker descriptor for sequential and concurrent invocations.
+Each invocation passes a new connected command channel to the supervisor.
+The launcher sets the shell's filesystem and network policy before executing it.
 
-The engine consumes the locator before any authored code runs. It marks an
-inherited descriptor close-on-exec and removes the locator and ambient FX
-provider keys from the process environment before starting children. Project
-settings, `.env` and authored node inputs have no attachment authority. A
-requested attachment that cannot be reached or initialized fails before planning
-or dispatch. Without an attachment, the standalone command applies its usual
-rules. The launcher and the application control this same-user boundary. As
-with FX project execution generally, it does not sandbox arbitrary same-user
-code that already has independent access to private application state.
+The supervisor starts a trusted engine worker for the command. It holds the
+private state, binding credentials and authenticated callback connection. The
+shell receives command results and a delivery path. It receives no credentials
+or private-store access through the broker. A requested attachment that cannot
+be reached or initialized fails before planning or dispatch. Without an
+attachment, the standalone command applies its usual rules.
 
-The control connection uses [FX's framed JSON-RPC](protocol.md#1-transport).
-The engine's first request is `host.attach` with `{version: 1}`. The peer returns
+The worker's private callback connection uses [FX's framed JSON-RPC](protocol.md#1-transport).
+The worker authenticates `host.attach` with its connection token. The application returns
 `{version, directory, authority, bindings, defaults?}`. A binding is an
 installed `{capability, route, credential?}` or an application
 `{route, adapter_version, adapter_kind}` with a routes/v1 entry and an
@@ -44,6 +41,15 @@ operation by capability, exact selector and the binding contract. The peer
 does not receive a project fetch grant. Installed adapters use their own
 mapping, transport and explicitly supplied credential.
 
+The confined caller streams readable project files into a private snapshot.
+The snapshot accepts regular project files, up to 4,096 files, 32 MiB per file
+and 128 MiB total. Linked files and directories, environment files, dependency
+trees and FX coordination state are excluded. FX starts authored node hosts
+from the caller during planning, execution and recovery. The child inherits the
+caller's restrictions without receiving the broker descriptor, callback token or
+provider keys. The trusted worker confines authored reads to the snapshot and
+verifies artifacts from the caller's scratch area before adopting them.
+
 ## 2. Plan, authorize and execute
 
 - `grida-fx nodes CAPABILITY` lists the attachment's admitted routes.
@@ -54,6 +60,10 @@ mapping, transport and explicitly supplied credential.
   provider preferences still resolve bare model selectors. FX refuses a
   project override of a matching host binding or a route outside the grant.
   A dynamic workflow branch is checked when its step becomes concrete.
+- When a concrete paid workflow call references files, `host.authorize_files`
+  presents the route, call identity and verified named file digests. The host
+  can examine those exact cached bytes. The engine verifies the files again
+  before transfer. Declined or changed files prevent the provider operation.
 - A direct `call … --live` can request approval on its first invocation. An
   authored `run … --live` requests approval for the resolved workflow plan.
   The engine sends `host.authorize` with a fresh `id`, `kind` (`call` or
@@ -81,7 +91,9 @@ Portable workflow records contain ordinary run and output identities.
 `grida-fx resume RUN --live --recover` uses the attached funding scope.
 Use the exact folder or operation ID, or an attached named workflow run.
 For unfinished work, the original workflow sources and input files must still
-match the admitted plan. Recovery collects a retained job or uses a recorded
+match the admitted plan. For a run started through a caller relay, resume from
+a newly attached caller with the original workspace and confinement. Recovery
+collects a retained job or uses a recorded
 answer under the original attempt and ceiling. FX verifies the admitted binding
 and route contract before contacting a provider. A different authority, an
 incompatible binding, or a missing attachment refuses provider recovery. The
@@ -92,6 +104,13 @@ The original attachment authority is required for ordinary local inspection
 and control of a managed run. Completed delivery uses recorded output and the
 same funding scope, even when the original binding or workflow sources are
 unavailable. Managed runs are outside the background project catalog.
+
+Use `grida-fx inspect OPERATION_ID --standalone` to view an exact accepted run
+with its original attachment. Reopen it with the same operation ID and funding
+authority after restarting the launcher. `--open` also opens the authorized
+viewer in the default browser. Each launch prints a fresh loopback URL whose
+private path grants access only to that run until the viewer or attachment closes.
+The URL belongs to the authorized viewer and should be kept private.
 
 The host receives `host.deliver` with an operation ID and named output
 references after FX verifies the saved bytes. Each output has `name`,

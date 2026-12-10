@@ -4,7 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
-  appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
+  appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,7 +24,7 @@ const childAudit = { leaked: [], input_keys: [], inherited_control_socket: false
 const routeDeclarations = [
   {
     capability: "image.generate", route: imageRoute,
-    price: { usd: 0.1 }, features: ["text_to_image", "png_output"],
+    price: { usd: 0.1 }, features: ["text_to_image", "png_output", "image_input"],
   },
   {
     capability: "video.generate", route: videoRoute,
@@ -45,6 +45,8 @@ const trace = (state) => records(state, "provider.jsonl");
 const journal = (state) => records(state, "launcher.jsonl");
 const submissions = (state) => trace(state).filter(({ method }) => method === "submit");
 const directory = (name) => mkdtempSync(join(fixture, name + "-"));
+const tree = (path) => existsSync(path) ? readdirSync(path, { recursive: true }).sort() : [];
+const fundingRefusal = /the hosted operation is unavailable in this funding scope/;
 
 function project(name) {
   const folder = directory(name);
@@ -74,7 +76,7 @@ function makeClient(state, options = {}) {
     version,
     requests: ["image.generate"],
     send: async (call) => {
-      await options.beforePaid?.();
+      await options.beforePaid?.(call);
       mark("send", call);
       return { outcome: "answered", files: { image: png }, costUsd: 0.1 };
     },
@@ -83,7 +85,7 @@ function makeClient(state, options = {}) {
     version,
     jobs: ["video.generate"],
     submit: async (call) => {
-      await options.beforePaid?.();
+      await options.beforePaid?.(call);
       mark("submit", call);
       return { outcome: "accepted", handle: { key: call.key } };
     },
@@ -104,6 +106,15 @@ function makeClient(state, options = {}) {
     route: index === 0 && options.imageUsd !== undefined ? { ...route, price: { usd: options.imageUsd } } : route,
     adapter: index === 0 ? pictures : movies,
   }));
+  if (options.installedKey !== undefined) {
+    bindings.push({
+      capability: "image.generate", route: "openai/gpt-image-2.5-sunburst@openrouter",
+      key: readFileSync(options.installedKey, "utf8").trim(),
+    });
+  }
+  if (options.alternateImage) {
+    bindings.push({ route: { ...routeDeclarations[0], route: "paper@acme" }, adapter: pictures });
+  }
   return new Fx({ host: {
     directory: state,
     authority: options.authority ?? authority,
@@ -113,17 +124,25 @@ function makeClient(state, options = {}) {
   } });
 }
 
-function confinedLauncher() {
+function confinedLauncher(grida, cwd, state, key) {
   if (process.platform === "darwin") {
-    return ["/usr/bin/sandbox-exec", "-p", "(version 1) (allow default) (deny network-outbound)"];
+    const statePath = JSON.stringify(realpathSync(state));
+    const keyPath = JSON.stringify(realpathSync(key));
+    return ["/usr/bin/sandbox-exec", "-p",
+      `(version 1) (allow default) (deny network-outbound) (deny file-read* file-write* (subpath ${statePath}) (literal ${keyPath}))`];
   }
   assert.equal(process.platform, "linux", "the attached CLI fixture targets macOS and Linux");
-  const program = join(fixture, "deny-connect");
-  const cc = spawnSync("cc", ["-std=c11", "-Wall", "-Wextra", "-Werror", join(fixture, "deny-connect.c"), "-o", program], {
-    encoding: "utf8", timeout: 30_000,
-  });
-  assert.equal(cc.status, 0, cc.stderr || String(cc.error));
-  return [program];
+  const program = join(fixture, "confined-launcher");
+  if (!existsSync(program)) {
+    const cc = spawnSync("cc", ["-std=c11", "-Wall", "-Wextra", "-Werror", join(fixture, "deny-connect.c"), "-o", program], {
+      encoding: "utf8", timeout: 30_000,
+    });
+    assert.equal(cc.status, 0, cc.stderr || String(cc.error));
+  }
+  const readOnly = ["/usr", "/bin", "/lib", "/lib64", "/etc", "/dev", "/proc", "/opt",
+    resolve(dirname(grida), ".."), realpathSync(process.execPath), process.env.GRIDA_FX_BIN];
+  const allowed = new Set(readOnly.filter((path) => path && existsSync(path)).map((path) => realpathSync(path)));
+  return [program, realpathSync(cwd), ...allowed, "--"];
 }
 
 function start(args, { cwd, extraEnv = {}, stdio = ["ignore", "pipe", "pipe"] }) {
@@ -160,6 +179,20 @@ function launch(grida, cwd, args, extraEnv = {}) {
   return start([grida, "fx", ...args], { cwd, extraEnv }).result;
 }
 
+async function launchInConfinedCaller(grida, cwd, state, key, session, args) {
+  const wrapper = confinedLauncher(grida, cwd, state, key);
+  const connection = await session.connect();
+  try {
+    const launched = start([...wrapper, grida, "fx", ...args], {
+      cwd, extraEnv: connection.env, stdio: ["ignore", "pipe", "pipe", connection.socket],
+    });
+    connection.close();
+    return await launched.result;
+  } finally {
+    connection.close();
+  }
+}
+
 function makeCallbacks(state, outputDirectory, options = {}) {
   const authorize = async (operation) => {
     record(state, "launcher.jsonl", { event: "linked", id: operation.id, kind: operation.kind, plan: operation.planId });
@@ -192,18 +225,11 @@ function makeCallbacks(state, outputDirectory, options = {}) {
       return [name, destination];
     }));
   };
-  return { authorize, onAccepted: options.missAcceptance ? undefined : onAccepted, deliver };
+  return { authorize, authorizeFiles: options.authorizeFiles, onAccepted: options.missAcceptance ? undefined : onAccepted, deliver };
 }
 
 async function unavailable(receipt) {
-  // A host that cannot open an ID receives no trusted receipt, output, or path.
-  let result;
-  try {
-    result = await receipt;
-  } catch {
-    return;
-  }
-  assert.ok(!result?.receipt && !result?.outputs?.length && !Object.keys(result?.paths ?? {}).length, JSON.stringify(result));
+  await assert.rejects(receipt, fundingRefusal);
 }
 
 async function standalone(grida, cwd) {
@@ -235,11 +261,25 @@ async function direct(grida) {
   try {
     const nodes = succeeded(await launch(grida, cwd, ["nodes", "image.generate"], session.env));
     assert.ok(nodes.stdout.includes(imageRoute), nodes.stdout);
+    const snapshot = () => [
+      tree(join(state, ".fx", "launcher")).filter((name) => /(^|\/)(runs|operations)(\/|$)/.test(name)),
+      tree(join(cwd, ".fx", "runs")),
+      tree(join(cwd, "runs")),
+    ];
+    const beforeEstimate = snapshot();
     const estimate = succeeded(await launch(grida, cwd, [
       "call", "video.generate", "--route", videoRoute, "--prompt", "An estimated lantern",
       "--duration", "1.001", "--dry-run", "--json",
     ], session.env));
     assert.equal(JSON.parse(estimate.stdout).status, "planned");
+    assert.deepEqual(snapshot(), beforeEstimate, "an attached estimate creates no operation or run records");
+    assert.deepEqual(journal(state), []);
+    assert.deepEqual(trace(state), []);
+    writeFileSync(join(cwd, "existing.png"), png);
+    const existing = refused(await launch(grida, cwd, [
+      "call", "image.generate", "--prompt", "An image with an occupied path", "--live", "--out", "existing.png", "--json",
+    ], session.env));
+    assert.match(JSON.parse(existing.stdout).error.message, /output already exists/);
     assert.deepEqual(journal(state), []);
     assert.deepEqual(trace(state), []);
 
@@ -374,9 +414,11 @@ async function workflows(grida) {
     const redirected = project("override");
     copyFileSync(join(redirected, "override.yaml"), join(redirected, "fx.yaml"));
     const before = trace(state).length;
-    refused(await launch(grida, redirected, ["run", "poster.yaml", "--live", "--no-view"], session.env));
+    const providerOverride = refused(await launch(grida, redirected, ["run", "poster.yaml", "--live", "--no-view"], session.env));
+    assert.match(providerOverride.stderr, /the project cannot override attached host provider acme/);
     assert.equal(existsSync(join(redirected, "override-ran")), false);
-    refused(await launch(grida, cwd, ["run", "poster.yaml", "--live", "--no-view", "--routes", "override-routes.json"], session.env));
+    const routeOverride = refused(await launch(grida, cwd, ["run", "poster.yaml", "--live", "--no-view", "--routes", "override-routes.json"], session.env));
+    assert.match(routeOverride.stderr, /the project cannot override attached host route ink@acme for image\.generate/);
     assert.equal(trace(state).length, before);
     console.log("Attached workflow → project provider and explicit route-table overrides refused without loading the adapter");
   } finally {
@@ -444,6 +486,73 @@ async function sdkWorkflow() {
   console.log("Public SDK workflow → repricing and source changes required approval · linked and recorded before dispatch · original ID and output reconciled");
 }
 
+async function workflowRouteApproval() {
+  const cwd = project("workflow-route-approval");
+  const state = directory("workflow-route-approval-state");
+  const client = makeClient(state, { alternateImage: true });
+  const target = "route-assignment.yaml";
+  const original = await client.workflows.prepare(target, { cwd });
+  assert.equal(original.ok, true);
+  const config = join(cwd, "fx.yaml");
+  writeFileSync(config, readFileSync(config, "utf8").replace(imageRoute, "paper@acme"));
+  const changed = await client.workflows.prepare(target, { cwd });
+  assert.equal(changed.ok, true);
+  assert.deepEqual(changed.price, original.price);
+  assert.notEqual(changed.hostPlanId, original.hostPlanId);
+  await assert.rejects(client.workflows.run(original, { live: true, maxUsd: 1 }), /plan changed/);
+  assert.deepEqual(trace(state), []);
+  console.log("Attached workflow approval → changing one step's route with the same admitted route set and forecast requires approval");
+}
+
+async function workflowFileConsent(grida) {
+  const reference = png;
+  for (const decision of ["deny", "change", "approve"]) {
+    const cwd = project("workflow-file");
+    writeFileSync(join(cwd, "reference-source.png"), reference);
+    const state = directory("workflow-file-state");
+    const published = join(cwd, "published");
+    let transfers = 0;
+    const session = await makeClient(state).listen(makeCallbacks(state, published, {
+      authorizeFiles: ({ id, capability, route, callKey, files }) => {
+        assert.equal(id, journal(state).findLast(({ event }) => event === "accepted").id);
+        assert.equal(capability, "image.generate");
+        assert.equal(route, imageRoute);
+        assert.match(callKey, /^[a-f0-9]{64}$/);
+        assert.equal(files.length, 1);
+        const [file] = files;
+        assert.deepEqual(readFileSync(file.localPath), reference);
+        assert.equal(file.digest, digest(reference));
+        assert.equal(file.size, reference.length);
+        assert.equal(file.kind, "image/png");
+        assert.equal(trace(state).length, 0);
+        transfers++;
+        if (decision === "change") {
+          rmSync(file.localPath);
+          writeFileSync(file.localPath, Buffer.alloc(reference.length, 0x61));
+        }
+        return decision !== "deny";
+      },
+    }));
+    try {
+      succeeded(await launch(grida, cwd, ["plan", "transfer.yaml", "--check"], session.env));
+      assert.equal(transfers, 0);
+      const done = await launch(grida, cwd, ["run", "transfer.yaml", "--live", "--no-view"], session.env);
+      assert.equal(transfers, 1);
+      if (decision === "approve") {
+        succeeded(done);
+        assert.deepEqual(trace(state).map(({ method }) => method), ["send"]);
+      } else {
+        refused(done);
+        assert.match(done.stdout + done.stderr, decision === "change" ? /changed before transfer/ : /host declined files/);
+        assert.deepEqual(trace(state), []);
+      }
+    } finally {
+      await session.close();
+    }
+  }
+  console.log("Attached workflow transfer → dynamic file reference verified for consent · denial and changed bytes blocked before dispatch");
+}
+
 async function failedDelivery(grida) {
   const cwd = project("delivery-retry");
   const state = directory("delivery-retry-state");
@@ -484,9 +593,10 @@ async function detachedLauncher(grida, state, cwd, kind) {
   const session = await client.listen(makeCallbacks(state, join(cwd, "published"), { missAcceptance: true }));
   try {
     const command = kind === "call"
-      ? ["call", "video.generate", "--route", videoRoute, "--prompt", "A turning lantern", "--duration", "1.001", "--live", "--json"]
+      ? ["call", "video.generate", "--route", videoRoute, "--prompt", "A turning lantern", "--duration", "1.001",
+        "--out", "recovered-video.mp4", "--live", "--json"]
       : ["run", "recover.yaml", "--live", "--name", "long-job", "--no-view"];
-    await launch(grida, cwd, command, session.env);
+    await launchInConfinedCaller(grida, cwd, state, join(state, "synthetic-key"), session, command);
   } finally {
     await session.close();
   }
@@ -495,6 +605,8 @@ async function detachedLauncher(grida, state, cwd, kind) {
 async function recovery(grida, kind) {
   const cwd = project("recovery");
   const state = directory("recovery-state");
+  const key = join(state, "synthetic-key");
+  writeFileSync(key, "synthetic-inaccessible-key\n", { mode: 0o600 });
   const socketDirectory = mkdtempSync(join(tmpdir(), "fx-disconnect-"));
   const launched = start([process.execPath, self, grida, "--detached", state, cwd, kind], {
     cwd, extraEnv: { TMPDIR: socketDirectory },
@@ -512,22 +624,27 @@ async function recovery(grida, kind) {
   assert.ok(!journal(state).some(({ event }) => event === "accepted"), "the fixture deliberately missed the notification");
 
   const outputs = join(cwd, "published");
+  const command = ["resume", pendingLink.id, "--live", "--recover", "--no-view"];
   const changed = await makeClient(state, { version: 2 }).listen(makeCallbacks(state, outputs));
   try {
     const status = await until(async () => {
       const observed = await changed.status(pendingLink.id);
       const events = records(observed.receipt.run, "events.jsonl");
-      return events.some(({ event }) => event === "run_finished" || event === "run_cancelled") ? observed : null;
+      return observed.status === "recoverable" &&
+        events.some(({ event }) => event === "run_finished" || event === "run_cancelled") ? observed : null;
     }, "the original engine did not disconnect");
     assert.equal(status.receipt.id, pendingLink.id);
-    const attempt = await launch(grida, cwd, ["resume", status.receipt.run, "--live", "--recover", "--no-view"], changed.env);
-    refused(attempt);
+    const attempt = await launchInConfinedCaller(grida, cwd, state, key, changed, command);
+    assert.match(refused(attempt).stderr, kind === "workflow"
+      ? /collection needs the original host binding/
+      : /the original hosted call needs a compatible route binding/);
     assert.deepEqual(trace(state).map(({ method }) => method), ["submit", "collect"]);
   } finally {
     await changed.close();
   }
 
-  const resumed = await makeClient(state, { reverse: true }).listen(makeCallbacks(state, outputs));
+  const compatible = makeClient(state, { reverse: true });
+  const resumed = await compatible.listen(makeCallbacks(state, outputs, { project: cwd }));
   try {
     const original = await resumed.status(pendingLink.id);
     assert.equal(original.status, "recoverable", JSON.stringify(original));
@@ -537,19 +654,26 @@ async function recovery(grida, kind) {
     try {
       await unavailable(wrong.status(pendingLink.id));
       await unavailable(wrong.collect(pendingLink.id));
-      refused(await launch(grida, cwd, inspect, wrong.env));
+      assert.match(refused(await launch(grida, cwd, inspect, wrong.env)).stderr, fundingRefusal);
     } finally {
       await wrong.close();
     }
-    refused(await launch(grida, cwd, inspect));
+    assert.match(refused(await launch(grida, cwd, inspect)).stderr, fundingRefusal);
 
-    const command = ["resume", original.receipt.run, "--live", "--recover", "--no-view"];
-    refused(await launch(grida, cwd, command));
+    refused(await launch(grida, cwd, ["resume", original.receipt.run, "--live", "--recover", "--no-view"]));
     assert.deepEqual(trace(state).map(({ method }) => method), ["submit", "collect"]);
     if (kind === "workflow") {
-      succeeded(await launch(grida, cwd, command, resumed.env));
+      await assert.rejects(resumed.collect(pendingLink.id), /recovery needs the original confined workflow workspace/);
+      succeeded(await launchInConfinedCaller(grida, cwd, state, key, resumed, command));
     } else {
-      assert.equal((await resumed.collect(pendingLink.id)).status, "ok");
+      const collector = await compatible.listen({ authorize: () => null });
+      try {
+        assert.equal((await collector.collect(pendingLink.id)).status, "ok");
+        assert.equal(existsSync(join(cwd, "recovered-video.mp4")), false);
+        assert.ok(!journal(state).some(({ event }) => event === "delivery"));
+      } finally {
+        await collector.close();
+      }
     }
     const stored = await resumed.status(pendingLink.id);
     assert.equal(stored.status, "ok", JSON.stringify(stored));
@@ -560,6 +684,10 @@ async function recovery(grida, kind) {
     const delivered = await resumed.deliver(pendingLink.id);
     assert.equal(delivered.status, "ok", JSON.stringify(delivered));
     assert.deepEqual(readFileSync(delivered.paths[kind === "workflow" ? "lantern" : "video"]), video);
+    if (kind === "call") {
+      assert.equal(delivered.paths.video, join(cwd, "recovered-video.mp4"));
+      console.log("Attached SDK recovery → settled with no delivery callback · saved --out published separately");
+    }
     const repeated = await resumed.deliver(pendingLink.id);
     assert.deepEqual(repeated.paths, delivered.paths);
     if (kind === "workflow") {
@@ -568,7 +696,7 @@ async function recovery(grida, kind) {
       const publisher = await new Fx({ host: { directory: state, authority, bindings: [] } })
         .listen(makeCallbacks(state, republished, { authorize: () => assert.fail("completed recovery must not ask for approval") }));
       try {
-        const finished = succeeded(await launch(grida, cwd, command, publisher.env));
+        const finished = succeeded(await launchInConfinedCaller(grida, cwd, state, key, publisher, command));
         assert.match(finished.stdout, /lantern/);
         assert.deepEqual(readFileSync(join(republished, basename(delivered.paths.lantern))), video);
       } finally {
@@ -591,10 +719,29 @@ async function recovery(grida, kind) {
 async function confinement(grida) {
   const cwd = project("confined");
   const state = directory("confined-state");
-  const session = await makeClient(state).listen(makeCallbacks(state, join(cwd, "published")));
+  const stateFile = join(state, "protected-record");
+  const key = join(directory("confined-key"), "provider-key");
+  const marker = "synthetic-private-value\n";
+  writeFileSync(stateFile, marker, { mode: 0o600 });
+  writeFileSync(key, marker, { mode: 0o600 });
+  const protectedFiles = [stateFile, key].map((path) => realpathSync(path));
+  writeFileSync(join(cwd, "protected-paths.json"), JSON.stringify(protectedFiles));
+  const parallel = new Set();
+  const beforePaid = async ({ request }) => {
+    if (!request.prompt.startsWith("Parallel compass")) return;
+    parallel.add(request.prompt);
+    await until(() => parallel.size === 2, "the two inherited-socket commands did not dispatch concurrently");
+  };
+  const session = await makeClient(state, { beforePaid, installedKey: key }).listen(makeCallbacks(state, join(cwd, "published")));
   try {
-    const wrapper = confinedLauncher();
+    const wrapper = confinedLauncher(grida, cwd, state, key);
     succeeded(await launch(grida, cwd, ["nodes", "image.generate"], session.env));
+    const relay = session.env.GRIDA_FX_HOST.slice("relay:".length);
+    const unauthenticated = refused(await launch(grida, cwd, ["nodes", "image.generate"], {
+      GRIDA_FX_HOST: join(dirname(relay), "s"),
+    }));
+    assert.match(unauthenticated.stderr, /FX host attachment is unavailable/);
+    assert.doesNotMatch(unauthenticated.stdout + unauthenticated.stderr, /synthetic-private-value/);
     const command = [
       grida, "fx", "call", "image.generate", "--route", imageRoute, "--prompt", "A confined compass", "--live", "--json",
     ];
@@ -602,31 +749,143 @@ async function confinement(grida) {
     assert.match(blocked.stderr, /FX host attachment is unavailable/);
     assert.deepEqual(trace(state), []);
     const connection = await session.connect();
-    const launched = start([...wrapper, ...command], { cwd, extraEnv: connection.env, stdio: ["ignore", "pipe", "pipe", connection.socket] });
-    try {
-      await connection.close();
-      const completed = succeeded(await launched.result);
-      assert.equal(JSON.parse(completed.stdout).status, "ok", completed.stdout);
-    } finally {
-      await connection.close();
-    }
-    assert.deepEqual(trace(state).map(({ method }) => method), ["send"]);
-    const workflowConnection = await session.connect();
-    const workflow = start([...wrapper, grida, "fx", "run", "poster.yaml", "--live", "--no-view"], {
-      cwd, extraEnv: workflowConnection.env, stdio: ["ignore", "pipe", "pipe", workflowConnection.socket],
+    assert.equal(connection.env.GRIDA_FX_HOST, "broker:3");
+    const shell = `
+for target in "$FX_FIXTURE_STATE_FILE" "$FX_FIXTURE_KEY"; do
+  if (IFS= read -r denied < "$target") 2>/dev/null; then exit 90; fi
+  if (printf 'the sandbox allowed a write\\n' >> "$target") 2>/dev/null; then exit 91; fi
+done
+"$FX_FIXTURE_NODE" ./probe.mjs "$FX_FIXTURE_STATE_FILE" "$FX_FIXTURE_KEY"
+one() {
+  "$FX_FIXTURE_GRIDA" fx call image.generate --prompt "$1" --live --json
+}
+one 'First compass' > first.json
+one 'Second compass' > second.json
+one 'Parallel compass A' > third.json &
+third=$!
+one 'Parallel compass B' > fourth.json &
+fourth=$!
+wait "$third"
+wait "$fourth"
+"$FX_FIXTURE_GRIDA" fx run poster.yaml --live --no-view
+`;
+    const launched = start([...wrapper, "/bin/sh", "-eu", "-c", shell], {
+      cwd, extraEnv: { ...connection.env, FX_FIXTURE_GRIDA: grida, FX_FIXTURE_NODE: process.execPath,
+        FX_FIXTURE_STATE_FILE: protectedFiles[0], FX_FIXTURE_KEY: protectedFiles[1] },
+      stdio: ["ignore", "pipe", "pipe", connection.socket],
     });
     try {
-      workflowConnection.close();
-      succeeded(await workflow.result);
+      connection.close();
+      succeeded(await launched.result);
     } finally {
-      workflowConnection.close();
+      connection.close();
     }
+    const results = ["first", "second", "third", "fourth"].map((label) => (
+      JSON.parse(readFileSync(join(cwd, label + ".json"), "utf8"))
+    ));
+    const ids = new Set(results.map(({ operation_id }) => operation_id));
+    assert.equal(ids.size, 4);
+    for (const result of results) {
+      assert.match(result.operation_id, /^[0-9a-f]{32}$/);
+      assert.equal(result.status, "ok", JSON.stringify(result));
+      assert.equal(result.route, imageRoute);
+      assert.deepEqual(readFileSync(resolve(cwd, result.output)), png);
+      assert.equal(journal(state).filter(({ event, id }) => event === "accepted" && id === result.operation_id).length, 1);
+    }
+    assert.deepEqual(trace(state).map(({ method }) => method), ["send", "send", "send", "send", "send"]);
+    assert.deepEqual(trace(state).map(({ prompt }) => prompt).sort(), [
+      "A copper compass", "First compass", "Parallel compass A", "Parallel compass B", "Second compass",
+    ]);
+    for (const file of protectedFiles) assert.equal(readFileSync(file, "utf8"), marker);
     const receipt = journal(state).findLast(({ event }) => event === "accepted");
     const delivered = await session.deliver(receipt.id);
-    assert.deepEqual(JSON.parse(readFileSync(delivered.paths.audit, "utf8")), childAudit);
-    console.log(`Confined CLI (${process.platform}) → path attachment blocked · inherited connected socket worked · authored child received no descriptor`);
+    assert.deepEqual(JSON.parse(readFileSync(delivered.paths.audit, "utf8")), {
+      ...childAudit, protected_files: [{ read: true, write: true }, { read: true, write: true }],
+    });
+    console.log(`Confined CLI (${process.platform}) → four distinct one-send calls over one shell descriptor · sequential and concurrent · state and key I/O blocked in shell and children`);
   } finally {
     await session.close();
+  }
+}
+
+async function scopedViewer(grida) {
+  const cwd = project("scoped-viewer");
+  const state = directory("scoped-viewer-state");
+  const callbacks = makeCallbacks(state, join(cwd, "published"), { project: cwd });
+  const client = makeClient(state);
+  let receipt;
+  let firstUrl;
+  let running;
+  async function open(session) {
+    running = start([grida, "fx", "inspect", receipt.id, "--standalone"], { cwd, extraEnv: session.env });
+    let output = "";
+    running.child.stdout.on("data", (chunk) => { output += chunk.toString(); });
+    return Promise.race([
+      until(() => /^http:\/\/127\.0\.0\.1:\d+\/r\/[0-9a-f]{64}\/$/m.exec(output)?.[0], "no scoped viewer URL"),
+      running.result.then(({ stdout, stderr }) => { throw new Error(stdout + stderr); }),
+    ]);
+  }
+  const first = await client.listen(callbacks);
+  try {
+    succeeded(await launch(grida, cwd, [
+      "run", "poster.yaml", "--live", "--no-view", "--deliver", "poster=viewer-poster.png",
+    ], first.env));
+    receipt = journal(state).findLast(({ event }) => event === "accepted");
+    succeeded(await launch(grida, cwd, [
+      "call", "video.generate", "--prompt", "A compass glides", "--live", "--out", "viewer-clip.mp4",
+    ], first.env));
+    assert.deepEqual(readFileSync(join(cwd, "viewer-poster.png")), png);
+    assert.deepEqual(readFileSync(join(cwd, "viewer-clip.mp4")), video);
+    firstUrl = await open(first);
+    assert.equal((await fetch(new URL("api/run", firstUrl))).status, 200);
+  } finally {
+    await first.close();
+    if (running) succeeded(await running.result);
+  }
+  await assert.rejects(fetch(firstUrl));
+  for (const attempt of ["1", "999"]) {
+    const done = refused(await launch(grida, cwd, ["inspect", receipt.run, "--attempt", attempt, "--json"]));
+    assert.match(done.stderr, fundingRefusal);
+  }
+  const exported = refused(await launch(grida, cwd, [
+    "export", receipt.run, "--out", "forbidden-export", "--json",
+  ]));
+  assert.equal(JSON.parse(exported.stdout).code, "unavailable");
+  assert.match(JSON.parse(exported.stdout).message, /original FX host funding scope/);
+  assert.equal(existsSync(join(cwd, "forbidden-export")), false);
+  const wrong = await makeClient(state, { authority: "another-viewer-scope" }).listen(callbacks);
+  try {
+    const denied = refused(await launch(grida, cwd, ["inspect", receipt.id, "--standalone"], wrong.env));
+    assert.match(denied.stderr, fundingRefusal);
+  } finally {
+    await wrong.close();
+  }
+  const reopened = await client.listen(callbacks);
+  try {
+    const url = await open(reopened);
+    assert.notEqual(new URL(url).pathname, new URL(firstUrl).pathname);
+    const page = await fetch(url);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get("cache-control"), "no-store");
+    assert.equal(page.headers.get("referrer-policy"), "no-referrer");
+    const html = await page.text();
+    assert.match(html, /data-grida-fx-viewer/);
+    const script = html.match(/<script[^>]*src="([^"]+)"/)[1];
+    assert.equal((await fetch(new URL(script, url))).status, 200);
+    const run = await fetch(new URL("api/run", url)).then((response) => response.json());
+    assert.equal(run.kind, "fx-viewer-run-v1");
+    assert.equal(run.workflow.id, "poster");
+    const artifact = run.artifacts.find(({ kind }) => kind === "image/png");
+    assert.ok(artifact.url.startsWith(new URL(url).pathname));
+    assert.deepEqual(Buffer.from(await fetch(new URL(artifact.url, url)).then((response) => response.arrayBuffer())), png);
+    for (const path of ["/api/run", "/r/" + "1".repeat(64) + "/api/run", "api/artifacts/" + digest(video)]) {
+      assert.equal((await fetch(new URL(path, url))).status, 404);
+    }
+    assert.deepEqual(trace(state).map(({ method }) => method), ["send", "submit", "collect"]);
+    console.log("Attached viewer → project PNG and one-shot MP4 verified · exact run opened after restart · other scopes and artifacts refused");
+  } finally {
+    await reopened.close();
+    if (running) succeeded(await running.result);
   }
 }
 
@@ -637,8 +896,11 @@ if (mode === "--detached") {
   await direct(grida);
   await workflows(grida);
   await sdkWorkflow();
+  await workflowRouteApproval();
+  await workflowFileConsent(grida);
   await failedDelivery(grida);
   await recovery(grida, "workflow");
   await recovery(grida, "call");
+  await scopedViewer(grida);
   await confinement(grida);
 }

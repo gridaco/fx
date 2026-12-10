@@ -94,7 +94,7 @@ Node.js applications can use [`HostedCalls`](sdk.md#one-shot-image-calls) from
 versioned [engine binding](call.md#5-hosted-one-shot-calls), including its private
 adapter connection. The launcher contract above continues to govern `grida fx`.
 
-`launch` forwards the launcher-provided `GRIDA_FX_HOST=fd:3` as an inherited
+`launch` forwards the launcher-provided `GRIDA_FX_HOST=broker:3` as an inherited
 engine descriptor. The engine consumes the locator, attaches once and marks the
 descriptor close-on-exec. Pathname attachments also use `GRIDA_FX_HOST`.
 See [launcher host sessions](host.md).

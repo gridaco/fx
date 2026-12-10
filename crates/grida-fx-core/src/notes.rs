@@ -195,8 +195,8 @@ fn read_note(root: &Path, path: &str) -> Result<(String, Source), &'static str> 
     if Path::new(path).is_absolute() || path.contains('\\') || path.contains(':') {
         return Err("note source is not a project-relative file");
     }
-    let root = root
-        .canonicalize()
+    let root = crate::project_access::path(root)
+        .and_then(std::fs::canonicalize)
         .map_err(|_| "note source is unavailable")?;
     let candidate = root
         .join(path)

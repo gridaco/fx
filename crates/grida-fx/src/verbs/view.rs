@@ -31,6 +31,14 @@ pub fn run(args: &ViewArgs) -> Result<u8, Error> {
         (Some(graph), project)
     } else if let Some(path) = &args.plan {
         super::check_run_access(Path::new(path))?;
+        if Path::new(path).canonicalize().is_ok_and(|path| {
+            path.parent()
+                .is_some_and(grida_fx_runtime::folder::is_hosted_run)
+        }) {
+            return Err(Error::usage(
+                "use inspect RUN --standalone to view a saved hosted run",
+            ));
+        }
         let json =
             std::fs::read_to_string(path).map_err(|error| Error::io("saved plan", &error))?;
         let graph = grida_fx_core::value::parse_json(&json)
@@ -66,8 +74,29 @@ pub(crate) fn serve(
     declarations: &Declarations,
     project_root: &Path,
 ) -> Result<u8, Error> {
-    if let Some(run) = run {
-        super::check_run_access(run)?;
+    let run = run
+        .map(Path::canonicalize)
+        .transpose()
+        .map_err(|error| Error::io("viewer", &error))?;
+    let managed_run = run
+        .as_deref()
+        .filter(|path| grida_fx_runtime::folder::is_hosted_run(path));
+    let hosted = managed_run.is_some();
+    #[cfg(unix)]
+    let attachment = managed_run
+        .map(|path| {
+            let session = crate::attached::current().ok_or_else(|| {
+                Error::usage("the hosted operation is unavailable in this funding scope")
+            })?;
+            session.receipt_for_run(path)?;
+            Ok::<_, Error>(session)
+        })
+        .transpose()?;
+    #[cfg(not(unix))]
+    if hosted {
+        return Err(Error::usage(
+            "a hosted run needs its original FX host attachment",
+        ));
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -80,7 +109,15 @@ pub(crate) fn serve(
             let run = run.ok_or_else(|| {
                 Error::usage("view needs a workflow target, --run DIRECTORY, or --plan FILE")
             })?;
-            grida_fx_viewer::bind_with_project(run, port, project_root).await
+            if hosted {
+                let mut random = [0; 32];
+                getrandom::fill(&mut random)
+                    .map_err(|_| Error::internal("could not create a private viewer address"))?;
+                let grant = grida_fx_core::value::file_digest(&random);
+                grida_fx_viewer::bind_hosted_run(&run, port, project_root, &grant).await
+            } else {
+                grida_fx_viewer::bind_with_project(&run, port, project_root).await
+            }
         };
         let server = bound.map_err(|error| Error::io("viewer", &error))?;
         let url = server.url();
@@ -92,10 +129,18 @@ pub(crate) fn serve(
         if open {
             launch_browser(url.to_string(), declarations);
         }
-        server
-            .serve()
-            .await
-            .map_err(|error| Error::io("viewer server", &error))?;
+        let disconnected = async {
+            #[cfg(unix)]
+            if let Some(session) = attachment {
+                session.disconnected().await;
+                return;
+            }
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            result = server.serve() => result.map_err(|error| Error::io("viewer server", &error))?,
+            () = disconnected => {}
+        }
         Ok(0)
     })
 }

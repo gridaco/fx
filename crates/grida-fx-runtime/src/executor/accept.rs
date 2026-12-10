@@ -122,6 +122,26 @@ pub(crate) fn accept_or_stop(
     store: &Store,
     files: &RunFiles,
 ) -> Result<Accepted, NotAccepted> {
+    accept_with_workspace(
+        job,
+        result,
+        reported_facts,
+        reported_marks,
+        (work_dir, false),
+        store,
+        files,
+    )
+}
+
+pub(crate) fn accept_with_workspace(
+    job: &InstanceJob,
+    result: &RunResult,
+    reported_facts: &IndexMap<String, Value>,
+    reported_marks: &[Mark],
+    workspace: (&Path, bool),
+    store: &Store,
+    files: &RunFiles,
+) -> Result<Accepted, NotAccepted> {
     // 1. Facts and marks.
     let mut facts = reported_facts.clone();
     if let Some(given) = &result.facts {
@@ -162,7 +182,7 @@ pub(crate) fn accept_or_stop(
         }
     }
 
-    let planned = resolve(planned, work_dir, files).map_err(refuse)?;
+    let planned = resolve(planned, workspace, files).map_err(refuse)?;
 
     // 5. Storing.
     let stored = store_outputs(planned, &marks_json, store).map_err(|error| match error {
@@ -223,6 +243,8 @@ fn marks_value(marks: &[Mark]) -> Result<Value, String> {
 enum Source {
     /// A file the body wrote: its resolved path and kind.
     Work { path: PathBuf, kind: String },
+    /// A file opened beneath the caller's confined scratch directory.
+    Confined { file: std::fs::File, kind: String },
     /// A file the run was handed.
     Handed {
         digest: String,
@@ -284,14 +306,14 @@ impl<S> Planned<S> {
 /// The checks of step 5: each work path and each handed file.
 fn resolve(
     planned: Vec<(String, Planned<Given<'_>>)>,
-    work_dir: &Path,
+    workspace: (&Path, bool),
     files: &RunFiles,
 ) -> Result<Vec<(String, Planned<Source>)>, String> {
     let mut resolved = Vec::with_capacity(planned.len());
     for (port, value) in planned {
         let value = value.try_map(&mut |item: Item<Given<'_>>| {
             let source = match item.source {
-                Given::Value(value) => source_of(value, &item.label, work_dir, files)?,
+                Given::Value(value) => source_of(value, &item.label, workspace, files)?,
                 Given::Annotations => Source::Annotations,
             };
             Ok(Item {
@@ -394,11 +416,20 @@ fn plan_outputs<'a>(
 fn source_of(
     item: &OutputValue,
     label: &str,
-    work_dir: &Path,
+    (work_dir, confined): (&Path, bool),
     files: &RunFiles,
 ) -> Result<Source, String> {
     match item {
         OutputValue::Work { work_path, kind } => {
+            let kind = kind
+                .clone()
+                .unwrap_or_else(|| kinds::kind_of(work_path).to_string());
+            if confined {
+                let file = super::workspace::open_work(work_dir, work_path).map_err(|_| {
+                    format!("output {label}: {work_path} is not a file inside the work dir")
+                })?;
+                return Ok(Source::Confined { file, kind });
+            }
             let path = inside_work_dir(work_dir, work_path).ok_or_else(|| {
                 format!("output {label}: {work_path} is not a file inside the work dir")
             })?;
@@ -408,12 +439,7 @@ fn source_of(
                     io_reason(&error)
                 ));
             }
-            Ok(Source::Work {
-                path,
-                kind: kind
-                    .clone()
-                    .unwrap_or_else(|| kinds::kind_of(work_path).to_string()),
-            })
+            Ok(Source::Work { path, kind })
         }
         OutputValue::File { file } => {
             let handed = files
@@ -494,6 +520,10 @@ fn store_item(item: Item<Source>, marks: &Value, store: &Store) -> Result<Val, S
     let (digest, kind, size) = match item.source {
         Source::Work { path, kind } => {
             let stored = store.put_file(&path, &item.name)?;
+            (stored.digest, kind, stored.size)
+        }
+        Source::Confined { file, kind } => {
+            let stored = store.put_open_file(file, &item.name)?;
             (stored.digest, kind, stored.size)
         }
         Source::Handed { digest, kind, size } => (digest, kind, size),

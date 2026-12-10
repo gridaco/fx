@@ -864,6 +864,57 @@ impl Lead<'_> {
             ));
         }
 
+        if let Some(consent) = services
+            .engine
+            .provider_files
+            .as_ref()
+            .filter(|_| !named.is_empty())
+        {
+            let refused = |message| known.error(ErrorCode::CapabilityRefused, message);
+            let mut snapshots = Vec::with_capacity(named.len());
+            for file in named {
+                if !store.has(&file.digest, file.size)
+                    || !store
+                        .verify(&file.digest)
+                        .map_err(|error| CallError::Fault(error.to_string()))?
+                {
+                    return Err(refused(format!(
+                        "provider-bound file {} changed before approval",
+                        file.name
+                    )));
+                }
+                let path = store
+                    .file_path(&file.digest)
+                    .map_err(|error| CallError::Fault(error.to_string()))?;
+                snapshots.push(FileValue {
+                    location: Some(path),
+                    ..file.clone()
+                });
+            }
+            let decision = tokio::select! {
+                biased;
+                () = services.cancel.cancelled() => return Err(CallError::Cancelled),
+                decision = consent.authorize(capability, &route_id, &key, &snapshots) => decision,
+            };
+            if !decision.map_err(refused)? {
+                return Err(refused(format!(
+                    "the host declined files for {capability} on {route_id}"
+                )));
+            }
+            for file in &snapshots {
+                if !store.has(&file.digest, file.size)
+                    || !store
+                        .verify(&file.digest)
+                        .map_err(|error| CallError::Fault(error.to_string()))?
+                {
+                    return Err(refused(format!(
+                        "provider-bound file {} changed before transfer",
+                        file.name
+                    )));
+                }
+            }
+        }
+
         // 8. The hold, and what every attempt shares.
         let Value::Object(members) = &request else {
             return Err(known.error(

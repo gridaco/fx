@@ -1036,7 +1036,7 @@ fn observe(
             reply.dispatch = Some("dispatched");
         } else if job
             .as_ref()
-            .is_some_and(|job| matches!(job.state, JobState::Unavailable | JobState::Settled))
+            .is_some_and(|job| job.state == JobState::Unavailable)
         {
             reply.report.failure(
                 "failed",
@@ -1220,10 +1220,8 @@ fn collect(
     if let Err(runner::RunError::Fatal(error)) = outcome {
         return Err(error);
     }
-    let observed = observe(cwd, id, record, reply)?;
-    if matches!(outcome, Err(runner::RunError::Refused(_)))
-        && reply.report.status == "recoverable"
-        && last_invocation(&observed) == Some(expected)
+    observe(cwd, id, record, reply)?;
+    if matches!(outcome, Err(runner::RunError::Refused(_))) && reply.report.status == "recoverable"
     {
         reply.refuse(
             "recovery_unavailable",

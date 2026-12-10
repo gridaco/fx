@@ -126,6 +126,8 @@ fn absolute(cwd: &Path, path: &str) -> PathBuf {
 pub fn find_workflow(target: &str, project: &Project, cwd: &Path) -> Result<PathBuf> {
     if is_workflow_file(target) {
         let path = absolute(cwd, target);
+        let path = crate::project_access::path(&path)
+            .map_err(|_| Error::plan(format!("no workflow file {target}")))?;
         if !path.is_file() {
             return Err(Error::plan(format!("no workflow file {target}")));
         }
@@ -134,7 +136,7 @@ pub fn find_workflow(target: &str, project: &Project, cwd: &Path) -> Result<Path
     let mut matches = Vec::new();
     let mut refused: Option<Error> = None;
     for path in project_workflow_files(project) {
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(bytes) = crate::project_access::path(&path).and_then(std::fs::read) else {
             continue;
         };
         let Ok(text) = std::str::from_utf8(&bytes) else {
@@ -246,7 +248,7 @@ pub fn project_workflow_files(project: &Project) -> Vec<PathBuf> {
 
 /// The workflow-file candidates directly in `folder`, sorted by name.
 fn candidates(folder: &Path, found: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
+    let Ok(entries) = crate::project_access::path(folder).and_then(std::fs::read_dir) else {
         return;
     };
     let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
@@ -266,7 +268,7 @@ fn candidates(folder: &Path, found: &mut Vec<PathBuf>) {
 /// `folder` and every folder below it, without following symbolic links.
 fn walk_folders(folder: &Path, folders: &mut Vec<PathBuf>) {
     folders.push(folder.to_path_buf());
-    let Ok(entries) = std::fs::read_dir(folder) else {
+    let Ok(entries) = crate::project_access::path(folder).and_then(std::fs::read_dir) else {
         return;
     };
     for entry in entries.flatten() {
