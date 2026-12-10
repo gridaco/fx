@@ -96,7 +96,7 @@ export interface FxHostSessionOptions {
   readonly authorizeFiles?: ((transfer: FxHostFileTransfer) => boolean | Promise<boolean>) | undefined;
   /** The engine has recorded the receipt before calling this observer. */
   readonly onAccepted?: ((receipt: FxHostReceipt) => void | Promise<void>) | undefined;
-  /** Publish verified outputs and return caller-visible paths by output name. */
+  /** Publish verified outputs and return caller-visible paths by name. Required for relayed file outputs. */
   readonly deliver?: ((delivery: FxHostDelivery) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>) | undefined;
 }
 
@@ -258,6 +258,7 @@ function servePeer(socket: Socket, context: Context, scope: string, token: strin
   const frames = new FrameReader(MAX_FRAME_BYTES);
   const adapters = new AdapterServer({ errorText: () => "the application adapter could not answer" });
   let attached = false;
+  let requiresPublication = false;
   let requested = false;
   let approval: { operation: FxHostOperation; maxUsd: number } | undefined;
   let receipt: FxHostReceipt | undefined;
@@ -269,10 +270,13 @@ function servePeer(socket: Socket, context: Context, scope: string, token: strin
   const handle = async (id: Id, method: string, params: unknown) => {
     switch (method) {
       case "host.attach":
-        if (attached || !isPlainObject(params) || params.version !== 1 || params.token !== token) throw new TypeError();
+        if (attached || !isPlainObject(params) || params.version !== 1 || params.token !== token ||
+            (params.requires_publication !== undefined && typeof params.requires_publication !== "boolean")) throw new TypeError();
         attached = true;
+        requiresPublication = params.requires_publication === true;
         reply(id, { result: {
           version: 1, directory: context.directory, authority: context.authority,
+          delivery_available: options.deliver !== undefined,
           bindings: context.bindings.map((binding) => "key" in binding
             ? { capability: binding.capability, route: binding.route, credential: binding.key }
             : { route: binding.route, adapter_version: binding.adapter.version, adapter_kind: binding.kind }),
@@ -314,8 +318,11 @@ function servePeer(socket: Socket, context: Context, scope: string, token: strin
             (receipt !== undefined && params.id !== receipt.id)) throw new TypeError();
         const durable = await durableReceipt(scope, params.id);
         const outputs = await readOutputs(params.outputs, durable.run);
-        if (options.deliver === undefined && outputs.some(({ requestedPath }) => requestedPath !== undefined)) {
-          throw new FxError("an explicit output destination needs a host delivery callback");
+        if (options.deliver === undefined) {
+          if (requiresPublication) throw new FxError("a confined caller needs a host delivery callback");
+          if (outputs.some(({ requestedPath }) => requestedPath !== undefined)) {
+            throw new FxError("an explicit output destination needs a host delivery callback");
+          }
         }
         const delivered = options.deliver === undefined
           ? Object.fromEntries(outputs.map((output) => [output.name, output.localPath]))

@@ -4,7 +4,7 @@ use crate::supervised::rights;
 use grida_fx_core::{Error, host::Language};
 use grida_fx_providers::KeyName;
 use grida_fx_runtime::engine::Cancel;
-use grida_fx_runtime::host::process::{HostLauncher, HostSpec, Launcher};
+use grida_fx_runtime::host::process::{HostLauncher, HostSpec, Launcher, RelayCleanup};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::fs::File;
@@ -14,7 +14,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -25,6 +25,7 @@ pub const PROJECT: &str = "GRIDA_FX_NODE_RELAY_PROJECT";
 pub const WORK: &str = "GRIDA_FX_NODE_RELAY_WORK";
 const PROXY: &str = "host-node-proxy";
 const MAX_REQUEST: usize = 32 * 1024;
+const GROUP_REAPED: u8 = 1;
 
 static RELAY: OnceLock<Launcher> = OnceLock::new();
 static WORK_ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -139,7 +140,7 @@ impl HostLauncher for Broker {
         project: &Path,
         planning: Option<&Path>,
         cwd: &Path,
-    ) -> Result<Command, String> {
+    ) -> Result<(Command, RelayCleanup), String> {
         let request = Launch {
             language: language.name().into(),
             project: self.project_path(project)?,
@@ -148,12 +149,15 @@ impl HostLauncher for Broker {
         };
         let unavailable = |_| "the authored workflow's caller relay disconnected".to_string();
         let (proxy, caller) = UnixStream::pair().map_err(unavailable)?;
+        let (verifier, acknowledgement) = UnixStream::pair().map_err(unavailable)?;
+        verifier.set_nonblocking(true).map_err(unavailable)?;
         let descriptor = rights::duplicate(proxy.as_raw_fd(), 6).map_err(unavailable)?;
         let mut control = self
             .control
             .lock()
             .map_err(|_| "the authored workflow's caller relay disconnected".to_string())?;
-        rights::send(&control, &[caller.as_raw_fd()]).map_err(unavailable)?;
+        rights::send(&control, &[caller.as_raw_fd(), acknowledgement.as_raw_fd()])
+            .map_err(unavailable)?;
         write_request(&mut control, &request).map_err(unavailable)?;
         let mut command = Command::new(&self.engine);
         command
@@ -169,7 +173,13 @@ impl HostLauncher for Broker {
                 Ok(())
             });
         }
-        Ok(command)
+        let evidence = Box::pin(async move {
+            match tokio::net::UnixStream::from_std(verifier) {
+                Ok(mut verifier) => matches!(verifier.read_u8().await, Ok(GROUP_REAPED)),
+                Err(_) => false,
+            }
+        });
+        Ok((command, evidence))
     }
 }
 
@@ -211,16 +221,33 @@ fn copy_stream(source: &mut impl Read, destination: &mut impl Write) -> io::Resu
 pub fn serve(mut control: UnixStream) -> io::Result<()> {
     let runtime = crate::engine::runtime().map_err(|error| io::Error::other(error.message))?;
     let cancel = Cancel::new();
+    let spawning = Arc::new(Mutex::new(()));
     let mut children = Vec::new();
     let result = (|| {
-        while let Some([socket]) = rights::recv(&control)? {
+        loop {
+            readable(&control)?;
+            let descriptors = {
+                // On macOS, received descriptors are marked close-on-exec after recvmsg.
+                // Do not let another node inherit the acknowledgement peer in that interval.
+                let _spawning = spawning
+                    .lock()
+                    .map_err(|_| io::Error::other("the authored node relay is unavailable"))?;
+                rights::recv(&control)?
+            };
+            let Some([socket, acknowledgement]) = descriptors else {
+                break;
+            };
             let request = read_request(&mut control)?;
             let socket = UnixStream::from(socket);
             socket.set_nonblocking(true)?;
+            let mut acknowledgement = UnixStream::from(acknowledgement);
             let cancel = cancel.clone();
+            let spawning = spawning.clone();
             children.retain(|child: &tokio::task::JoinHandle<()>| !child.is_finished());
             children.push(runtime.spawn(async move {
-                let _ = run_node(request, socket, cancel).await;
+                if run_node(request, socket, cancel, &spawning).await.is_ok() {
+                    let _ = acknowledgement.write_all(&[GROUP_REAPED]);
+                }
             }));
         }
         Ok(())
@@ -232,6 +259,24 @@ pub fn serve(mut control: UnixStream) -> io::Result<()> {
         }
     });
     result
+}
+
+#[allow(unsafe_code)]
+fn readable(control: &UnixStream) -> io::Result<()> {
+    let mut descriptor = libc::pollfd {
+        fd: control.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        if unsafe { libc::poll(&mut descriptor, 1, -1) } > 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 fn write_request(socket: &mut UnixStream, request: &Launch) -> io::Result<()> {
@@ -260,7 +305,13 @@ fn read_request(socket: &mut UnixStream) -> io::Result<Launch> {
 }
 
 #[allow(unsafe_code)]
-async fn run_node(request: Launch, socket: UnixStream, cancel: Cancel) -> io::Result<()> {
+async fn run_node(
+    request: Launch,
+    socket: UnixStream,
+    cancel: Cancel,
+    spawning: &Mutex<()>,
+) -> io::Result<()> {
+    let (mut receive, mut send) = tokio::net::UnixStream::from_std(socket)?.into_split();
     let language = match request.language.as_str() {
         "python" => Language::Python,
         "typescript" => Language::TypeScript,
@@ -301,9 +352,13 @@ async fn run_node(request: Launch, socket: UnixStream, cancel: Cancel) -> io::Re
     {
         command.env("PYTHONSAFEPATH", "1");
     }
-    let mut child = command.spawn()?;
+    let mut child = {
+        let _spawning = spawning
+            .lock()
+            .map_err(|_| io::Error::other("the authored node relay is unavailable"))?;
+        command.spawn()?
+    };
     let pid = child.id();
-    let (mut receive, mut send) = tokio::net::UnixStream::from_std(socket)?.into_split();
     let mut input = child
         .stdin
         .take()
@@ -346,17 +401,21 @@ async fn run_node(request: Launch, socket: UnixStream, cancel: Cancel) -> io::Re
         _ = &mut output => true,
         () = cancel.cancelled() => false,
     };
-    if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) {
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
-    }
-    let _ = child.wait().await;
+    let group = pid
+        .and_then(|pid| i32::try_from(pid).ok())
+        .filter(|pid| *pid > 1)
+        .ok_or_else(|| io::Error::other("the authored node host group is unavailable"))?;
+    let signalled = unsafe { libc::kill(-group, libc::SIGKILL) };
+    let signal_error = (signalled != 0).then(io::Error::last_os_error);
+    child.wait().await?;
     if !output_finished {
         let _ = tokio::time::timeout(Duration::from_secs(1), output).await;
     }
     let _ = tokio::time::timeout(Duration::from_secs(1), errors).await;
-    Ok(())
+    match signal_error {
+        Some(error) if error.raw_os_error() != Some(libc::ESRCH) => Err(error),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]

@@ -728,6 +728,9 @@ operation IDs, callbacks and delivery across disconnect, same-scope recovery,
 wrong-scope and binding refusal, dynamic steps, parallel spending under one
 ceiling, authored-child isolation, and connected-descriptor forwarding. The
 packed check runs the platform-specific confinement cases on macOS and Linux.
+It verifies the run-control cleanup receipt after Ctrl-C or SIGTERM ends an
+uncooperative authored host and its child, and recovers a retained video without
+resubmission after terminal hangup drops the CLI observer.
 
 For AR-28, [the example checker](tools/check_examples.py) installs starters
 through the public CLI from a release-shaped archive, verifies the receipt, and

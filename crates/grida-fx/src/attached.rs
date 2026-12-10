@@ -37,6 +37,9 @@ pub struct Session {
     runtime: tokio::runtime::Runtime,
     connection: Connection,
     scope: PathBuf,
+    directory: PathBuf,
+    caller_cwd: Option<PathBuf>,
+    delivery_available: bool,
     routes: RouteTable,
     defaults: BTreeMap<String, String>,
     bindings: BTreeMap<(String, String), Binding>,
@@ -51,6 +54,8 @@ struct Attachment {
     bindings: Vec<Declaration>,
     #[serde(default)]
     defaults: BTreeMap<String, String>,
+    #[serde(default)]
+    delivery_available: bool,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +130,22 @@ pub fn startup_locator() -> Option<(OsString, Option<String>)> {
     locator.map(|locator| (locator, token))
 }
 
+/// Local discovery stays with the caller. Its node hosts must not inherit the attachment.
+#[allow(unsafe_code)]
+pub(crate) fn close_caller_descriptor(locator: &std::ffi::OsStr) {
+    let Some(locator) = locator.to_str() else {
+        return;
+    };
+    let fd = locator
+        .strip_prefix("fd:")
+        .or_else(|| locator.strip_prefix("broker:"))
+        .and_then(|fd| fd.parse::<i32>().ok())
+        .filter(|fd| *fd >= 3);
+    if let Some(fd) = fd {
+        unsafe { libc::close(fd) };
+    }
+}
+
 pub fn attach(locator: OsString, token: Option<String>) -> Result<(), Error> {
     let unavailable =
         || Error::usage("the requested FX host attachment is unavailable or incompatible");
@@ -174,11 +195,12 @@ pub fn attach(locator: OsString, token: Option<String>) -> Result<(), Error> {
         let (read, write) = stream.into_split();
         Ok(Connection::start(read, write, Arc::new(NoIncoming)))
     })?;
+    let caller_cwd = crate::supervised::caller_cwd();
     let value = request(
         &runtime,
         &connection,
         "host.attach",
-        json!({"version":1,"token":token}),
+        json!({"version":1,"token":token,"requires_publication":caller_cwd.is_some()}),
         Duration::from_secs(5),
     )
     .map_err(|_| unavailable())?;
@@ -197,6 +219,9 @@ pub fn attach(locator: OsString, token: Option<String>) -> Result<(), Error> {
         runtime,
         connection,
         scope,
+        directory: attachment.directory,
+        caller_cwd,
+        delivery_available: attachment.delivery_available,
         routes: RouteTable::new(),
         defaults: attachment.defaults,
         bindings: BTreeMap::new(),
@@ -404,6 +429,15 @@ impl Session {
         Ok(adapters)
     }
 
+    pub fn require_publisher(&self) -> Result<(), Error> {
+        if self.caller_cwd.is_some() && !self.delivery_available {
+            return Err(Error::usage(
+                "a confined FX command needs a host delivery callback to publish files",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn authorize(
         &self,
         kind: &str,
@@ -548,6 +582,7 @@ impl Session {
         if outputs.is_empty() {
             return Ok(BTreeMap::new());
         }
+        self.require_publisher()?;
         let names: Vec<String> = outputs
             .iter()
             .filter_map(|output| output["name"].as_str().map(str::to_owned))
@@ -570,6 +605,18 @@ impl Session {
         {
             return Err(Error::usage(
                 "the FX host did not deliver every recorded output",
+            ));
+        }
+        if let Some(cwd) = &self.caller_cwd
+            && paths.values().any(|path| {
+                let path = cwd.join(path);
+                path.canonicalize()
+                    .unwrap_or(path)
+                    .starts_with(&self.directory)
+            })
+        {
+            return Err(Error::usage(
+                "the FX host returned a private delivery path to a confined caller",
             ));
         }
         Ok(paths)
@@ -858,11 +905,17 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_large_receipt_is_never_published() {
+    fn published_receipts_respect_the_reader_limit() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("receipt.json");
-        let payload = "s".repeat(RECEIPT_LIMIT);
-        assert!(publish(&path, &payload).is_err());
-        assert!(!path.exists());
+        let root = directory.path().canonicalize().unwrap();
+        let at_limit = root.join("receipt.json");
+        let mut payload = "s".repeat(RECEIPT_LIMIT - 2);
+        publish(&at_limit, &payload).unwrap();
+        assert_eq!(at_limit.metadata().unwrap().len(), RECEIPT_LIMIT as u64);
+        assert_eq!(read::<String>(&at_limit).unwrap(), payload);
+        let oversized = root.join("oversized.json");
+        payload.push('s');
+        assert!(publish(&oversized, &payload).is_err());
+        assert!(!oversized.exists());
     }
 }

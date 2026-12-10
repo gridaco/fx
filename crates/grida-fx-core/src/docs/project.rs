@@ -24,7 +24,8 @@ use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
 /// The project file's name.
-const PROJECT_FILE: &str = "fx.yaml";
+/// The project configuration file found from a caller's working directory.
+pub const PROJECT_FILE: &str = "fx.yaml";
 
 /// A capability's default model selector in fx.yaml `routes:`.
 #[derive(Debug, Clone, PartialEq, Eq)]

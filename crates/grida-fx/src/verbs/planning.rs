@@ -218,7 +218,7 @@ fn planned(args: &PlanArgs) -> Result<(Plan, Planner, Value), Error> {
 
 /// Approval covers the execution graph and the route facts the host presented with its forecast.
 /// A pending repeat may resolve more host routes while running, so bind its entire admitted
-/// catalog and defaults. For a concrete graph, unused host bindings do not affect approval.
+/// catalog and the planner's merged routing settings. Concrete graphs bind routes per step.
 #[cfg(unix)]
 pub(crate) fn approval_plan_id(
     session: &crate::attached::Session,
@@ -273,12 +273,18 @@ pub(crate) fn approval_plan_id(
             )
         })
         .collect();
+    let deferred_routing = deferred.then(|| {
+        serde_json::json!({
+            "route_defaults": planner.registry.route_defaults,
+            "provider_preferences": planner.registry.provider_preferences,
+        })
+    });
     Some(grida_fx_core::value::digest(&serde_json::json!({
         "kind": "fx-host-workflow-approval-v1",
         "graph": graph,
         "routes": facts,
         "step_routes": step_routes,
-        "defaults": deferred.then(|| session.defaults()),
+        "deferred_routing": deferred_routing,
         "defaulted_file_inputs": crate::verbs::repeat::defaulted_file_inputs_digest(planner),
         "forecast": [estimate.low.0, estimate.high.0, estimate.unpriced_calls],
     })))

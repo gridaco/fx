@@ -125,29 +125,54 @@ fn scratch_copy(path: &Path, scratch: &Path, file: &FileValue) -> Result<PathBuf
     };
     let mut source = File::open(path).map_err(|_| failure())?;
     verify(&mut source)?;
-    match openat(
-        &folder,
-        name.as_str(),
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let published = openat(&folder, name.as_str(), flags, Mode::empty())
+        .or_else(|error| {
+            if error != rustix::io::Errno::NOENT {
+                return Err(error.into());
+            }
+            publish_scratch_file(&folder, &name, |destination| {
+                source.seek(SeekFrom::Start(0))?;
+                if std::io::copy(&mut source.take(file.size), destination)? != file.size {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                Ok(())
+            })?;
+            Ok::<_, std::io::Error>(openat(&folder, name.as_str(), flags, Mode::empty())?)
+        })
+        .map_err(|_| failure())?;
+    verify(&mut File::from(published))?;
+    Ok(scratch.join(name))
+}
+
+#[cfg(unix)]
+fn publish_scratch_file(
+    folder: &rustix::fd::OwnedFd,
+    name: &str,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, unlinkat};
+    use std::io::Read;
+    let mut nonce = [0; 8];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+    let pending = format!(".copy-{:016x}.part", u64::from_ne_bytes(nonce));
+    let fd = openat(
+        folder,
+        pending.as_str(),
         OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR,
-    ) {
-        Ok(fd) => {
-            source.seek(SeekFrom::Start(0)).map_err(|_| failure())?;
-            let copied = std::io::copy(&mut source.take(file.size), &mut File::from(fd))
-                .map_err(|_| failure())?;
-            if copied != file.size {
-                return Err(failure());
-            }
+    )?;
+    let copied = write(&mut std::fs::File::from(fd));
+    let published = copied.and_then(|()| {
+        match linkat(folder, pending.as_str(), folder, name, AtFlags::empty()) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
+            Err(error) => Err(error.into()),
         }
-        Err(rustix::io::Errno::EXIST) => {
-            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-            let file_path =
-                openat(&folder, name.as_str(), flags, Mode::empty()).map_err(|_| failure())?;
-            verify(&mut File::from(file_path))?;
-        }
-        Err(_) => return Err(failure()),
-    }
-    Ok(scratch.join(name))
+    });
+    let removed = unlinkat(folder, pending.as_str(), AtFlags::empty());
+    published?;
+    removed?;
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -516,6 +541,43 @@ mod tests {
             content: None,
             location: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_inflight_scratch_copy_never_exposes_partial_bytes_to_a_duplicate() {
+        use std::io::Write;
+        use std::sync::mpsc;
+        let root = tempfile::tempdir().unwrap();
+        let scratch = root.path().canonicalize().unwrap().join("work");
+        std::fs::create_dir(&scratch).unwrap();
+        let source = root.path().join("sealed-source");
+        std::fs::write(&source, b"abc").unwrap();
+        let mut file = file("source", "application/octet-stream", 'a');
+        file.digest = grida_fx_core::value::file_digest(b"abc");
+        let name = format!(".input-{}", file.digest);
+        let folder = super::super::workspace::open_dir(&scratch).unwrap();
+        std::thread::scope(|scope| {
+            let (writing, partial) = mpsc::channel();
+            let (resume, paused) = mpsc::channel();
+            let (opened, final_name) = (&folder, name.as_str());
+            let pending = scope.spawn(move || {
+                publish_scratch_file(opened, final_name, |destination| {
+                    destination.write_all(b"a")?;
+                    writing.send(()).unwrap();
+                    paused.recv().unwrap();
+                    destination.write_all(b"bc")
+                })
+            });
+            partial.recv().unwrap();
+            let absent = !scratch.join(&name).exists();
+            let duplicate = scratch_copy(&source, &scratch, &file);
+            resume.send(()).unwrap();
+            pending.join().unwrap().unwrap();
+            assert!(absent, "the unfinished copy became visible");
+            assert_eq!(std::fs::read(duplicate.unwrap()).unwrap(), b"abc");
+            assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 1);
+        });
     }
 
     fn spec(inputs: &[(&str, &str)], params: &[&str]) -> grida_fx_core::spec::NodeSpec {

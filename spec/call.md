@@ -91,6 +91,10 @@ artifact remain available. An interrupt during delivery ends the command
 with exit 130. FX attempts to remove the unpublished staging file, with a
 bounded wait for cleanup. The saved run and any published copy remain available.
 
+For a [relayed host call](host.md#3-recovery-and-delivery), a registered
+publisher owns delivery and returns the readable output path, including when
+the caller leaves `--out` unset.
+
 ## 4. Command result
 
 With `--json`, a syntactically accepted invocation that reaches its command
@@ -106,7 +110,7 @@ errors use stderr and exit 2. The document always includes:
 | `capability`, `route` | The capability and its resolved concrete route, or `null` for an unresolved route |
 | `cache` | `step` for a result cache hit, `call` for a call cache hit, `miss` for uncached execution, or `null` when no completed cache evidence is available |
 | `run`, `invocation_id` | The run folder and invocation ID, each `null` when unavailable |
-| `artifact`, `output` | The saved run artifact and the final output path, each `null` when unavailable. Without `--out`, `output` is the same path as `artifact`. If delivery fails, the saved artifact path is still reported. |
+| `artifact`, `output` | The saved run artifact and the final output path, each `null` when unavailable. In standalone calls without `--out`, `output` is the same path as `artifact`. If delivery fails, the saved artifact path is still reported. |
 | `charged_usd`, `ceiling_usd` | The booked amount and applicable ceiling in USD, each `null` when unavailable |
 | `forecast` | `{low_usd, high_usd, unpriced_calls}` when planning produced a forecast, otherwise `null`. With unpriced calls, the overall bounds are `null` and `known_low_usd` and `known_high_usd` give the known subtotal. |
 | `media_kind`, `data` | If present, the saved media kind and, for video, `data.facts` with its probed width, height, duration in seconds and frame rate. |

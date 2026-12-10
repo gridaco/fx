@@ -118,6 +118,15 @@ pub(super) fn execute(
         report.status = "planned";
         return Ok(0);
     }
+    if let Err(error) = session.require_publisher() {
+        report.failure(
+            "refused",
+            Some("delivery_required"),
+            &error.message,
+            Value::Null,
+        );
+        return Ok(1);
+    }
     let plan_id = plan_digest(&plan, &planner)
         .ok_or_else(|| Error::internal("the hosted call has no plan identity"))?;
     let subject = json!({"capability":name,"route":selector});

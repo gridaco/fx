@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync,
-  writeFileSync,
+  truncateSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -92,6 +92,7 @@ function makeClient(state, options = {}) {
     collect: async (call) => {
       assert.equal(call.handle.key, call.key);
       mark("collect", call);
+      if (options.collectOutcome) return options.collectOutcome(call);
       if (options.waitForDisconnect) {
         if (!call.signal.aborted) await once(call.signal, "abort");
         return { outcome: "unreachable", reason: "synthetic launcher ended" };
@@ -114,6 +115,9 @@ function makeClient(state, options = {}) {
   }
   if (options.alternateImage) {
     bindings.push({ route: { ...routeDeclarations[0], route: "paper@acme" }, adapter: pictures });
+  }
+  if (options.alternateProvider) {
+    bindings.push({ route: { ...routeDeclarations[0], route: "ink@fable" }, adapter: pictures });
   }
   return new Fx({ host: {
     directory: state,
@@ -179,18 +183,20 @@ function launch(grida, cwd, args, extraEnv = {}) {
   return start([grida, "fx", ...args], { cwd, extraEnv }).result;
 }
 
-async function launchInConfinedCaller(grida, cwd, state, key, session, args) {
+async function startInConfinedCaller(grida, cwd, state, key, session, args) {
   const wrapper = confinedLauncher(grida, cwd, state, key);
   const connection = await session.connect();
   try {
-    const launched = start([...wrapper, grida, "fx", ...args], {
+    return start([...wrapper, grida, "fx", ...args], {
       cwd, extraEnv: connection.env, stdio: ["ignore", "pipe", "pipe", connection.socket],
     });
-    connection.close();
-    return await launched.result;
   } finally {
     connection.close();
   }
+}
+
+async function launchInConfinedCaller(grida, cwd, state, key, session, args) {
+  return (await startInConfinedCaller(grida, cwd, state, key, session, args)).result;
 }
 
 function makeCallbacks(state, outputDirectory, options = {}) {
@@ -280,6 +286,11 @@ async function direct(grida) {
       "call", "image.generate", "--prompt", "An image with an occupied path", "--live", "--out", "existing.png", "--json",
     ], session.env));
     assert.match(JSON.parse(existing.stdout).error.message, /output already exists/);
+    assert.deepEqual(readFileSync(join(cwd, "existing.png")), png);
+    const missing = refused(await launch(grida, cwd, [
+      "call", "image.generate", "--prompt", "An image with a missing destination", "--live", "--out", "missing/final.png", "--json",
+    ], session.env));
+    assert.match(JSON.parse(missing.stdout).error.message, /missing\/final\.png/);
     assert.deepEqual(journal(state), []);
     assert.deepEqual(trace(state), []);
 
@@ -338,6 +349,63 @@ async function direct(grida) {
     await session.close();
   }
   await standalone(grida, cwd);
+}
+
+async function scopedDiscovery(grida) {
+  const cwd = directory("discovery-project");
+  const state = directory("discovery-state");
+  const session = await makeClient(state, { alternateImage: true }).listen({
+    authorize: () => assert.fail("discovery cannot request spending approval"),
+  });
+  const args = ["call", "image.generate", "--prompt", "A copper compass", "--dry-run", "--json"];
+  const preview = async (arguments_, folder = cwd) => JSON.parse(
+    succeeded(await launch(grida, folder, arguments_, session.env)).stdout,
+  );
+  try {
+    const before = await preview(args);
+    assert.equal(before.status, "planned");
+    assert.equal(before.route, imageRoute);
+    const unused = join(cwd, "assets", "drafts");
+    mkdirSync(unused, { recursive: true });
+    const media = join(unused, "compass-source.bin");
+    writeFileSync(media, Buffer.alloc(0));
+    truncateSync(media, 33 * 1024 * 1024);
+    for (let index = 0; index < 48; index += 1) {
+      writeFileSync(join(unused, `take-${index}.txt`), `Synthetic draft ${index}\n`);
+    }
+    assert.deepEqual(await preview(args), before, "the identical request must ignore unused files");
+
+    const child = join(cwd, "app", "clips");
+    mkdirSync(child, { recursive: true });
+    writeFileSync(join(cwd, "fx.yaml"), "fx: project/v1\nroutes:\n  image.generate: paper@acme\nroute_tables: [app/routes.yaml]\n");
+    const table = join(cwd, "app", "routes.yaml");
+    writeFileSync(table, "fx: routes/v1\nroutes: []\n");
+    assert.equal((await preview(args, child)).route, "paper@acme", "nearest project default survives staging");
+    assert.equal((await preview([...args, "--route", imageRoute], child)).route, imageRoute);
+    writeFileSync(table, "fx: routes/v1\nroutes:\n  - capability: image.generate\n    route: ink@acme\n    price: { usd: 1 }\n");
+    const override = refused(await launch(grida, child, [...args, "--route", imageRoute], session.env));
+    assert.match(JSON.parse(override.stdout).error.message, /cannot override attached host route ink@acme/);
+
+    copyFileSync(join(fixture, "project", "poster.yaml"), join(cwd, "poster.yaml"));
+    for (const help of [["--help"], ["call", "--help"], ["run", "-h"], ["help", "schema"]]) {
+      assert.match(succeeded(await launch(grida, cwd, help, session.env)).stdout, /Usage: grida fx/);
+    }
+    const version = succeeded(await launch(grida, cwd, ["--version"])).stdout;
+    assert.equal(succeeded(await launch(grida, cwd, ["--version"], session.env)).stdout, version);
+    assert.equal(succeeded(await launch(grida, cwd, ["-V"], session.env)).stdout, version);
+    assert.deepEqual(await preview(["init", "--list-templates", "--json"]), JSON.parse(
+      succeeded(await launch(grida, cwd, ["init", "--list-templates", "--json"])).stdout,
+    ));
+    assert.equal((await preview(["schema", "poster.yaml"])).properties.prompt.type, "string");
+    assert.deepEqual(tree(join(state, ".fx")), [], "discovery creates no funded records");
+    assert.deepEqual(trace(state), []);
+  } finally {
+    await session.close();
+  }
+  const disconnected = refused(await launch(grida, cwd, ["call", "image.generate", "--prompt", "A copper compass", "--live"], session.env));
+  assert.match(disconnected.stderr, /host attachment is unavailable or disconnected/);
+  assert.match(succeeded(await launch(grida, cwd, ["--version"], session.env)).stdout, /grida-fx /);
+  console.log("Attached discovery → identical dry-run before and after unused 33 MiB asset · defaults and override guard · local help, version, templates and schema · zero approvals · disconnected live refused");
 }
 
 async function workflows(grida) {
@@ -494,7 +562,11 @@ async function workflowRouteApproval() {
   const original = await client.workflows.prepare(target, { cwd });
   assert.equal(original.ok, true);
   const config = join(cwd, "fx.yaml");
-  writeFileSync(config, readFileSync(config, "utf8").replace(imageRoute, "paper@acme"));
+  const projectConfig = readFileSync(config, "utf8");
+  writeFileSync(config, projectConfig.trimEnd() + "\nprovider_preferences:\n  image.generate: fable\n");
+  const same = await client.workflows.prepare(target, { cwd });
+  assert.equal(same.hostPlanId, original.hostPlanId);
+  writeFileSync(config, projectConfig.replace(imageRoute, "paper@acme"));
   const changed = await client.workflows.prepare(target, { cwd });
   assert.equal(changed.ok, true);
   assert.deepEqual(changed.price, original.price);
@@ -502,6 +574,46 @@ async function workflowRouteApproval() {
   await assert.rejects(client.workflows.run(original, { live: true, maxUsd: 1 }), /plan changed/);
   assert.deepEqual(trace(state), []);
   console.log("Attached workflow approval → changing one step's route with the same admitted route set and forecast requires approval");
+}
+
+async function workflowDeferredRoutingApproval() {
+  const projectRouting = (route, provider) =>
+    `fx: project/v1\nroutes:\n  image.generate: ${route}\n${
+      provider === undefined ? "" : `provider_preferences:\n  image.generate: ${provider}\n`
+    }`;
+  const cases = [
+    {
+      before: projectRouting(imageRoute),
+      after: projectRouting("paper@acme"),
+      route: "paper@acme",
+    },
+    {
+      before: projectRouting("ink", "acme"),
+      after: projectRouting("ink", "fable"),
+      route: "ink@fable",
+    },
+  ];
+  for (const { before, after, route } of cases) {
+    const cwd = project("workflow-deferred-route");
+    const state = directory("workflow-deferred-route-state");
+    const client = makeClient(state, { alternateImage: true, alternateProvider: true });
+    const target = "deferred-route-assignment.yaml";
+    const config = join(cwd, "fx.yaml");
+    writeFileSync(config, before);
+    const original = await client.workflows.prepare(target, { cwd });
+    assert.equal(original.ok, true);
+    assert.ok(original.graph.pending.some(({ step }) => step === "draw"));
+    writeFileSync(config, after);
+    const changed = await client.workflows.prepare(target, { cwd });
+    assert.equal(changed.ok, true);
+    assert.deepEqual(changed.price, original.price);
+    assert.notEqual(changed.hostPlanId, original.hostPlanId);
+    await assert.rejects(client.workflows.run(original, { live: true, maxUsd: 1 }), /plan changed/);
+    assert.deepEqual(trace(state), []);
+    assert.equal((await client.workflows.run(changed, { live: true, maxUsd: 1 })).ok, true);
+    assert.deepEqual(trace(state).map(({ route }) => route), [route]);
+  }
+  console.log("Attached deferred workflow approval → same forecast and catalog · changed project selector or provider preference required new approval");
 }
 
 async function workflowFileConsent(grida) {
@@ -716,6 +828,118 @@ async function recovery(grida, kind) {
   }
 }
 
+async function operatorInterrupt(grida, signal) {
+  const cwd = project("interrupt");
+  const state = directory("interrupt-state");
+  const key = join(state, "synthetic-key");
+  writeFileSync(key, "synthetic-inaccessible-key\n", { mode: 0o600 });
+  const host = await makeClient(state).listen(makeCallbacks(state, join(cwd, "published")));
+  const launched = await startInConfinedCaller(grida, cwd, state, key, host, [
+    "run", "interrupt.yaml", "--live", "--name", "interrupt", "--no-view",
+  ]);
+  const pidsFile = join(cwd, "interrupt-pids.json");
+  const alive = (pid) => {
+    const status = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+    if (status.error) throw status.error;
+    return status.status === 0 && !status.stdout.trim().startsWith("Z");
+  };
+  let pids = [];
+  try {
+    pids = await Promise.race([
+      until(() => {
+        if (!existsSync(pidsFile)) return;
+        const bytes = readFileSync(pidsFile, "utf8");
+        if (bytes.endsWith("]")) return JSON.parse(bytes);
+      }, "the authored host did not start its child"),
+      launched.result.then(({ stdout, stderr }) => { throw new Error(stdout + stderr); }),
+    ]);
+    assert.equal(pids.length, 2);
+    assert.ok(pids.every((pid) => Number.isInteger(pid) && pid > 1 && alive(pid)));
+    assert.ok(launched.child.kill(signal));
+    const interrupted = await launched.result;
+    assert.equal(interrupted.status, 130, `${interrupted.stdout}${interrupted.stderr}\nCLI ended as ${interrupted.signal ?? interrupted.status}`);
+    const receipt = journal(state).find(({ event }) => event === "accepted");
+    assert.ok(receipt, "the trusted worker never recorded its workflow");
+    const events = records(receipt.run, "events.jsonl");
+    const cancelled = events.find(({ event }) => event === "run_cancelled");
+    assert.ok(cancelled, JSON.stringify(events));
+    assert.equal(events.filter(({ event }) => event === "cancel_requested").length, 1);
+    assert.ok(pids.every((pid) => !alive(pid)), "interruption returned with an authored process still running");
+    const observed = succeeded(await launch(grida, cwd, ["inspect", receipt.run, "--control", "--json"], host.env));
+    const control = JSON.parse(observed.stdout);
+    assert.equal(control.recorded_state, "cancelled", observed.stdout + observed.stderr);
+    assert.equal(control.cleanup, "complete", observed.stdout + observed.stderr);
+    assert.deepEqual(trace(state), []);
+    console.log(`Attached ${signal === "SIGINT" ? "Ctrl-C" : signal} → exit 130 · one cancellation · authored host and child gone · control: cancelled, cleanup complete`);
+  } finally {
+    if (launched.child.exitCode === null && launched.child.signalCode === null) launched.child.kill("SIGTERM");
+    await launched.result.catch(() => {});
+    for (const pid of pids.filter((pid) => Number.isInteger(pid) && pid > 1 && alive(pid))) {
+      try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+    }
+    await host.close();
+  }
+}
+
+async function interruptedCall(grida, signal) {
+  const cwd = project("interrupted-call");
+  const state = directory("interrupted-call-state");
+  const key = join(state, "synthetic-key");
+  writeFileSync(key, "synthetic-inaccessible-key\n", { mode: 0o600 });
+  const pending = Promise.withResolvers();
+  const published = join(cwd, "published");
+  const host = await makeClient(state, { collectOutcome: () => pending.promise })
+    .listen(makeCallbacks(state, published, { project: cwd }));
+  const launched = await startInConfinedCaller(grida, cwd, state, key, host, [
+    "call", "video.generate", "--route", videoRoute, "--prompt", "A brass compass", "--duration", "1.001",
+    "--out", "observer.mp4", "--live", "--json",
+  ]);
+  let receipt;
+  try {
+    await until(() => trace(state).some(({ method }) => method === "collect"), "no retained job before disconnect");
+    receipt = journal(state).find(({ event }) => event === "accepted");
+    assert.ok(receipt, "the trusted worker never recorded its call");
+    assert.ok(launched.child.kill(signal));
+    const disconnected = await launched.result;
+    if (signal === "SIGINT") {
+      assert.equal(disconnected.status, 130, disconnected.stdout + disconnected.stderr);
+      assert.equal(JSON.parse(disconnected.stdout).status, "cancelled");
+    } else {
+      assert.equal(disconnected.signal, "SIGHUP", disconnected.stdout + disconnected.stderr);
+    }
+    pending.resolve({ outcome: "unreachable", reason: "synthetic provider temporarily unavailable" });
+    const terminal = signal === "SIGINT" ? "run_cancelled" : "run_finished";
+    await until(async () => {
+      const current = await host.status(receipt.id);
+      return current.status === "recoverable" && records(receipt.run, "events.jsonl").some(({ event }) => event === terminal);
+    }, "the accepted worker did not finish bookkeeping and retain its video");
+    const cancellations = records(receipt.run, "events.jsonl").filter(({ event }) => event === "cancel_requested");
+    assert.equal(cancellations.length, signal === "SIGINT" ? 1 : 0);
+    assert.equal(existsSync(join(cwd, "observer.mp4")), false);
+  } finally {
+    pending.resolve({ outcome: "unreachable", reason: "synthetic provider temporarily unavailable" });
+    if (launched.child.exitCode === null && launched.child.signalCode === null) launched.child.kill("SIGHUP");
+    await launched.result.catch(() => {});
+    await host.close();
+  }
+
+  const collector = await makeClient(state).listen(makeCallbacks(state, published, { project: cwd }));
+  try {
+    const recovered = await collector.collect(receipt.id);
+    assert.equal(recovered.status, "ok", JSON.stringify(recovered));
+    assert.equal(recovered.receipt.run, receipt.run);
+    assert.deepEqual(trace(state).map(({ method }) => method), ["submit", "collect", "collect"]);
+    assert.equal(records(receipt.run, "events.jsonl").filter(({ event }) => event === "budget_settled").length, 1);
+    const delivered = await collector.deliver(receipt.id);
+    assert.deepEqual(readFileSync(delivered.paths.video), video);
+    console.log(signal === "SIGINT"
+      ? "Attached video Ctrl-C → exit 130 and cancelled JSON · original accepted job recovered with one submission and settlement"
+      : "Attached observer loss → original accepted video collected and settled once · no implicit cancellation");
+  } finally {
+    await collector.close();
+  }
+}
+
 async function confinement(grida) {
   const cwd = project("confined");
   const state = directory("confined-state");
@@ -756,6 +980,11 @@ for target in "$FX_FIXTURE_STATE_FILE" "$FX_FIXTURE_KEY"; do
   if (printf 'the sandbox allowed a write\\n' >> "$target") 2>/dev/null; then exit 91; fi
 done
 "$FX_FIXTURE_NODE" ./probe.mjs "$FX_FIXTURE_STATE_FILE" "$FX_FIXTURE_KEY"
+"$FX_FIXTURE_GRIDA" fx --version > version.txt
+"$FX_FIXTURE_GRIDA" fx --help > help.txt
+"$FX_FIXTURE_GRIDA" fx call --help > call-help.txt
+"$FX_FIXTURE_GRIDA" fx init --list-templates --json > templates.json
+"$FX_FIXTURE_GRIDA" fx schema poster.yaml > schema.json
 one() {
   "$FX_FIXTURE_GRIDA" fx call image.generate --prompt "$1" --live --json
 }
@@ -786,6 +1015,12 @@ wait "$fourth"
     ));
     const ids = new Set(results.map(({ operation_id }) => operation_id));
     assert.equal(ids.size, 4);
+    assert.match(readFileSync(join(cwd, "version.txt"), "utf8"), /^grida-fx /);
+    for (const help of ["help.txt", "call-help.txt"]) {
+      assert.match(readFileSync(join(cwd, help), "utf8"), /Usage: grida fx/);
+    }
+    assert.doesNotThrow(() => JSON.parse(readFileSync(join(cwd, "templates.json"), "utf8")));
+    assert.equal(JSON.parse(readFileSync(join(cwd, "schema.json"), "utf8")).type, "object");
     for (const result of results) {
       assert.match(result.operation_id, /^[0-9a-f]{32}$/);
       assert.equal(result.status, "ok", JSON.stringify(result));
@@ -890,18 +1125,98 @@ async function scopedViewer(grida) {
   }
 }
 
+async function confinedPublication(grida) {
+  const cwd = project("confined-publication");
+  const state = directory("confined-publication-state");
+  const key = join(state, "synthetic-key");
+  writeFileSync(key, "synthetic-inaccessible-key\n", { mode: 0o600 });
+  const cwdWorkflow = join(cwd, "poster.yaml");
+  const scalar = readFileSync(cwdWorkflow, "utf8").replace(
+    /\noutputs:[\s\S]*$/,
+    "\noutputs:\n  summary: A compass poster\n",
+  );
+  writeFileSync(join(cwd, "scalar.yaml"), scalar);
+  const client = makeClient(state);
+  const call = [
+    "call", "image.generate", "--route", imageRoute, "--prompt", "A compass for a confined caller", "--json",
+  ];
+  let approvals = 0;
+  const authorize = () => { approvals++; return { maxUsd: 0.20 }; };
+  const session = await client.listen({ authorize });
+  try {
+    const forecast = succeeded(await launchInConfinedCaller(grida, cwd, state, key, session, [...call, "--dry-run"]));
+    assert.equal(JSON.parse(forecast.stdout).status, "planned");
+    const generation = refused(await launchInConfinedCaller(grida, cwd, state, key, session, [...call, "--live"]));
+    const denied = JSON.parse(generation.stdout);
+    assert.equal(denied.status, "refused");
+    assert.equal(denied.error.code, "delivery_required");
+    assert.equal(denied.operation_id ?? null, null);
+    assert.equal(denied.output, null);
+    const workflow = refused(await launchInConfinedCaller(grida, cwd, state, key, session, [
+      "run", "poster.yaml", "--live", "--no-view",
+    ]));
+    assert.match(workflow.stderr, /needs a host delivery callback/);
+    assert.equal(approvals, 0);
+    assert.deepEqual(trace(state), []);
+
+    succeeded(await launchInConfinedCaller(grida, cwd, state, key, session, [
+      "run", "scalar.yaml", "--live", "--no-view",
+    ]));
+    assert.equal(approvals, 1);
+    assert.deepEqual(trace(state).map(({ method }) => method), ["send"]);
+  } finally {
+    await session.close();
+  }
+
+  const privatePublisher = await client.listen({
+    authorize,
+    deliver: ({ outputs }) => Object.fromEntries(outputs.map(({ name, localPath }) => [name, localPath])),
+  });
+  let retained;
+  try {
+    const done = refused(await launchInConfinedCaller(grida, cwd, state, key, privatePublisher, [...call, "--live"]));
+    const failed = JSON.parse(done.stdout);
+    assert.equal(failed.error.code, "delivery_failed");
+    assert.match(failed.error.message, /private delivery path/);
+    assert.equal(failed.output, null);
+    assert.equal(failed.artifact, failed.operation_id + "/outputs/image.png");
+    assert.ok(!done.stdout.includes(state) && !done.stderr.includes(state));
+    retained = failed.operation_id;
+  } finally {
+    await privatePublisher.close();
+  }
+
+  const native = await client.listen({ authorize });
+  try {
+    const delivered = await native.deliver(retained);
+    assert.equal(delivered.status, "ok");
+    assert.ok(delivered.paths.image.startsWith(realpathSync(state) + "/"));
+    assert.deepEqual(readFileSync(delivered.paths.image), png);
+  } finally {
+    await native.close();
+  }
+  console.log("Confined publication → missing publisher refused before approval · scalar workflow and forecast allowed · native private fallback preserved");
+}
+
 const [, , grida, mode, state, cwd, kind] = process.argv;
 if (mode === "--detached") {
   await detachedLauncher(grida, state, cwd, kind);
 } else {
+  await scopedDiscovery(grida);
   await direct(grida);
   await workflows(grida);
   await sdkWorkflow();
   await workflowRouteApproval();
+  await workflowDeferredRoutingApproval();
   await workflowFileConsent(grida);
   await failedDelivery(grida);
   await recovery(grida, "workflow");
   await recovery(grida, "call");
+  await operatorInterrupt(grida, "SIGINT");
+  await operatorInterrupt(grida, "SIGTERM");
+  await interruptedCall(grida, "SIGINT");
+  await interruptedCall(grida, "SIGHUP");
   await scopedViewer(grida);
+  await confinedPublication(grida);
   await confinement(grida);
 }

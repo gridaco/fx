@@ -25,9 +25,23 @@ or private-store access through the broker. A requested attachment that cannot
 be reached or initialized fails before planning or dispatch. Without an
 attachment, the standalone command applies its usual rules.
 
+The relay forwards explicit Ctrl-C and SIGTERM to that command's trusted
+worker and stays connected while the worker completes existing run-control
+cleanup. A command-channel disconnect alone does not request cancellation.
+For an authored node started in the caller, local completion requires the
+caller's per-launch acknowledgement that it ended the owned process group and
+reaped the node host. A missing acknowledgement leaves cleanup unverified.
+
+Help, version, workflow schema, and template listing run locally in the caller.
+They do not open the attachment. `GRIDA_FX_NETWORK=off` on a relayed command also
+disables the trusted worker's installed provider transport. The caller cannot
+enable that transport against the supervisor's policy.
+
 The worker's private callback connection uses [FX's framed JSON-RPC](protocol.md#1-transport).
-The worker authenticates `host.attach` with its connection token. The application returns
-`{version, directory, authority, bindings, defaults?}`. A binding is an
+The worker authenticates `host.attach` with its connection token and sets
+`requires_publication` for a caller using the relay or broker. The application
+returns `{version, directory, authority, bindings, defaults?, delivery_available?}`.
+It sets `delivery_available` when it can publish files to the caller. A binding is an
 installed `{capability, route, credential?}` or an application
 `{route, adapter_version, adapter_kind}` with a routes/v1 entry and an
 existing request or job adapter. Multiple exact bindings for one selector are
@@ -41,13 +55,16 @@ operation by capability, exact selector and the binding contract. The peer
 does not receive a project fetch grant. Installed adapters use their own
 mapping, transport and explicitly supplied credential.
 
-The confined caller streams readable project files into a private snapshot.
-The snapshot accepts regular project files, up to 4,096 files, 32 MiB per file
-and 128 MiB total. Linked files and directories, environment files, dependency
-trees and FX coordination state are excluded. FX starts authored node hosts
-from the caller during planning, execution and recovery. The child inherits the
-caller's restrictions without receiving the broker descriptor, callback token or
-provider keys. The trusted worker confines authored reads to the snapshot and
+The trusted worker reads project files from a private snapshot supplied by the
+caller. A one-shot `call` stages only `fx.yaml`, `fx.lock`, and regular route tables
+declared in `fx.yaml` beneath the project root. Its generation inputs are scalar
+CLI arguments. Workflow snapshots accept up to 4,096 regular files, 32 MiB per
+file and 128 MiB total. Linked files and directories, environment files,
+dependency trees and FX coordination state are excluded from the snapshot.
+FX starts authored node hosts in the caller during planning, execution and
+recovery. The caller's sandbox governs what those hosts can read from the
+original workspace, including any readable `.env` files. They receive no broker
+descriptor, callback token or provider keys from the trusted worker. The worker
 verifies artifacts from the caller's scratch area before adopting them.
 
 ## 2. Plan, authorize and execute
@@ -60,6 +77,8 @@ verifies artifacts from the caller's scratch area before adopting them.
   provider preferences still resolve bare model selectors. FX refuses a
   project override of a matching host binding or a route outside the grant.
   A dynamic workflow branch is checked when its step becomes concrete.
+  Approval for a plan with deferred steps also binds the effective route defaults
+  and provider preferences the engine uses to resolve those steps.
 - When a concrete paid workflow call references files, `host.authorize_files`
   presents the route, call identity and verified named file digests. The host
   can examine those exact cached bytes. The engine verifies the files again
@@ -117,7 +136,10 @@ references after FX verifies the saved bytes. Each output has `name`,
 `reference`, `local_path` and, when requested, `requested_path`. The host
 may apply a publication policy to ordinary `--out` or workflow `--deliver`
 destinations. The reply `{paths}` maps names to caller-visible file paths.
-Local paths are private to the application. Applications can make publication
+Caller-relayed file generation requires a publisher before approval.
+Forecasts and workflows with known file-free outputs can proceed without one.
+The publisher must return paths outside private FX state for relayed commands.
+Trusted native SDK calls may use verified private paths. Applications can make publication
 idempotent using the operation ID and output name. A lost acknowledgement or
 failed copy leaves the result in private FX state for another delivery.
 

@@ -1,17 +1,19 @@
 //! Forward ordinary commands to a launcher-owned engine without sharing its authority.
 
 pub(crate) mod rights;
+mod signals;
 mod snapshot;
 
 use crate::invoker::{self, Invoker};
 use grida_fx_core::Error;
+use grida_fx_providers::{live::Network, transport::NETWORK_VARIABLE};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,6 +34,7 @@ struct Invocation {
     args: Vec<String>,
     project: Option<PathBuf>,
     scratch: Option<PathBuf>,
+    offline: bool,
 }
 
 pub fn entry(args: &[OsString]) -> Option<ExitCode> {
@@ -41,6 +44,15 @@ pub fn entry(args: &[OsString]) -> Option<ExitCode> {
         (Some("host-broker"), _) if args.len() == 2 => broker(),
         (Some("host-supervise"), _) if args.len() == 2 => {
             fd_three().and_then(|stream| supervise(stream, None))
+        }
+        (_, Some(value))
+            if (value == BROKER || value.starts_with(RELAY))
+                && crate::cli::caller_discovery(args) =>
+        {
+            if let Some((locator, _)) = crate::attached::startup_locator() {
+                crate::attached::close_caller_descriptor(&locator);
+            }
+            return None;
         }
         (_, Some(BROKER)) => relay(args, None),
         (_, Some(value)) if value.starts_with(RELAY) => relay(args, value.strip_prefix(RELAY)),
@@ -72,6 +84,7 @@ fn fd_three() -> Result<UnixStream, Error> {
 fn relay(args: &[OsString], path: Option<&str>) -> Result<u8, Error> {
     let invoker = Invoker::from_value(std::env::var_os(invoker::VARIABLE)).map_err(Error::usage)?;
     let _ = crate::attached::startup_locator();
+    let signals = signals::Relay::listen().map_err(transport)?;
     let cwd = std::env::current_dir().map_err(transport)?;
     let verb = args.get(1).and_then(|value| value.to_str()).unwrap_or("");
     let project = needs_project(verb).then(|| {
@@ -91,6 +104,7 @@ fn relay(args: &[OsString], path: Option<&str>) -> Result<u8, Error> {
         cwd,
         project,
         scratch: scratch.as_ref().map(|scratch| scratch.path().to_owned()),
+        offline: Network::from_env(&crate::engine::process_env) == Network::Off,
         args: args[1..]
             .iter()
             .map(|value| {
@@ -125,9 +139,14 @@ fn relay(args: &[OsString], path: Option<&str>) -> Result<u8, Error> {
     let relay = std::thread::spawn(move || crate::node_relay::serve(nodes));
     write_frame(&mut stream, 0, &encoded).map_err(transport)?;
     if let Some(project) = &request.project {
-        snapshot::send(project, &mut stream)
-            .map_err(|error| Error::input(format!("cannot prepare the hosted project: {error}")))?;
+        let sent = if verb == "call" {
+            snapshot::send_call(project, &mut stream)
+        } else {
+            snapshot::send(project, &mut stream)
+        };
+        sent.map_err(|error| Error::input(format!("cannot prepare the hosted project: {error}")))?;
     }
+    signals.forward(&stream).map_err(transport)?;
     let outcome = loop {
         let (tag, data) = read_frame(&mut stream, MAX_REQUEST).map_err(transport)?;
         match tag {
@@ -203,7 +222,8 @@ fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error
         .ok_or_else(|| Error::usage("the launcher did not configure private FX state"))?;
     let stage = match request.project.as_deref() {
         Some(project) if !project.starts_with(&state) && !state.starts_with(project) => {
-            match snapshot::receive(&state, &mut stream) {
+            let inline = (request.args[0] == "call").then_some(project);
+            match snapshot::receive(&state, &mut stream, inline) {
                 Ok(stage) => Some(stage),
                 Err(_) => {
                     refusal(
@@ -222,12 +242,15 @@ fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error
     };
     stream.set_read_timeout(None).map_err(transport)?;
     let cwd = if let (Some(project), Some(stage)) = (&request.project, &stage) {
-        stage.path().join(
+        let cwd = stage.path().join(
             request
                 .cwd
                 .strip_prefix(project)
                 .expect("validated workspace"),
-        )
+        );
+        std::fs::create_dir_all(&cwd)
+            .map_err(|error| Error::io("hosted working directory", &error))?;
+        cwd
     } else {
         state
     };
@@ -240,12 +263,14 @@ fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    restrict_network(&mut command, request.offline);
     if let (Some(project), Some(stage)) = (&request.project, &stage) {
-        command.env(crate::node_relay::STAGE, stage.path());
+        command
+            .env(crate::node_relay::STAGE, stage.path())
+            .env(crate::node_relay::PROJECT, project);
         if let Some(scratch) = &request.scratch {
             command
                 .env(crate::node_relay::LOCATOR, "fd:4")
-                .env(crate::node_relay::PROJECT, project)
                 .env(crate::node_relay::WORK, scratch);
         }
     }
@@ -267,13 +292,14 @@ fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error
         }
     };
     drop(command);
+    let control = stream.try_clone().map_err(transport)?;
     let stream = Arc::new(Mutex::new(stream));
     let status = std::thread::scope(|scope| {
         let stdout = child.stdout.take().expect("worker stdout pipe");
         let stderr = child.stderr.take().expect("worker stderr pipe");
         scope.spawn(|| relay_output(stdout, &stream, 1));
         scope.spawn(|| relay_output(stderr, &stream, 2));
-        child.wait()
+        signals::wait(&mut child, control)
     })
     .map_err(transport)?;
     let code = status
@@ -295,17 +321,31 @@ fn authorized_invocation(request: &Invocation) -> bool {
         return false;
     }
     if Invoker::from_value(Some(request.invoker.clone().into())).is_err()
-        || !request.cwd.is_absolute()
+        || !absolute_without_parents(&request.cwd)
     {
         return false;
     }
     match (&request.project, &request.scratch) {
         (Some(root), Some(scratch)) if authored(verb) => {
-            request.cwd.starts_with(root) && snapshot::check_scratch(root, scratch)
+            absolute_without_parents(root)
+                && request.cwd.starts_with(root)
+                && snapshot::check_scratch(root, scratch)
         }
-        (Some(root), None) if verb == "call" => root.is_absolute() && request.cwd.starts_with(root),
+        (Some(root), None) if verb == "call" => {
+            absolute_without_parents(root) && request.cwd.starts_with(root)
+        }
         (None, None) => !needs_project(verb),
         _ => false,
+    }
+}
+
+fn absolute_without_parents(path: &Path) -> bool {
+    path.is_absolute() && !path.components().any(|part| part == Component::ParentDir)
+}
+
+fn restrict_network(command: &mut Command, offline: bool) {
+    if offline {
+        command.env(NETWORK_VARIABLE, "off");
     }
 }
 
@@ -362,4 +402,30 @@ pub(crate) fn read_frame(input: &mut impl Read, limit: usize) -> io::Result<(u8,
     let mut data = vec![0; size];
     input.read_exact(&mut data)?;
     Ok((header[0], data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relayed_offline_flag_only_narrows_the_supervisors_transport_policy() {
+        for (host, caller, expected) in [
+            ("on", "on", "on"),
+            ("on", " OFF ", "off"),
+            ("off", "on", "off"),
+            ("off", "off", "off"),
+        ] {
+            let mut command = Command::new("grida-fx");
+            command.env(NETWORK_VARIABLE, host);
+            let network = Network::from_env(&|_| Some(caller.to_owned()));
+            restrict_network(&mut command, network == Network::Off);
+            let network = command
+                .get_envs()
+                .find(|(name, _)| *name == NETWORK_VARIABLE)
+                .and_then(|(_, value)| value)
+                .and_then(|value| value.to_str());
+            assert_eq!(network, Some(expected));
+        }
+    }
 }

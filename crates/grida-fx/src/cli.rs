@@ -865,6 +865,15 @@ pub fn main(argv: Vec<OsString>) -> ExitCode {
             return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
         }
     };
+    #[cfg(unix)]
+    let attachment = attachment.and_then(|(locator, token)| {
+        if local_discovery(&cli.verb) {
+            crate::attached::close_caller_descriptor(&locator);
+            None
+        } else {
+            Some((locator, token))
+        }
+    });
     crate::interrupt::install();
     if matches!(
         cli.verb,
@@ -905,6 +914,33 @@ fn parse(argv: Vec<OsString>, invoker: Invoker) -> Result<Cli, clap::Error> {
     let mut command = Cli::command().bin_name(invoker.command());
     let matches = command.try_get_matches_from_mut(argv)?;
     Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut command))
+}
+
+#[cfg(unix)]
+pub(crate) fn caller_discovery(argv: &[OsString]) -> bool {
+    let Ok(invoker) = Invoker::from_value(std::env::var_os(invoker::VARIABLE)) else {
+        return false;
+    };
+    let (args, _) = split_plan_args(argv);
+    match parse(args, invoker) {
+        Ok(cli) => local_discovery(&cli.verb),
+        Err(error) => matches!(
+            error.kind(),
+            clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+        ),
+    }
+}
+
+#[cfg(unix)]
+fn local_discovery(verb: &Verb) -> bool {
+    matches!(
+        verb,
+        Verb::Schema(_)
+            | Verb::Init(InitArgs {
+                list_templates: true,
+                ..
+            })
+    )
 }
 
 /// The stack a verb runs on. Reserved, not committed: pages are touched only as deep as the

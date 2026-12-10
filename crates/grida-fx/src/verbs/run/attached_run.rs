@@ -121,6 +121,15 @@ pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result
             print_line(&render::render(&plan, &planner));
             return Ok(1);
         }
+        if !destinations.is_empty()
+            || plan.expansion.outputs.iter().any(|(name, value)| {
+                value.contains_pending()
+                    || value.contains_view()
+                    || !grida_fx_runtime::folder::output_files(name, value).is_empty()
+            })
+        {
+            session.require_publisher()?;
+        }
         let graph_digest = output::plan_digest(&plan, &planner)
             .ok_or_else(|| Error::plan("the workflow has no resolved plan identity"))?;
         let plan_id = crate::verbs::planning::approval_plan_id(session, &plan, &planner)

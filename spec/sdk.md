@@ -188,6 +188,9 @@ forecast, available ceiling and operation kind. The application journals the
 ID before returning `{ maxUsd }` or null. `onAccepted(receipt)` observes durable
 acceptance. `deliver({ id, outputs })` receives verified named local files and
 any requested destinations, and returns caller-visible paths by output name.
+Configure it when relaying commands that produce file outputs. FX checks that
+the publisher is present before approval and keeps forecasts and workflows
+with known file-free outputs available.
 
 `authorizeFiles(transfer)` receives the accepted operation ID, concrete
 capability and route, call key, and the verified files proposed for that
