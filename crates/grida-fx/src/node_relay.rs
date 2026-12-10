@@ -187,11 +187,24 @@ fn proxy() -> io::Result<()> {
     let mut input = output.try_clone()?;
     std::thread::spawn(move || {
         let mut stdin = unsafe { File::from_raw_fd(libc::STDIN_FILENO) };
-        let _ = io::copy(&mut stdin, &mut input);
+        let _ = copy_stream(&mut stdin, &mut input);
         let _ = input.shutdown(Shutdown::Write);
     });
     let mut stdout = unsafe { File::from_raw_fd(libc::STDOUT_FILENO) };
-    io::copy(&mut output, &mut stdout).map(|_| ())
+    copy_stream(&mut output, &mut stdout)
+}
+
+fn copy_stream(source: &mut impl Read, destination: &mut impl Write) -> io::Result<()> {
+    // The protocol needs short messages to reach the other side before either peer closes.
+    // Linux's socket-to-pipe fast path in io::copy can leave a reply waiting on that close.
+    let mut bytes = [0; 8192];
+    loop {
+        let count = source.read(&mut bytes)?;
+        if count == 0 {
+            return Ok(());
+        }
+        destination.write_all(&bytes[..count])?;
+    }
 }
 
 /// Waits for trusted node launches and spawns the interpreters in this process's sandbox.
@@ -344,4 +357,28 @@ async fn run_node(request: Launch, socket: UnixStream, cancel: Cancel) -> io::Re
     }
     let _ = tokio::time::timeout(Duration::from_secs(1), errors).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protocol_reply_reaches_the_pipe_while_the_socket_is_open() {
+        let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+        let (mut reader, mut writer) = io::pipe().unwrap();
+        let relay = std::thread::spawn(move || copy_stream(&mut receiver, &mut writer));
+        sender.write_all(b"initialize reply").unwrap();
+        let (read, received) = std::sync::mpsc::channel();
+        let reading = std::thread::spawn(move || {
+            let mut reply = [0; 16];
+            reader.read_exact(&mut reply).unwrap();
+            let _ = read.send(reply);
+        });
+        let before_close = received.recv_timeout(Duration::from_secs(3));
+        drop(sender);
+        relay.join().unwrap().unwrap();
+        reading.join().unwrap();
+        assert_eq!(&before_close.unwrap(), b"initialize reply");
+    }
 }

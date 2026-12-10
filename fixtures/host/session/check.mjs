@@ -157,7 +157,7 @@ function start(args, { cwd, extraEnv = {}, stdio = ["ignore", "pipe", "pipe"] })
     setTimeout(30_000, undefined, { signal: deadline.signal, ref: false }).then(() => {
       if (!deadline.signal.aborted) {
         child.kill("SIGKILL");
-        throw new Error("the synthetic CLI launcher did not finish");
+        throw new Error(`the synthetic CLI launcher did not finish\n${Buffer.concat(stdout)}${Buffer.concat(stderr)}`);
       }
     }),
   ]).then(([status, signal]) => ({
