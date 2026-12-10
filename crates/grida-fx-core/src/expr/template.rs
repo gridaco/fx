@@ -17,7 +17,7 @@ use super::lexer::is_space;
 use super::parser::parse;
 use super::{Expr, ExprError};
 use crate::text::py_repr_str;
-use crate::val::{Pending, Val};
+use crate::val::{Pending, PendingKind, Val};
 
 /// One part of a template.
 #[derive(Debug, Clone, PartialEq)]
@@ -132,9 +132,9 @@ fn join_parts<S: Scope + ?Sized>(scope: &mut S, values: Vec<Val>) -> Result<Val,
         finished.push(finish(scope, value)?);
     }
     if finished.iter().any(Val::contains_pending) {
-        return Ok(Val::Pending(Box::new(Pending::derive_all(
-            "text", &finished,
-        )?)));
+        let mut pending = Pending::derive_all("text", &finished)?;
+        pending.kind = Some(PendingKind::Text);
+        return Ok(Val::Pending(Box::new(pending)));
     }
     if let Some(id) = finished.iter().find_map(Val::first_failed) {
         return Ok(Val::Failed(id.to_string()));

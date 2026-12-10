@@ -438,6 +438,15 @@ impl Session {
         Ok(())
     }
 
+    pub fn require_explicit_publisher(&self) -> Result<(), Error> {
+        if !self.delivery_available {
+            return Err(Error::usage(
+                "an explicit output destination needs a host delivery callback",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn authorize(
         &self,
         kind: &str,
@@ -607,17 +616,26 @@ impl Session {
                 "the FX host did not deliver every recorded output",
             ));
         }
-        if let Some(cwd) = &self.caller_cwd
-            && paths.values().any(|path| {
-                let path = cwd.join(path);
-                path.canonicalize()
-                    .unwrap_or(path)
-                    .starts_with(&self.directory)
-            })
-        {
-            return Err(Error::usage(
-                "the FX host returned a private delivery path to a confined caller",
-            ));
+        if let Some(cwd) = &self.caller_cwd {
+            let unavailable = || Error::usage("the FX host returned an unavailable delivery path");
+            for output in &outputs {
+                let name = output["name"].as_str().ok_or_else(unavailable)?;
+                let path = cwd.join(paths.get(name).ok_or_else(unavailable)?);
+                let resolved = path.canonicalize().map_err(|_| unavailable())?;
+                if resolved.starts_with(&self.directory) {
+                    return Err(Error::usage(
+                        "the FX host returned a private delivery path to a confined caller",
+                    ));
+                }
+                let artifact = &output["reference"]["artifact"];
+                let digest = artifact["digest"].as_str().ok_or_else(unavailable)?;
+                let size = artifact["size"].as_u64().ok_or_else(unavailable)?;
+                if !crate::node_relay::verify_publication(path, digest.to_owned(), size) {
+                    return Err(Error::usage(
+                        "the FX caller could not verify the delivered file",
+                    ));
+                }
+            }
         }
         Ok(paths)
     }

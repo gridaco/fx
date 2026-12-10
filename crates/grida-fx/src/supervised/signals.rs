@@ -5,19 +5,27 @@ use std::io;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, ExitStatus};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::oneshot;
 
 const INTERRUPT: u8 = 4;
+pub(super) const START: u8 = 7;
 
-pub(super) struct Relay(oneshot::Sender<UnixStream>);
+enum Phase {
+    Preparing(Option<UnixStream>),
+    Cancelled,
+    Forwarding(UnixStream),
+    Finished,
+}
+
+pub(super) struct Relay(Arc<Mutex<Phase>>);
 
 impl Relay {
     pub(super) fn listen() -> io::Result<Self> {
         let (ready, installed) = mpsc::sync_channel(1);
-        let (attach, channel) = oneshot::channel();
+        let phase = Arc::new(Mutex::new(Phase::Preparing(None)));
+        let listening = Arc::clone(&phase);
         std::thread::Builder::new()
             .name("grida-fx-relay-signals".into())
             .spawn(move || {
@@ -45,34 +53,84 @@ impl Relay {
                     return;
                 }
                 runtime.block_on(async move {
-                    // Do not interleave signal frames with the initial request or project data.
-                    let Ok(mut stream) = channel.await else {
-                        return;
-                    };
                     loop {
                         let kind = tokio::select! {
                             Some(()) = interrupt.recv() => 0,
                             Some(()) = terminate.recv() => 1,
                             else => break,
                         };
-                        if super::write_frame(&mut stream, INTERRUPT, &[kind]).is_err() {
-                            break;
+                        let mut phase = listening.lock().expect("relay signal state");
+                        match &mut *phase {
+                            Phase::Preparing(stream) => {
+                                if let Some(stream) = stream {
+                                    let _ = stream.shutdown(Shutdown::Both);
+                                }
+                                *phase = Phase::Cancelled;
+                                break;
+                            }
+                            Phase::Forwarding(stream) => {
+                                if super::write_frame(stream, INTERRUPT, &[kind]).is_err() {
+                                    break;
+                                }
+                            }
+                            Phase::Cancelled | Phase::Finished => break,
                         }
                     }
                 });
             })?;
         installed.recv().map_err(io::Error::other)??;
-        Ok(Self(attach))
+        Ok(Self(phase))
     }
 
-    /// Enable forwarding after the request and its snapshot have been sent.
-    pub(super) fn forward(self, stream: &UnixStream) -> io::Result<()> {
-        let writer = stream.try_clone()?;
-        writer.set_write_timeout(Some(Duration::from_secs(2)))?;
-        self.0
-            .send(writer)
-            .map_err(|_| io::Error::other("cannot listen for operator interrupts"))
+    pub(super) fn preparing(&self, stream: &UnixStream) -> io::Result<()> {
+        let mut phase = self.0.lock().expect("relay signal state");
+        let Phase::Preparing(control) = &mut *phase else {
+            return Err(cancelled());
+        };
+        *control = Some(stream.try_clone()?);
+        Ok(())
     }
+
+    pub(super) fn check(&self) -> io::Result<()> {
+        if self.cancelled() {
+            Err(cancelled())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn cancelled(&self) -> bool {
+        matches!(
+            *self.0.lock().expect("relay signal state"),
+            Phase::Cancelled
+        )
+    }
+
+    /// Commit the request only when preparation finished without cancellation.
+    pub(super) fn start(&self, stream: &mut UnixStream) -> io::Result<()> {
+        let mut phase = self.0.lock().expect("relay signal state");
+        let Phase::Preparing(Some(writer)) = &*phase else {
+            return Err(cancelled());
+        };
+        let writer = writer.try_clone()?;
+        writer.set_write_timeout(Some(Duration::from_secs(2)))?;
+        super::write_frame(stream, START, &[])?;
+        *phase = Phase::Forwarding(writer);
+        Ok(())
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        *self.0.lock().expect("relay signal state") = Phase::Finished;
+    }
+}
+
+fn cancelled() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Interrupted,
+        "hosted command interrupted before dispatch",
+    )
 }
 
 pub(super) fn wait(child: &mut Child, control: UnixStream) -> io::Result<ExitStatus> {

@@ -110,7 +110,7 @@ errors use stderr and exit 2. The document always includes:
 | `capability`, `route` | The capability and its resolved concrete route, or `null` for an unresolved route |
 | `cache` | `step` for a result cache hit, `call` for a call cache hit, `miss` for uncached execution, or `null` when no completed cache evidence is available |
 | `run`, `invocation_id` | The run folder and invocation ID, each `null` when unavailable |
-| `artifact`, `output` | The saved run artifact and the final output path, each `null` when unavailable. In standalone calls without `--out`, `output` is the same path as `artifact`. If delivery fails, the saved artifact path is still reported. |
+| `artifact`, `output` | The saved run artifact's path or label and the readable delivered path, each `null` when unavailable. In standalone calls without `--out`, `output` is the same path as `artifact`. If delivery fails, FX still reports the saved artifact. |
 | `charged_usd`, `ceiling_usd` | The booked amount and applicable ceiling in USD, each `null` when unavailable |
 | `forecast` | `{low_usd, high_usd, unpriced_calls}` when planning produced a forecast, otherwise `null`. With unpriced calls, the overall bounds are `null` and `known_low_usd` and `known_high_usd` give the known subtotal. |
 | `media_kind`, `data` | If present, the saved media kind and, for video, `data.facts` with its probed width, height, duration in seconds and frame rate. |
@@ -121,6 +121,12 @@ Run and artifact paths are relative to the invocation's working directory when
 possible. A delivered output keeps the path the caller supplied. These paths
 are local command results, outside portable record fields. A dry run has plan
 facts and no run, invocation ID, artifact or output.
+
+In a relayed call, `artifact` is a receipt-relative label such as
+`OPERATION_ID/outputs/image.png`. The bytes remain in private FX state. Open
+`output` to read a successful delivery. When `output` is null following a
+delivery failure, the host can use the original operation ID to
+[deliver the saved artifact again](host.md#3-recovery-and-delivery).
 
 | Exit | Status | Meaning |
 |---|---|---|

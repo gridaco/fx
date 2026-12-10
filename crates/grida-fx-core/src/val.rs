@@ -154,6 +154,7 @@ pub struct Pending {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PendingKind {
+    Text,
     Outputs(IndexMap<&'static str, PendingFileKind>),
     Selection(PendingFileKind),
     File(PendingFileKind),
@@ -388,6 +389,15 @@ impl Val {
     /// Whether a view is anywhere inside.
     pub fn contains_view(&self) -> bool {
         self.any(&|v| matches!(v, Val::View(_)))
+    }
+
+    /// Whether this value may hold a file after it finishes evaluating.
+    pub fn may_contain_files(&self) -> bool {
+        self.any(&|value| match value {
+            Val::File(_) | Val::View(_) => true,
+            Val::Pending(pending) => pending.kind != Some(PendingKind::Text),
+            _ => false,
+        })
     }
 
     /// The union of the refs of every pending value inside (an instance's `waiting_on`).

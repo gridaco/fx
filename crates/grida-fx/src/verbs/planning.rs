@@ -21,6 +21,8 @@ use crate::print::{labelled, print_json, print_line};
 use grida_fx_core::Error;
 use grida_fx_core::docs::project::Project;
 use grida_fx_core::money::Usd;
+#[cfg(unix)]
+use grida_fx_core::plan::Estimate;
 use grida_fx_core::plan::{Plan, output, render};
 #[cfg(unix)]
 use grida_fx_core::project::{BoundRoutes, make_bound_planner};
@@ -225,7 +227,6 @@ pub(crate) fn approval_plan_id(
     plan: &Plan,
     planner: &Planner,
 ) -> Option<String> {
-    let graph = output::plan_digest(plan, planner)?;
     let deferred = !plan.expansion.pending.is_empty();
     let mut routes = BTreeMap::new();
     if deferred {
@@ -258,7 +259,18 @@ pub(crate) fn approval_plan_id(
             })
         })
         .collect();
-    let estimate = plan.estimate();
+    approval_id_from_facts(plan, planner, &facts, plan.estimate())
+}
+
+/// Hashes a resolved workflow and the route and forecast facts supplied at admission.
+#[cfg(unix)]
+pub(crate) fn approval_id_from_facts(
+    plan: &Plan,
+    planner: &Planner,
+    facts: &[Value],
+    estimate: Estimate,
+) -> Option<String> {
+    let graph = output::plan_digest(plan, planner)?;
     let step_routes: BTreeMap<_, Vec<_>> = plan
         .expansion
         .ordered()
@@ -273,12 +285,7 @@ pub(crate) fn approval_plan_id(
             )
         })
         .collect();
-    let deferred_routing = deferred.then(|| {
-        serde_json::json!({
-            "route_defaults": planner.registry.route_defaults,
-            "provider_preferences": planner.registry.provider_preferences,
-        })
-    });
+    let deferred_routing = (!plan.expansion.pending.is_empty()).then(|| workflow_routing(planner));
     Some(grida_fx_core::value::digest(&serde_json::json!({
         "kind": "fx-host-workflow-approval-v1",
         "graph": graph,
@@ -288,6 +295,15 @@ pub(crate) fn approval_plan_id(
         "defaulted_file_inputs": crate::verbs::repeat::defaulted_file_inputs_digest(planner),
         "forecast": [estimate.low.0, estimate.high.0, estimate.unpriced_calls],
     })))
+}
+
+/// Effective selector and provider preferences shared by approval and recovery.
+#[cfg(unix)]
+pub(crate) fn workflow_routing(planner: &Planner) -> Value {
+    serde_json::json!({
+        "route_defaults": planner.registry.route_defaults,
+        "provider_preferences": planner.registry.provider_preferences,
+    })
 }
 
 /// The request of a planning verb's arguments.

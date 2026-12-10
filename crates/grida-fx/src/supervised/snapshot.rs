@@ -19,6 +19,16 @@ const FILE_BYTES: u8 = 5;
 const END: u8 = 6;
 const SCRATCH: &str = ".fx-node-";
 
+pub fn declares_project(root: &Path, inline: bool) -> bool {
+    let path = root.join(PROJECT_FILE);
+    if inline {
+        path.symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file() || metadata.is_symlink())
+    } else {
+        path.is_file()
+    }
+}
+
 pub fn scratch(root: &Path) -> io::Result<TempDir> {
     tempfile::Builder::new().prefix(SCRATCH).tempdir_in(root)
 }
@@ -33,17 +43,23 @@ pub fn check_scratch(project: &Path, scratch: &Path) -> bool {
         && scratch.is_dir()
 }
 
-pub fn send(root: &Path, target: &mut impl Write) -> io::Result<()> {
+pub fn send(
+    root: &Path,
+    target: &mut impl Write,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
     let mut pending = vec![(root.to_path_buf(), 0)];
     let mut count = 0;
     let mut total = 0;
     while let Some((folder, depth)) = pending.pop() {
+        check()?;
         if depth > DEPTH_LIMIT {
             return Err(io::Error::other(
                 "the hosted project has too many nested folders",
             ));
         }
         for entry in fs::read_dir(folder)? {
+            check()?;
             let entry = entry?;
             let Some(name) = entry
                 .file_name()
@@ -69,7 +85,7 @@ pub fn send(root: &Path, target: &mut impl Write) -> io::Result<()> {
             if !safe_relative(relative) {
                 return Err(io::Error::other(format!("invalid project filename {name}")));
             }
-            let bytes = file_bytes(&path)?;
+            let bytes = file_bytes(&path, check)?;
             count += 1;
             total += bytes.len();
             budget(count, total, bytes.len())?;
@@ -77,25 +93,43 @@ pub fn send(root: &Path, target: &mut impl Write) -> io::Result<()> {
             write_frame(target, FILE_BYTES, &bytes)?;
         }
     }
+    check()?;
     write_frame(target, END, &[])
 }
 
 /// Inline generation accepts scalar CLI inputs. Its only project files are the
 /// declaration, the lock used by the planner and the declared route tables.
-pub fn send_call(root: &Path, target: &mut impl Write) -> io::Result<()> {
-    let config = optional_call_file(root, Path::new(PROJECT_FILE))?;
+pub fn send_call(
+    root: &Path,
+    target: &mut impl Write,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    check()?;
+    let config = optional_call_file(root, Path::new(PROJECT_FILE), check)?;
     let mut total = 0;
     let mut count = 0;
     let mut paths = BTreeSet::from([PathBuf::from(LOCK_FILE)]);
     if let Some(bytes) = config {
-        paths.extend(call_route_paths(root, &bytes));
+        let (table_files, directories) = call_route_paths(&bytes)?;
+        for directory in directories {
+            check()?;
+            if !root.join(directory).symlink_metadata()?.is_dir() {
+                return Err(invalid_route_path());
+            }
+        }
+        paths.extend(
+            table_files
+                .into_iter()
+                .filter(|path| path != Path::new(PROJECT_FILE)),
+        );
         total = bytes.len();
         count = 1;
         write_frame(target, FILE_NAME, PROJECT_FILE.as_bytes())?;
         write_frame(target, FILE_BYTES, &bytes)?;
     }
     for path in paths {
-        if let Some(bytes) = optional_call_file(root, &path)? {
+        check()?;
+        if let Some(bytes) = optional_call_file(root, &path, check)? {
             count += 1;
             total += bytes.len();
             budget(count, total, bytes.len())?;
@@ -104,45 +138,86 @@ pub fn send_call(root: &Path, target: &mut impl Write) -> io::Result<()> {
             write_frame(target, FILE_BYTES, &bytes)?;
         }
     }
+    check()?;
     write_frame(target, END, &[])
 }
 
-fn optional_call_file(root: &Path, relative: &Path) -> io::Result<Option<Vec<u8>>> {
+fn optional_call_file(
+    root: &Path,
+    relative: &Path,
+    check: &dyn Fn() -> io::Result<()>,
+) -> io::Result<Option<Vec<u8>>> {
     let path = root.join(relative);
-    match path.canonicalize() {
-        Ok(canonical) if canonical == path && path.is_file() => file_bytes(&path).map(Some),
-        Ok(_) => Ok(None),
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() && path.canonicalize()? == path => {
+            file_bytes(&path, check).map(Some)
+        }
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "hosted project file {} must be a regular file without links",
+                relative.display()
+            ),
+        )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-fn call_route_paths(root: &Path, bytes: &[u8]) -> BTreeSet<PathBuf> {
+/// Keep the directories traversed by the original spelling, even if a later
+/// parent component cancels them. The worker can then use the unchanged YAML.
+fn call_route_paths(bytes: &[u8]) -> io::Result<(BTreeSet<PathBuf>, BTreeSet<PathBuf>)> {
+    let mut files = BTreeSet::new();
+    let mut directories = BTreeSet::new();
     let Ok(document) = grida_fx_core::yaml::load(bytes, PROJECT_FILE) else {
-        return BTreeSet::new();
+        return Ok((files, directories));
     };
-    document["route_tables"]
+    for table in document["route_tables"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|table| {
-            let path = Path::new(table.as_str()?);
-            let relative = if path.is_absolute() {
-                path.strip_prefix(root).ok()?
-            } else {
-                path
-            };
-            let path: PathBuf = relative
-                .components()
-                .filter(|part| *part != Component::CurDir)
-                .collect();
-            (safe_relative(&path) && path != Path::new(PROJECT_FILE)).then_some(path)
-        })
-        .collect()
+        .filter_map(|table| table.as_str())
+    {
+        if table.len() > NAME_LIMIT {
+            return Err(invalid_route_path());
+        }
+        let mut path = PathBuf::new();
+        let mut parts = Path::new(table).components().peekable();
+        while let Some(part) = parts.next() {
+            match part {
+                Component::Normal(name) if name.to_str().is_some_and(|name| !excluded(name)) => {
+                    path.push(name);
+                    if !safe_relative(&path) {
+                        return Err(invalid_route_path());
+                    }
+                    if parts.peek().is_some() {
+                        directories.insert(path.clone());
+                        budget(files.len() + directories.len(), 0, 0)?;
+                    }
+                }
+                Component::CurDir => {}
+                Component::ParentDir if path.pop() => {}
+                _ => return Err(invalid_route_path()),
+            }
+        }
+        if !safe_relative(&path) {
+            return Err(invalid_route_path());
+        }
+        files.insert(path);
+        budget(files.len() + directories.len(), 0, 0)?;
+    }
+    Ok((files, directories))
 }
 
-fn file_bytes(path: &Path) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new()
+fn invalid_route_path() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "hosted route tables must use regular project-relative paths without links",
+    )
+}
+
+fn file_bytes(path: &Path, check: &dyn Fn() -> io::Result<()>) -> io::Result<Vec<u8>> {
+    let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
@@ -158,19 +233,29 @@ fn file_bytes(path: &Path) -> io::Result<Vec<u8>> {
         ));
     }
     let mut bytes = Vec::new();
-    file.take(FILE_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
-    budget(1, bytes.len(), bytes.len())?;
-    Ok(bytes)
+    let mut chunk = [0; 64 * 1024];
+    loop {
+        check()?;
+        let read = match file.read(&mut chunk) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if read == 0 {
+            return Ok(bytes);
+        }
+        budget(1, bytes.len() + read, bytes.len() + read)?;
+        bytes.extend_from_slice(&chunk[..read]);
+    }
 }
 
-pub fn receive(root: &Path, source: &mut impl Read, inline: Option<&Path>) -> io::Result<TempDir> {
+pub fn receive(root: &Path, source: &mut impl Read, inline: bool) -> io::Result<TempDir> {
     let stage = tempfile::Builder::new()
         .prefix(".fx-project-")
         .tempdir_in(root)?;
     let mut total = 0;
     let mut count = 0;
     let mut allowed =
-        inline.map(|_| BTreeSet::from([PathBuf::from(PROJECT_FILE), PathBuf::from(LOCK_FILE)]));
+        inline.then(|| BTreeSet::from([PathBuf::from(PROJECT_FILE), PathBuf::from(LOCK_FILE)]));
     loop {
         let (tag, name) = read_frame(source, NAME_LIMIT)?;
         if tag == END && name.is_empty() {
@@ -193,9 +278,17 @@ pub fn receive(root: &Path, source: &mut impl Read, inline: Option<&Path>) -> io
             return Err(io::Error::other("invalid hosted project file"));
         }
         if relative == Path::new(PROJECT_FILE)
-            && let Some((root, paths)) = inline.zip(allowed.as_mut())
+            && let Some(paths) = allowed.as_mut()
         {
-            paths.extend(call_route_paths(root, &bytes));
+            let (table_files, directories) = call_route_paths(&bytes)?;
+            paths.extend(
+                table_files
+                    .into_iter()
+                    .filter(|path| path != Path::new(PROJECT_FILE)),
+            );
+            for directory in directories {
+                fs::create_dir_all(stage.path().join(directory))?;
+            }
         }
         count += 1;
         total += bytes.len();
@@ -245,6 +338,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inline_snapshot_preserves_route_table_spelling_and_confines_paths() {
+        let caller = tempfile::tempdir().unwrap();
+        let root = caller.path().canonicalize().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let declaration = b"fx: project/v1\nroute_tables: [tables/../routes.yaml]\n";
+        let routes = b"fx: routes/v1\nroutes: []\n";
+        fs::write(root.join(PROJECT_FILE), declaration).unwrap();
+        fs::write(root.join("routes.yaml"), routes).unwrap();
+        fs::create_dir(root.join("tables")).unwrap();
+        let mut request = Vec::new();
+        send_call(&root, &mut request, &|| Ok(())).unwrap();
+        let stage = receive(state.path(), &mut request.as_slice(), true).unwrap();
+        assert_eq!(
+            fs::read(stage.path().join(PROJECT_FILE)).unwrap(),
+            declaration
+        );
+        assert_eq!(
+            fs::read(stage.path().join("tables/../routes.yaml")).unwrap(),
+            routes
+        );
+
+        fs::remove_dir(root.join("tables")).unwrap();
+        std::os::unix::fs::symlink(&root, root.join("tables")).unwrap();
+        assert!(send_call(&root, &mut Vec::new(), &|| Ok(())).is_err());
+
+        for table in [
+            "/workspace/routes.yaml",
+            "tables/../../routes.yaml",
+            ".fx/routes.yaml",
+        ] {
+            let declaration = format!("fx: project/v1\nroute_tables: [{table}]\n");
+            assert!(call_route_paths(declaration.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_dangling_project_declaration_cannot_fall_back_to_host_defaults() {
+        let caller = tempfile::tempdir().unwrap();
+        let root = caller.path();
+        std::os::unix::fs::symlink("missing.yaml", root.join(PROJECT_FILE)).unwrap();
+        assert!(declares_project(root, true));
+        let error = send_call(root, &mut Vec::new(), &|| Ok(())).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("must be a regular file without links")
+        );
+    }
+
+    #[test]
     fn inline_worker_rejects_undeclared_files_sent_over_the_relay() {
         let state = tempfile::tempdir().unwrap();
         let mut request = Vec::new();
@@ -254,12 +397,7 @@ mod tests {
         write_frame(&mut request, FILE_BYTES, b"not an inline input").unwrap();
         write_frame(&mut request, END, &[]).unwrap();
 
-        let error = receive(
-            state.path(),
-            &mut request.as_slice(),
-            Some(Path::new("/workspace")),
-        )
-        .unwrap_err();
+        let error = receive(state.path(), &mut request.as_slice(), true).unwrap_err();
         assert!(error.to_string().contains("inline call cannot stage"));
         assert!(fs::read_dir(state.path()).unwrap().next().is_none());
     }

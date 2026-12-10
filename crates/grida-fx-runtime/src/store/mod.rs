@@ -687,7 +687,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The SHA-256 (hex) and length of everything a reader yields, streamed.
-pub(crate) fn hash_reader(reader: &mut impl Read) -> io::Result<(String, u64)> {
+/// Returns the SHA-256 digest and byte count of the stream.
+pub fn hash_reader(reader: &mut impl Read) -> io::Result<(String, u64)> {
     let mut hasher = Sha256::new();
     let mut size = 0u64;
     let mut buffer = vec![0u8; CHUNK];

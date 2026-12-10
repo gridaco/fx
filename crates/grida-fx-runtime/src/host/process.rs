@@ -114,7 +114,7 @@ pub struct HostSpec {
     planning_root: Option<PathBuf>,
 }
 
-/// Evidence from the launcher that it ended the authored host's process group and reaped it.
+/// Evidence that the authored host never started or the launcher ended its group and reaped it.
 pub type RelayCleanup = Pin<Box<dyn Future<Output = bool> + Send>>;
 
 /// Starts a node host under the caller's execution restrictions.

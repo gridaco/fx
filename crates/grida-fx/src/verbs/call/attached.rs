@@ -118,7 +118,13 @@ pub(super) fn execute(
         report.status = "planned";
         return Ok(0);
     }
-    if let Err(error) = session.require_publisher() {
+    let publishing = session.require_publisher().and_then(|()| {
+        if destination.is_some() {
+            session.require_explicit_publisher()?;
+        }
+        Ok(())
+    });
+    if let Err(error) = publishing {
         report.failure(
             "refused",
             Some("delivery_required"),

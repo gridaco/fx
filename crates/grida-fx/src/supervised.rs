@@ -85,11 +85,29 @@ fn relay(args: &[OsString], path: Option<&str>) -> Result<u8, Error> {
     let invoker = Invoker::from_value(std::env::var_os(invoker::VARIABLE)).map_err(Error::usage)?;
     let _ = crate::attached::startup_locator();
     let signals = signals::Relay::listen().map_err(transport)?;
+    let result = relay_command(args, path, invoker, &signals);
+    if signals.cancelled() {
+        eprintln!(
+            "{}: interrupted before the hosted worker started",
+            invoker.command()
+        );
+        return Ok(130);
+    }
+    result
+}
+
+fn relay_command(
+    args: &[OsString],
+    path: Option<&str>,
+    invoker: Invoker,
+    signals: &signals::Relay,
+) -> Result<u8, Error> {
+    signals.check().map_err(transport)?;
     let cwd = std::env::current_dir().map_err(transport)?;
     let verb = args.get(1).and_then(|value| value.to_str()).unwrap_or("");
     let project = needs_project(verb).then(|| {
         cwd.ancestors()
-            .find(|path| path.join("fx.yaml").is_file())
+            .find(|path| snapshot::declares_project(path, verb == "call"))
             .unwrap_or(&cwd)
             .to_owned()
     });
@@ -136,17 +154,18 @@ fn relay(args: &[OsString], path: Option<&str>) -> Result<u8, Error> {
         calls
     };
     drop(nodes_for_worker);
+    signals.preparing(&stream).map_err(transport)?;
     let relay = std::thread::spawn(move || crate::node_relay::serve(nodes));
     write_frame(&mut stream, 0, &encoded).map_err(transport)?;
     if let Some(project) = &request.project {
         let sent = if verb == "call" {
-            snapshot::send_call(project, &mut stream)
+            snapshot::send_call(project, &mut stream, &|| signals.check())
         } else {
-            snapshot::send(project, &mut stream)
+            snapshot::send(project, &mut stream, &|| signals.check())
         };
         sent.map_err(|error| Error::input(format!("cannot prepare the hosted project: {error}")))?;
     }
-    signals.forward(&stream).map_err(transport)?;
+    signals.start(&mut stream).map_err(transport)?;
     let outcome = loop {
         let (tag, data) = read_frame(&mut stream, MAX_REQUEST).map_err(transport)?;
         match tag {
@@ -222,7 +241,7 @@ fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error
         .ok_or_else(|| Error::usage("the launcher did not configure private FX state"))?;
     let stage = match request.project.as_deref() {
         Some(project) if !project.starts_with(&state) && !state.starts_with(project) => {
-            let inline = (request.args[0] == "call").then_some(project);
+            let inline = request.args[0] == "call";
             match snapshot::receive(&state, &mut stream, inline) {
                 Ok(stage) => Some(stage),
                 Err(_) => {
@@ -240,6 +259,9 @@ fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error
         }
         None => None,
     };
+    if !matches!(read_frame(&mut stream, 0), Ok((signals::START, _))) {
+        return Ok(2);
+    }
     stream.set_read_timeout(None).map_err(transport)?;
     let cwd = if let (Some(project), Some(stage)) = (&request.project, &stage) {
         let cwd = stage.path().join(
@@ -260,6 +282,8 @@ fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error
         .current_dir(cwd)
         .env(invoker::VARIABLE, &request.invoker)
         .env(PROJECT_CWD, &request.cwd)
+        .env(crate::node_relay::LOCATOR, "fd:4")
+        .env_remove(crate::node_relay::WORK)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -269,9 +293,7 @@ fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error
             .env(crate::node_relay::STAGE, stage.path())
             .env(crate::node_relay::PROJECT, project);
         if let Some(scratch) = &request.scratch {
-            command
-                .env(crate::node_relay::LOCATOR, "fd:4")
-                .env(crate::node_relay::WORK, scratch);
+            command.env(crate::node_relay::WORK, scratch);
         }
     }
     let nodes = rights::duplicate(nodes.as_raw_fd(), 10).map_err(transport)?;

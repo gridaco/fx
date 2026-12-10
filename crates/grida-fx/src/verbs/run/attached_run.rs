@@ -8,7 +8,7 @@ use crate::print::{labelled, print_line};
 use crate::verbs::{event_name, read_log, run_catalog};
 use grida_fx_core::Error;
 use grida_fx_core::money::Usd;
-use grida_fx_core::plan::{output, render};
+use grida_fx_core::plan::{Estimate, output, render};
 use grida_fx_core::project::{
     BoundRoutes, PlanRequest, Target, make_bound_planner, workflow_record_target,
 };
@@ -22,6 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const KIND: &str = "workflow";
+const MISSING_DEFERRED_ROUTING: &str =
+    "the hosted workflow lacks its approved deferred routing settings";
+const CHANGED_DEFERRED_ROUTING: &str = "the hosted workflow plan changed; restore its original routing settings or start a new approved run";
 
 /// Private reconstruction data. The run record itself continues to carry only portable labels.
 #[derive(Deserialize, Serialize)]
@@ -38,12 +41,57 @@ struct SavedWorkflow {
     arguments: Vec<String>,
     project_routes: Vec<String>,
     graph_digest: String,
+    #[serde(default)]
+    deferred_routing_digest: Option<String>,
     defaulted_inputs_digest: Option<String>,
     workflow: String,
     routes: Vec<Value>,
     defaults: BTreeMap<String, String>,
     bindings: BTreeMap<String, BTreeMap<String, String>>,
     destinations: BTreeMap<String, PathBuf>,
+}
+
+/// The facts used to reconstruct a receipt written before it had a separate routing digest.
+struct LegacyApproval {
+    routes: Vec<Value>,
+    forecast: Estimate,
+}
+
+impl LegacyApproval {
+    fn from_record(saved: &SavedWorkflow, graph: &Value) -> Option<Self> {
+        let mut routes = BTreeMap::new();
+        for route in &saved.routes {
+            let capability = route["capability"].as_str()?;
+            let selector = route["route"].as_str()?;
+            let binding = saved.bindings.get(capability)?.get(selector)?;
+            if routes
+                .insert(
+                    (capability, selector),
+                    json!({"route": route, "binding": binding}),
+                )
+                .is_some()
+            {
+                return None;
+            }
+        }
+        let estimate = &graph["estimate"];
+        let unpriced_calls = estimate
+            .get("unpriced_calls")
+            .map_or(Some(0), Value::as_u64)?;
+        let (low, high) = if unpriced_calls == 0 {
+            ("low_usd", "high_usd")
+        } else {
+            ("known_low_usd", "known_high_usd")
+        };
+        Some(Self {
+            routes: routes.into_values().collect(),
+            forecast: Estimate {
+                low: Usd::from_value(&estimate[low]).ok()?,
+                high: Usd::from_value(&estimate[high]).ok()?,
+                unpriced_calls,
+            },
+        })
+    }
 }
 
 pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result<u8, Error> {
@@ -121,13 +169,7 @@ pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result
             print_line(&render::render(&plan, &planner));
             return Ok(1);
         }
-        if !destinations.is_empty()
-            || plan.expansion.outputs.iter().any(|(name, value)| {
-                value.contains_pending()
-                    || value.contains_view()
-                    || !grida_fx_runtime::folder::output_files(name, value).is_empty()
-            })
-        {
+        if !destinations.is_empty() || plan.expansion.outputs.values().any(Val::may_contain_files) {
             session.require_publisher()?;
         }
         let graph_digest = output::plan_digest(&plan, &planner)
@@ -184,6 +226,9 @@ pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result
                 .map(|path| mapped_argument(path, crate::node_relay::caller_path))
                 .collect::<Result<_, _>>()?,
             graph_digest,
+            deferred_routing_digest: (!plan.expansion.pending.is_empty()).then(|| {
+                grida_fx_core::value::digest(&crate::verbs::planning::workflow_routing(&planner))
+            }),
             defaulted_inputs_digest: crate::verbs::repeat::defaulted_file_inputs_digest(&planner),
             workflow: workflow.clone(),
             routes: bound
@@ -427,6 +472,19 @@ fn run_saved(
     }
     let mut saved: SavedWorkflow = serde_json::from_value(receipt.recovery.clone())
         .map_err(|_| Error::usage("the hosted workflow lacks its original execution context"))?;
+    let mut legacy_approval = None;
+    if saved.deferred_routing_digest.is_none() {
+        let graph = crate::verbs::read_plan(&receipt.run, &receipt.id)?;
+        let repeats = graph["pending"]
+            .as_array()
+            .ok_or_else(|| Error::plan(MISSING_DEFERRED_ROUTING))?;
+        if !repeats.is_empty() {
+            legacy_approval = Some(
+                LegacyApproval::from_record(&saved, &graph)
+                    .ok_or_else(|| Error::plan(MISSING_DEFERRED_ROUTING))?,
+            );
+        }
+    }
     if let Some(workspace) = &saved.caller_workspace {
         if crate::node_relay::workspace_root() != Some(workspace) {
             return Err(Error::usage(
@@ -504,6 +562,12 @@ fn run_saved(
             "the hosted workflow no longer selects its original project",
         ));
     }
+    if let Some(digest) = &saved.deferred_routing_digest
+        && *digest
+            != grida_fx_core::value::digest(&crate::verbs::planning::workflow_routing(&planner))
+    {
+        return Err(Error::plan(CHANGED_DEFERRED_ROUTING));
+    }
     let runtime = crate::engine::runtime()?;
     let engine = crate::engine::engine_for(
         &runtime,
@@ -515,6 +579,12 @@ fn run_saved(
     )?;
     let recovered = (|| {
         let plan = crate::engine::plan(&engine, &mut planner, &mut host)?;
+        if !plan.expansion.pending.is_empty()
+            && saved.deferred_routing_digest.is_none()
+            && legacy_approval.is_none()
+        {
+            return Err(Error::plan(MISSING_DEFERRED_ROUTING));
+        }
         if !plan.ok()
             || output::plan_digest(&plan, &planner).as_deref() != Some(&saved.graph_digest)
             || crate::verbs::repeat::defaulted_file_inputs_digest(&planner)
@@ -523,6 +593,18 @@ fn run_saved(
             return Err(Error::plan(
                 "the hosted workflow plan changed; restore the original workflow or start a new approved run",
             ));
+        }
+        if let Some(legacy) = &legacy_approval
+            && crate::verbs::planning::approval_id_from_facts(
+                &plan,
+                &planner,
+                &legacy.routes,
+                legacy.forecast,
+            )
+            .as_deref()
+                != Some(&receipt.plan_id)
+        {
+            return Err(Error::plan(CHANGED_DEFERRED_ROUTING));
         }
         let options = RunOptions {
             folder: receipt.run.clone(),

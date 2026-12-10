@@ -1,4 +1,4 @@
-//! Runs authored node hosts in the confined caller, using the existing node protocol.
+//! Runs authored node hosts and verifies delivered files inside the confined caller.
 
 use crate::supervised::rights;
 use grida_fx_core::{Error, host::Language};
@@ -25,9 +25,22 @@ pub const PROJECT: &str = "GRIDA_FX_NODE_RELAY_PROJECT";
 pub const WORK: &str = "GRIDA_FX_NODE_RELAY_WORK";
 const PROXY: &str = "host-node-proxy";
 const MAX_REQUEST: usize = 32 * 1024;
-const GROUP_REAPED: u8 = 1;
+
+#[derive(Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum CleanupAcknowledgement {
+    GroupReaped = 1,
+    NotStarted = 2,
+}
+
+impl CleanupAcknowledgement {
+    fn verifies(byte: u8) -> bool {
+        byte == Self::GroupReaped as u8 || byte == Self::NotStarted as u8
+    }
+}
 
 static RELAY: OnceLock<Launcher> = OnceLock::new();
+static CONTROL: OnceLock<Arc<Mutex<UnixStream>>> = OnceLock::new();
 static WORK_ROOT: OnceLock<PathBuf> = OnceLock::new();
 static WORKSPACE: OnceLock<Workspace> = OnceLock::new();
 
@@ -40,8 +53,23 @@ struct Launch {
     cwd: PathBuf,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Publication {
+    path: PathBuf,
+    digest: String,
+    size: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Request {
+    Launch(Launch),
+    Verify(Publication),
+}
+
 struct Broker {
-    control: Mutex<UnixStream>,
+    control: Arc<Mutex<UnixStream>>,
     workspace: Workspace,
     engine: PathBuf,
 }
@@ -56,7 +84,7 @@ pub fn initialize() -> Result<(), Error> {
     let Some(locator) = std::env::var_os(LOCATOR) else {
         return Ok(());
     };
-    let unavailable = || Error::usage("the authored workflow's caller relay is unavailable");
+    let unavailable = || Error::usage("the FX caller relay is unavailable");
     if locator != "fd:4" {
         return Err(unavailable());
     }
@@ -65,6 +93,13 @@ pub fn initialize() -> Result<(), Error> {
     socket
         .set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|_| unavailable())?;
+    let control = Arc::new(Mutex::new(socket));
+    CONTROL
+        .set(Arc::clone(&control))
+        .map_err(|_| unavailable())?;
+    if std::env::var_os(WORK).is_none() {
+        return Ok(());
+    }
     let directory = |name| {
         std::env::var_os(name)
             .map(PathBuf::from)
@@ -76,7 +111,7 @@ pub fn initialize() -> Result<(), Error> {
         project: directory(PROJECT)?,
     };
     let broker = Broker {
-        control: Mutex::new(socket),
+        control,
         workspace: workspace.clone(),
         engine: std::env::current_exe().map_err(|_| unavailable())?,
     };
@@ -87,6 +122,35 @@ pub fn initialize() -> Result<(), Error> {
 
 pub fn launcher() -> Option<Launcher> {
     RELAY.get().cloned()
+}
+
+/// Confirms the publisher's file from the caller's sandbox without returning any file bytes.
+pub fn verify_publication(path: PathBuf, digest: String, size: u64) -> bool {
+    let Some(control) = CONTROL.get() else {
+        return false;
+    };
+    let checked = (|| {
+        let (mut verifier, acknowledgement) = UnixStream::pair()?;
+        verifier.set_read_timeout(Some(Duration::from_secs(30)))?;
+        {
+            let mut control = control
+                .lock()
+                .map_err(|_| io::Error::other("caller relay closed"))?;
+            // Keep the same descriptor framing as node launches. A verification needs only
+            // the acknowledgement stream and releases its unused clone in the caller.
+            let fd = acknowledgement.as_raw_fd();
+            rights::send(&control, &[fd, fd])?;
+            write_request(
+                &mut control,
+                &Request::Verify(Publication { path, digest, size }),
+            )?;
+        }
+        drop(acknowledgement);
+        let mut result = [0];
+        verifier.read_exact(&mut result)?;
+        Ok::<_, io::Error>(result == [1])
+    })();
+    checked.unwrap_or(false)
 }
 
 pub fn work_root() -> Option<&'static Path> {
@@ -158,7 +222,7 @@ impl HostLauncher for Broker {
             .map_err(|_| "the authored workflow's caller relay disconnected".to_string())?;
         rights::send(&control, &[caller.as_raw_fd(), acknowledgement.as_raw_fd()])
             .map_err(unavailable)?;
-        write_request(&mut control, &request).map_err(unavailable)?;
+        write_request(&mut control, &Request::Launch(request)).map_err(unavailable)?;
         let mut command = Command::new(&self.engine);
         command
             .arg(PROXY)
@@ -175,7 +239,10 @@ impl HostLauncher for Broker {
         }
         let evidence = Box::pin(async move {
             match tokio::net::UnixStream::from_std(verifier) {
-                Ok(mut verifier) => matches!(verifier.read_u8().await, Ok(GROUP_REAPED)),
+                Ok(mut verifier) => verifier
+                    .read_u8()
+                    .await
+                    .is_ok_and(CleanupAcknowledgement::verifies),
                 Err(_) => false,
             }
         });
@@ -237,16 +304,26 @@ pub fn serve(mut control: UnixStream) -> io::Result<()> {
             let Some([socket, acknowledgement]) = descriptors else {
                 break;
             };
-            let request = read_request(&mut control)?;
+            let request = match read_request(&mut control)? {
+                Request::Launch(request) => request,
+                Request::Verify(publication) => {
+                    drop(socket);
+                    let mut acknowledgement = UnixStream::from(acknowledgement);
+                    std::thread::Builder::new().spawn(move || {
+                        let accepted = matches_publication(&publication).unwrap_or(false);
+                        let _ = acknowledgement.write_all(&[u8::from(accepted)]);
+                    })?;
+                    continue;
+                }
+            };
             let socket = UnixStream::from(socket);
-            socket.set_nonblocking(true)?;
             let mut acknowledgement = UnixStream::from(acknowledgement);
             let cancel = cancel.clone();
             let spawning = spawning.clone();
             children.retain(|child: &tokio::task::JoinHandle<()>| !child.is_finished());
             children.push(runtime.spawn(async move {
-                if run_node(request, socket, cancel, &spawning).await.is_ok() {
-                    let _ = acknowledgement.write_all(&[GROUP_REAPED]);
+                if let Ok(outcome) = run_node(request, socket, cancel, &spawning).await {
+                    let _ = acknowledgement.write_all(&[outcome as u8]);
                 }
             }));
         }
@@ -279,24 +356,41 @@ fn readable(control: &UnixStream) -> io::Result<()> {
     }
 }
 
-fn write_request(socket: &mut UnixStream, request: &Launch) -> io::Result<()> {
+fn matches_publication(publication: &Publication) -> io::Result<bool> {
+    use rustix::fs::{Mode, OFlags, open};
+    if !publication.path.is_absolute() || !grida_fx_core::value::is_digest(&publication.digest) {
+        return Ok(false);
+    }
+    let path = publication.path.canonicalize()?;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(open(path, flags, Mode::empty())?);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() != publication.size {
+        return Ok(false);
+    }
+    let (digest, size) =
+        grida_fx_runtime::store::hash_reader(&mut file.take(publication.size.saturating_add(1)))?;
+    Ok(digest == publication.digest && size == publication.size)
+}
+
+fn write_request(socket: &mut UnixStream, request: &Request) -> io::Result<()> {
     let bytes = serde_json::to_vec(request)?;
     if bytes.len() > MAX_REQUEST {
         return Err(io::Error::other(
-            "node launch request exceeds its size limit",
+            "caller relay request exceeds its size limit",
         ));
     }
     socket.write_all(&(bytes.len() as u32).to_le_bytes())?;
     socket.write_all(&bytes)
 }
 
-fn read_request(socket: &mut UnixStream) -> io::Result<Launch> {
+fn read_request(socket: &mut UnixStream) -> io::Result<Request> {
     let mut size = [0; 4];
     socket.read_exact(&mut size)?;
     let size = u32::from_le_bytes(size) as usize;
     if size > MAX_REQUEST {
         return Err(io::Error::other(
-            "node launch request exceeds its size limit",
+            "caller relay request exceeds its size limit",
         ));
     }
     let mut bytes = vec![0; size];
@@ -304,14 +398,7 @@ fn read_request(socket: &mut UnixStream) -> io::Result<Launch> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-#[allow(unsafe_code)]
-async fn run_node(
-    request: Launch,
-    socket: UnixStream,
-    cancel: Cancel,
-    spawning: &Mutex<()>,
-) -> io::Result<()> {
-    let (mut receive, mut send) = tokio::net::UnixStream::from_std(socket)?.into_split();
+fn start_node(request: Launch, spawning: &Mutex<()>) -> io::Result<tokio::process::Child> {
     let language = match request.language.as_str() {
         "python" => Language::Python,
         "typescript" => Language::TypeScript,
@@ -352,12 +439,30 @@ async fn run_node(
     {
         command.env("PYTHONSAFEPATH", "1");
     }
-    let mut child = {
-        let _spawning = spawning
-            .lock()
-            .map_err(|_| io::Error::other("the authored node relay is unavailable"))?;
-        command.spawn()?
+    let _spawning = spawning
+        .lock()
+        .map_err(|_| io::Error::other("the authored node relay is unavailable"))?;
+    command.spawn()
+}
+
+#[allow(unsafe_code)]
+async fn run_node(
+    request: Launch,
+    socket: UnixStream,
+    cancel: Cancel,
+    spawning: &Mutex<()>,
+) -> io::Result<CleanupAcknowledgement> {
+    let Ok(socket) = socket
+        .set_nonblocking(true)
+        .and_then(|()| tokio::net::UnixStream::from_std(socket))
+    else {
+        return Ok(CleanupAcknowledgement::NotStarted);
     };
+    let Ok(mut child) = start_node(request, spawning) else {
+        // Leaving the node-protocol stream unanswered preserves the startup failure.
+        return Ok(CleanupAcknowledgement::NotStarted);
+    };
+    let (mut receive, mut send) = socket.into_split();
     let pid = child.id();
     let mut input = child
         .stdin
@@ -414,13 +519,47 @@ async fn run_node(
     let _ = tokio::time::timeout(Duration::from_secs(1), errors).await;
     match signal_error {
         Some(error) if error.raw_os_error() != Some(libc::ESRCH) => Err(error),
-        _ => Ok(()),
+        _ => Ok(CleanupAcknowledgement::GroupReaped),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unstartable_nodes_proxy_closes_with_explicit_cleanup_evidence() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (mut control, relay) = UnixStream::pair().unwrap();
+        let relay = std::thread::spawn(move || serve(relay));
+        let (mut proxy, node) = UnixStream::pair().unwrap();
+        let (mut evidence, acknowledgement) = UnixStream::pair().unwrap();
+        let read_limit = Some(Duration::from_secs(3));
+        proxy.set_read_timeout(read_limit).unwrap();
+        evidence.set_read_timeout(read_limit).unwrap();
+        rights::send(&control, &[node.as_raw_fd(), acknowledgement.as_raw_fd()]).unwrap();
+        write_request(
+            &mut control,
+            &Request::Launch(Launch {
+                language: "python".into(),
+                project: workspace.path().into(),
+                planning: None,
+                cwd: workspace.path().join("missing-working-directory"),
+            }),
+        )
+        .unwrap();
+        drop((node, acknowledgement, control));
+
+        let mut byte = [0];
+        assert_eq!(
+            proxy.read(&mut byte).unwrap(),
+            0,
+            "the node never answered initialize"
+        );
+        evidence.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [CleanupAcknowledgement::NotStarted as u8]);
+        relay.join().unwrap().unwrap();
+    }
 
     #[test]
     fn protocol_reply_reaches_the_pipe_while_the_socket_is_open() {
