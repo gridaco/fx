@@ -5,6 +5,8 @@
 
 The second form uses an installed SDK/launcher with a local source build through
 GRIDA_FX_BIN. It does not need a release-shaped engine package.
+GRIDA_FX_NODE selects the Node 24+ application fixture runtime without changing
+the Node that runs the installed launcher from PATH.
 """
 
 from __future__ import annotations
@@ -27,6 +29,10 @@ def check(grida: Path, env: dict[str, str]) -> None:
     python = env.get("GRIDA_FX_PYTHON", sys.executable)
     if os.sep in python:
         python = os.path.abspath(python)
+    node = env.get("GRIDA_FX_NODE") or "node"
+    if os.sep in node:
+        node = os.path.abspath(node)
+        env = {**env, "GRIDA_FX_NODE": node}
     # Resolve the SDK through the installed prefix, including for authored local nodes.
     with tempfile.TemporaryDirectory(prefix="fx-host-session-", dir=grida.parents[2]) as folder:
         fixture = shutil.copytree(FIXTURE, Path(folder) / "fixture")
@@ -34,7 +40,7 @@ def check(grida: Path, env: dict[str, str]) -> None:
         media = ROOT / "fixtures" / "host" / "calls" / "media.py"
         subprocess.run([python, str(media), "make", str(fixture)], check=True)
         subprocess.run(
-            ["node", str(fixture / "check.mjs"), str(grida)],
+            [node, str(fixture / "check.mjs"), str(grida)],
             cwd=fixture,
             env={**env, "GRIDA_FX_PYTHON": python},
             check=True,
