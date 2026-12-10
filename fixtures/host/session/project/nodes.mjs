@@ -27,6 +27,7 @@ export const audit = node(
 function privateFileAudit() {
   const manifest = new URL("./protected-paths.json", import.meta.url);
   if (!existsSync(manifest)) return {};
+  console.error("authored file-protection probe ran");
   return { protected_files: probe(JSON.parse(readFileSync(manifest, "utf8"))) };
 }
 

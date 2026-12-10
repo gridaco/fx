@@ -128,25 +128,24 @@ fn relay(args: &[OsString], path: Option<&str>) -> Result<u8, Error> {
         snapshot::send(project, &mut stream)
             .map_err(|error| Error::input(format!("cannot prepare the hosted project: {error}")))?;
     }
-    let mut stdout = io::stdout().lock();
-    let mut stderr = io::stderr().lock();
     let outcome = loop {
         let (tag, data) = read_frame(&mut stream, MAX_REQUEST).map_err(transport)?;
         match tag {
-            1 => stdout
-                .write_all(&data)
-                .and_then(|()| stdout.flush())
-                .map_err(transport)?,
-            2 => stderr
-                .write_all(&data)
-                .and_then(|()| stderr.flush())
-                .map_err(transport)?,
+            1 => write_output(io::stdout().lock(), &data)?,
+            2 => write_output(io::stderr().lock(), &data)?,
             3 if data.len() == 1 => break data[0],
             _ => return Err(Error::usage("invalid FX host response")),
         }
     };
     let _ = relay.join();
     Ok(outcome)
+}
+
+fn write_output(mut output: impl Write, data: &[u8]) -> Result<(), Error> {
+    output
+        .write_all(data)
+        .and_then(|()| output.flush())
+        .map_err(transport)
 }
 
 fn broker() -> Result<u8, Error> {

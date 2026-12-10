@@ -776,7 +776,8 @@ wait "$fourth"
     });
     try {
       connection.close();
-      succeeded(await launched.result);
+      const completed = succeeded(await launched.result);
+      assert.match(completed.stderr, /authored file-protection probe ran/);
     } finally {
       connection.close();
     }

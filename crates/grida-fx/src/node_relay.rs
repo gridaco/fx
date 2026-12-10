@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 pub const LOCATOR: &str = "GRIDA_FX_NODE_RELAY";
@@ -272,7 +272,7 @@ async fn run_node(request: Launch, socket: UnixStream, cancel: Cancel) -> io::Re
         .current_dir(request.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true)
         .env_remove(crate::attached::VARIABLE)
@@ -299,6 +299,25 @@ async fn run_node(request: Launch, socket: UnixStream, cancel: Cancel) -> io::Re
         .stdout
         .take()
         .ok_or_else(|| io::Error::other("node output unavailable"))?;
+    // The Node host reopens descriptor 2 during startup. Linux cannot reopen a Unix
+    // socket through /proc/self/fd, so use an anonymous pipe even when the CLI's
+    // own stderr came from Node's socket-backed child-process stdio.
+    let mut errors = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("node error output unavailable"))?;
+    let errors = tokio::spawn(async move {
+        let mut buffer = [0; 4096];
+        while let Ok(count) = errors.read(&mut buffer).await {
+            if count == 0 {
+                break;
+            }
+            grida_fx_runtime::stderr::write_within(
+                &String::from_utf8_lossy(&buffer[..count]),
+                Duration::from_millis(100),
+            );
+        }
+    });
     let input = async {
         tokio::io::copy(&mut receive, &mut input).await?;
         input.shutdown().await
@@ -323,5 +342,6 @@ async fn run_node(request: Launch, socket: UnixStream, cancel: Cancel) -> io::Re
     if !output_finished {
         let _ = tokio::time::timeout(Duration::from_secs(1), output).await;
     }
+    let _ = tokio::time::timeout(Duration::from_secs(1), errors).await;
     Ok(())
 }
