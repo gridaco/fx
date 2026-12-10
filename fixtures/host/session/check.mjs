@@ -838,6 +838,7 @@ async function operatorInterrupt(grida, signal) {
     "run", "interrupt.yaml", "--live", "--name", "interrupt", "--no-view",
   ]);
   const pidsFile = join(cwd, "interrupt-pids.json");
+  const childReady = join(cwd, "interrupt-child.ready");
   const alive = (pid) => {
     const status = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
     if (status.error) throw status.error;
@@ -847,14 +848,15 @@ async function operatorInterrupt(grida, signal) {
   try {
     pids = await Promise.race([
       until(() => {
-        if (!existsSync(pidsFile)) return;
+        if (!existsSync(pidsFile) || !existsSync(childReady)) return;
         const bytes = readFileSync(pidsFile, "utf8");
         if (bytes.endsWith("]")) return JSON.parse(bytes);
       }, "the authored host did not start its child"),
       launched.result.then(({ stdout, stderr }) => { throw new Error(stdout + stderr); }),
     ]);
     assert.equal(pids.length, 2);
-    assert.ok(pids.every((pid) => Number.isInteger(pid) && pid > 1 && alive(pid)));
+    assert.ok(pids.every((pid) => Number.isInteger(pid) && pid > 1 && alive(pid)),
+      `authored host and child must be running before ${signal}: ${JSON.stringify(pids)}`);
     assert.ok(launched.child.kill(signal));
     const interrupted = await launched.result;
     assert.equal(interrupted.status, 130, `${interrupted.stdout}${interrupted.stderr}\nCLI ended as ${interrupted.signal ?? interrupted.status}`);
