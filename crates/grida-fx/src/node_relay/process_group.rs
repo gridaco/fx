@@ -171,7 +171,7 @@ fn only_terminated_members(group: Pid, deadline: Instant) -> io::Result<bool> {
             capacity,
         )
     };
-    if listed <= 0 || listed >= capacity || listed as usize % pid_size != 0 {
+    if listed <= 0 || listed >= capacity || !(listed as usize).is_multiple_of(pid_size) {
         return Ok(false);
     }
 
