@@ -1,5 +1,6 @@
 //! Versioned one-shot calls in a private application scope (spec/call.md).
 
+mod capability;
 mod native;
 
 use super::{Report, runner};
@@ -9,7 +10,9 @@ use grida_fx_core::host::NoHost;
 use grida_fx_core::money::Usd;
 use grida_fx_core::plan::{Estimate, output::plan_digest};
 use grida_fx_core::project::{ImageCall, make_host_image_call_planner};
-use grida_fx_core::providers::{BaseUrl, Declaration, DeclaredAdapter, LoadedAdapter};
+use grida_fx_core::providers::{
+    BaseUrl, Declaration, Declarations, DeclaredAdapter, LoadedAdapter,
+};
 use grida_fx_core::routes::{RouteTable, parse_route_id};
 use grida_fx_core::value::{digest, file_digest, is_digest, is_fresh_id};
 use grida_fx_protocol::CallKind;
@@ -88,6 +91,13 @@ struct Reservation {
     high_usd: Value,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredReservation {
+    Direct(capability::Reservation),
+    Image(Reservation),
+}
+
 #[derive(Serialize)]
 struct Accepted {
     kind: &'static str,
@@ -114,8 +124,14 @@ impl Reply {
 }
 
 pub fn run() -> Result<u8, Error> {
+    let input = read_bounded(io::stdin().lock(), REQUEST_LIMIT)
+        .ok()
+        .and_then(|bytes| grida_fx_core::value::parse_json(std::str::from_utf8(&bytes).ok()?).ok());
+    if let Some(input) = input.as_ref().filter(|input| input["version"] == 2) {
+        return Ok(capability::run(input.clone()));
+    }
     let mut reply = Reply::default();
-    if handle(&mut reply).is_err() {
+    if handle(input, &mut reply).is_err() {
         // A protocol or filesystem failure may mention a caller's inputs or its private paths.
         reply.report.failure(
             "error",
@@ -139,13 +155,8 @@ pub fn run() -> Result<u8, Error> {
     })
 }
 
-fn handle(reply: &mut Reply) -> Result<(), Error> {
-    let bytes = read_bounded(io::stdin().lock(), REQUEST_LIMIT)
-        .map_err(|_| Error::usage("invalid hosted call request"))?;
-    let input =
-        std::str::from_utf8(&bytes).map_err(|_| Error::usage("invalid hosted call request"))?;
-    let request: Request = grida_fx_core::value::parse_json(input)
-        .ok()
+fn handle(input: Option<Value>, reply: &mut Reply) -> Result<(), Error> {
+    let request: Request = input
         .and_then(|value| serde_json::from_value(value).ok())
         .ok_or_else(|| Error::usage("invalid hosted call request"))?;
     let cwd = super::working_directory()?;
@@ -199,7 +210,7 @@ fn handle(reply: &mut Reply) -> Result<(), Error> {
             reply.request_id = Some(request_id.clone());
             let authority = authority_digest(&authority)?;
             match reservation(&cwd, &request_id)? {
-                Some(binding) if binding.authority == authority => {
+                Some(StoredReservation::Image(binding)) if binding.authority == authority => {
                     observe(&cwd, &request_id, &binding, reply)
                 }
                 _ => {
@@ -398,7 +409,7 @@ fn execute(
                 single_attempt: true,
                 ..RunOptions::default()
             },
-            |ready| accept(&path, start.id, &run, ready),
+            |ready| accept(&path, start.id, &run, ready, ACCEPTED_KIND),
         );
         crate::interrupt::runner_ended();
         if matches!(outcome, Err(runner::RunError::Refused(_))) {
@@ -464,7 +475,7 @@ fn select(
     live: bool,
 ) -> Result<Result<SelectedRoute, RouteRefusal>, Error> {
     if let Some(id) = call.route.as_str() {
-        let Some(native) = native::Native::select(id, &engine::process_env)? else {
+        let Some(native) = native::Native::select(CAPABILITY, id, &engine::process_env)? else {
             return Ok(Err(UNSUPPORTED_ROUTE));
         };
         let Some(adapters) = native.adapters(live)? else {
@@ -523,17 +534,17 @@ fn route_and_adapter(
     {
         return Err(UNSUPPORTED_ROUTE);
     }
-    let loaded = LoadedAdapter {
-        version: Some(version),
-        capabilities: indexmap::IndexMap::from([(CAPABILITY.to_owned(), CallKind::Request)]),
-        source: Default::default(),
-        drift: None,
-    };
-    let adapter = DeclaredAdapter {
-        path: "host".into(),
-        attribute: "adapter".into(),
-        loaded: None,
-    };
+    let routes = declared_routes(row, CAPABILITY, version, &[])?;
+    let host = socket_adapter(CAPABILITY, &provider, version, CallKind::Request, socket);
+    Ok((route.to_owned(), routes, host))
+}
+
+fn declared_routes(
+    row: &serde_json::Map<String, Value>,
+    capability: &str,
+    version: u64,
+    bases: &[&RouteTable],
+) -> Result<RouteTable, RouteRefusal> {
     let mut row = row.clone();
     let mut contract = match row.remove("contract") {
         Some(Value::Object(contract)) => contract,
@@ -541,7 +552,7 @@ fn route_and_adapter(
         _ => return Err(UNSUPPORTED_ROUTE),
     };
     for (name, value) in [
-        ("adapter", json!(adapter.name())),
+        ("adapter", json!("host#adapter")),
         ("adapter_behavior", json!(version)),
     ] {
         if contract
@@ -553,33 +564,57 @@ fn route_and_adapter(
         contract.insert(name.into(), value);
     }
     row.insert("contract".into(), Value::Object(contract));
-    let routes =
-        RouteTable::from_document(&json!({"fx": "routes/v1", "routes": [&row]}), "host route")
-            .map_err(|_| {
-                // Validate the price on its own so other malformed route fields keep their refusal.
-                let invalid_forecast = row.get("price").is_some_and(|price| {
-                    let document = json!({"fx": "routes/v1", "routes": [{
-                        "capability": CAPABILITY, "route": "image@host", "price": price,
-                    }]});
-                    RouteTable::from_document(&document, "host price").is_err()
-                });
-                if invalid_forecast {
-                    RouteRefusal(
-                        "invalid_forecast",
-                        "the hosted route has an invalid spending forecast",
-                    )
-                } else {
-                    UNSUPPORTED_ROUTE
-                }
-            })?;
+    RouteTable::from_document_over(
+        &json!({"fx": "routes/v1", "routes": [&row]}),
+        "host route",
+        bases,
+        &Declarations::built_in(),
+    )
+    .map_err(|_| {
+        // Validate the price on its own so other malformed route fields keep their refusal.
+        let invalid_forecast = row.get("price").is_some_and(|price| {
+            let document = json!({"fx": "routes/v1", "routes": [{
+                "capability": capability, "route": "example@host", "price": price,
+            }]});
+            RouteTable::from_document(&document, "host price").is_err()
+        });
+        if invalid_forecast {
+            RouteRefusal(
+                "invalid_forecast",
+                "the hosted route has an invalid spending forecast",
+            )
+        } else {
+            UNSUPPORTED_ROUTE
+        }
+    })
+}
+
+fn socket_adapter(
+    capability: &str,
+    provider: &str,
+    version: u64,
+    kind: CallKind,
+    socket: &Socket,
+) -> AdapterHost {
+    let loaded = LoadedAdapter {
+        version: Some(version),
+        capabilities: indexmap::IndexMap::from([(capability.to_owned(), kind)]),
+        source: Default::default(),
+        drift: None,
+    };
+    let adapter = DeclaredAdapter {
+        path: "host".into(),
+        attribute: "adapter".into(),
+        loaded: None,
+    };
     let setup = Setup::new(
         Arc::new(Offline),
         Keys::none(),
         Arc::new(SystemClock::new()),
     );
     let declaration = Declaration {
-        name: provider.clone(),
-        label: provider,
+        name: provider.to_owned(),
+        label: provider.to_owned(),
         credential: None,
         base_url: BaseUrl {
             variable: None,
@@ -589,7 +624,7 @@ fn route_and_adapter(
         family: None,
         adapter: None,
     };
-    let host = AdapterHost::new(
+    AdapterHost::new(
         &adapter,
         loaded,
         setup.declared_client(&declaration),
@@ -597,8 +632,7 @@ fn route_and_adapter(
         Arc::new(socket.clone()),
     )
     .with_setup_timeout(Duration::from_secs(5))
-    .with_file_size_limit(IMAGE_LIMIT);
-    Ok((route.to_owned(), routes, host))
+    .with_file_size_limit(IMAGE_LIMIT)
 }
 
 fn route_component(value: &str) -> bool {
@@ -688,10 +722,12 @@ fn repeat(
     cwd: &Path,
     id: &str,
     request: &str,
-    binding: &Reservation,
+    binding: &StoredReservation,
     reply: &mut Reply,
 ) -> Result<(), Error> {
-    if binding.request == request {
+    if let StoredReservation::Image(binding) = binding
+        && binding.request == request
+    {
         return observe(cwd, id, binding, reply);
     }
     reply.refuse(
@@ -839,9 +875,15 @@ fn artifact(cwd: &Path, run: &str, output: &Value) -> Option<String> {
     .then_some(relative)
 }
 
-fn accept(path: &Path, id: &str, run: &str, ready: &ReadyRun) -> Result<(), Error> {
+fn accept(
+    path: &Path,
+    id: &str,
+    run: &str,
+    ready: &ReadyRun,
+    kind: &'static str,
+) -> Result<(), Error> {
     let accepted = Accepted {
-        kind: ACCEPTED_KIND,
+        kind,
         request_id: id.to_owned(),
         run: run.to_owned(),
         invocation_id: ready.invocation_id.clone(),
@@ -865,11 +907,25 @@ fn record_path(cwd: &Path, id: &str) -> PathBuf {
     cwd.join(".fx/host-calls").join(id)
 }
 
-fn reservation(cwd: &Path, id: &str) -> Result<Option<Reservation>, Error> {
-    read_json(&record_path(cwd, id).join("reservation.json"))
+fn reservation(cwd: &Path, id: &str) -> Result<Option<StoredReservation>, Error> {
+    read_reservation(&record_path(cwd, id).join("reservation.json"))
 }
 
-fn claim(cwd: &Path, path: &Path, binding: &Reservation) -> Result<Option<Reservation>, Error> {
+fn read_reservation(path: &Path) -> Result<Option<StoredReservation>, Error> {
+    // The direct receipt adds scope, identity, forecast and disposition to the bounded request.
+    read_regular_file(path, REQUEST_LIMIT * 2)?
+        .map(|bytes| {
+            serde_json::from_slice(&bytes)
+                .map_err(|_| Error::internal("invalid hosted call record"))
+        })
+        .transpose()
+}
+
+fn claim(
+    cwd: &Path,
+    path: &Path,
+    binding: &impl Serialize,
+) -> Result<Option<StoredReservation>, Error> {
     for path in [cwd.join(".fx"), cwd.join(".fx/host-calls"), path.to_owned()] {
         if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&path)
             && error.kind() != io::ErrorKind::AlreadyExists
@@ -894,7 +950,7 @@ fn claim(cwd: &Path, path: &Path, binding: &Reservation) -> Result<Option<Reserv
             Ok(None)
         }
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-            let existing = read_json(&reservation)?
+            let existing = read_reservation(&reservation)?
                 .ok_or_else(|| Error::internal("the hosted call reservation disappeared"))?;
             Ok(Some(existing))
         }

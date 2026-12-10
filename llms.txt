@@ -21,7 +21,7 @@ an icon, check its transparency with local code, and deliver the accepted PNG.
   [choose a route and provider](#routes-and-providers).
 - **Work with a run.** See [run, inspect and recover](#running),
   [viewer and SDK access](#viewer-and-sdks) and [troubleshooting](#when-something-fails).
-- **Generate one image from Node.js.** [Preview one call and retrieve its approved result by request ID](https://github.com/gridaco/fx/blob/main/js/fx/README.md#one-shot-image-calls).
+- **Generate one image or clip from Node.js.** [Start an approved request and retrieve its output by request ID](https://github.com/gridaco/fx/blob/main/js/fx/README.md#hosted-direct-calls).
 - **Look up details.** Use the [guide index](https://github.com/gridaco/fx/blob/main/docs/guide/README.md)
   for tasks and the [spec index](https://github.com/gridaco/fx/blob/main/spec/README.md) for contracts.
 
@@ -241,13 +241,20 @@ before using `grida fx jobs --forget KEY`. See
   to get each attempt's exact folder. Recovery uses `recover=True` or `recover: true` with
   live mode and the existing run selector. See the [SDK guide](https://github.com/gridaco/fx/blob/main/docs/guide/09-sdk-runs.md) and
   [SDK contract](https://github.com/gridaco/fx/blob/main/spec/sdk.md).
-- For a single image in a Node.js app, use `HostedCalls` from `@grida/fx`. Call `prepare`
-  with an exact route and prompt to get a forecast without generating. After approval, call
-  `start` with the approved `maxUsd` and a caller-generated `requestId` of 32 lowercase
-  hexadecimal characters. Save the ID before starting and use `status(requestId)` with
-  the same private directory and authority to retrieve the recorded result after a restart.
-  See the [Node.js example](https://github.com/gridaco/fx/blob/main/js/fx/README.md#one-shot-image-calls)
-  and [one-shot SDK contract](https://github.com/gridaco/fx/blob/main/spec/sdk.md#one-shot-image-calls).
+- Use `grida fx call image.generate --prompt TEXT` or
+  `grida fx call video.generate --prompt TEXT` to generate a single asset without
+  a workflow file. Use `--output-format gif` with a GIF-capable image route.
+  Preview with `--dry-run` and use `--live`, an authorized ceiling where required,
+  and `--out FILE` to execute and deliver. See the
+  [media guide](https://github.com/gridaco/fx/blob/main/docs/guide/call.md).
+- A Node.js app can use `new Fx({ host })` with a private durable directory, funding
+  authority and exact route bindings. Save a 32-character lowercase hexadecimal
+  request ID before calling `fx.calls.start(request, { requestId, maxUsd })`.
+  `estimate(request)` is optional. Call `status(requestId)` to inspect retained
+  state offline, `collect(requestId)` to recover an original job, and
+  `resolveFile(requestId, reference)` to locate its verified output. See the
+  [Node.js example](https://github.com/gridaco/fx/blob/main/js/fx/README.md#hosted-direct-calls)
+  and [SDK contract](https://github.com/gridaco/fx/blob/main/spec/sdk.md#hosted-direct-calls).
 
 ## Recipes
 

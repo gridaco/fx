@@ -438,9 +438,9 @@ pub struct SavedRunOptions {
 #[derive(Debug, Args)]
 pub struct CallArgs {
     /// the capability to invoke
-    #[arg(value_parser = ["image.generate"])]
+    #[arg(value_parser = ["image.generate", "video.generate"])]
     pub capability: String,
-    /// the image prompt, treated as literal text
+    /// the generation prompt, treated as literal text
     #[arg(long, value_name = "TEXT")]
     pub prompt: String,
     /// override the project's route for this capability
@@ -452,6 +452,18 @@ pub struct CallArgs {
     /// the requested image size, auto or WxH
     #[arg(long, value_name = "SIZE")]
     pub size: Option<String>,
+    /// the requested image format (defaults to PNG)
+    #[arg(long, value_parser = ["png", "svg", "gif"])]
+    pub output_format: Option<String>,
+    /// the requested video duration in seconds
+    #[arg(long, value_name = "SECONDS", allow_negative_numbers = true)]
+    pub duration: Option<f64>,
+    /// the requested video resolution
+    #[arg(long, value_name = "RESOLUTION")]
+    pub resolution: Option<String>,
+    /// the requested video aspect ratio
+    #[arg(long, value_name = "RATIO")]
+    pub aspect_ratio: Option<String>,
     /// admit a live provider call, including routes that use a subscription
     #[arg(long)]
     pub live: bool,
@@ -461,7 +473,7 @@ pub struct CallArgs {
     /// answer the call offline with a file's function
     #[arg(long, value_name = "FILE#FUNCTION", conflicts_with = "live")]
     pub stand_in: Option<String>,
-    /// also write the image to this new file
+    /// also write the generated file to this new path
     #[arg(long, value_name = "FILE")]
     pub out: Option<std::path::PathBuf>,
     /// validate the request and report the resolved route and forecast

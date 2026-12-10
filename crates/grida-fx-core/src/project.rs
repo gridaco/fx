@@ -59,6 +59,14 @@ const PROJECT_FILE: &str = "fx.yaml";
 /// Portable source label of the engine's workflow for an inline `image.generate` call.
 pub const INLINE_IMAGE_SOURCE: &str = "fx:call/image.generate";
 
+/// Portable source label of the engine's workflow for an inline `video.generate` call.
+pub const INLINE_VIDEO_SOURCE: &str = "fx:call/video.generate";
+
+/// Whether a workflow source is reserved for an engine-owned one-shot call.
+pub fn is_inline_call_source(source: &str) -> bool {
+    matches!(source, INLINE_IMAGE_SOURCE | INLINE_VIDEO_SOURCE)
+}
+
 /// `file.py:function` or `file.ts:function` (also `.mts`, `.js`, `.mjs`); `.tsx`, `.cts` and
 /// `.cjs` are builder targets too, refused when loaded (module doc, step 2).
 static BUILDER_TARGET: LazyLock<Regex> = LazyLock::new(|| {
@@ -316,7 +324,7 @@ pub struct Planner {
 impl Planner {
     /// Whether the workflow was built by the engine for an inline call.
     pub fn is_inline_call(&self) -> bool {
-        self.workflow.source == INLINE_IMAGE_SOURCE
+        is_inline_call_source(&self.workflow.source)
     }
 }
 
@@ -337,7 +345,7 @@ impl LoadedTarget {
     /// The workflow's home project: the planning project for a builder, else the nearest
     /// fx.yaml above the workflow file.
     fn home(&self) -> Result<Project> {
-        if self.is_builder() || self.workflow.source == INLINE_IMAGE_SOURCE {
+        if self.is_builder() || is_inline_call_source(&self.workflow.source) {
             Ok(self.project.clone())
         } else {
             Project::find(&self.workflow.path)
@@ -509,6 +517,58 @@ pub struct ImageCall<'a> {
     pub size: Option<&'a str>,
 }
 
+/// The text-based generation capabilities supported by engine-owned one-shot calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GenerationCapability {
+    Image,
+    Video,
+}
+
+impl GenerationCapability {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "image.generate" => Some(Self::Image),
+            "video.generate" => Some(Self::Video),
+            _ => None,
+        }
+    }
+
+    /// The standard capability name used to select a route.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Image => "image.generate",
+            Self::Video => "video.generate",
+        }
+    }
+
+    /// The primary named output of the one-shot workflow.
+    pub fn output(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+        }
+    }
+}
+
+/// A one-shot generation request. Inputs are standard capability settings and remain literal.
+pub struct GenerationCall<'a> {
+    pub capability: GenerationCapability,
+    pub route: Option<&'a str>,
+    pub inputs: &'a serde_json::Map<String, Value>,
+}
+
+impl ImageCall<'_> {
+    fn inputs(&self) -> serde_json::Map<String, Value> {
+        let mut inputs = serde_json::Map::from_iter([("prompt".into(), Value::from(self.prompt))]);
+        for (name, value) in [("background", self.background), ("size", self.size)] {
+            if let Some(value) = value {
+                inputs.insert(name.into(), Value::from(value));
+            }
+        }
+        inputs
+    }
+}
+
 /// Constructs the engine-owned workflow in memory and plans it in the working directory's
 /// project. Binding the prompt as data keeps its contents out of the expression grammar.
 pub fn make_image_call_planner(
@@ -516,7 +576,24 @@ pub fn make_image_call_planner(
     call: ImageCall<'_>,
     host: &mut dyn NodeHost,
 ) -> Result<Planner> {
-    image_call_planner(request, call, Project::find(&request.cwd)?, host, true)
+    make_call_planner(
+        request,
+        GenerationCall {
+            capability: GenerationCapability::Image,
+            route: call.route,
+            inputs: &call.inputs(),
+        },
+        host,
+    )
+}
+
+/// Plans an inline capability in the working directory's project.
+pub fn make_call_planner(
+    request: &PlanRequest,
+    call: GenerationCall<'_>,
+    host: &mut dyn NodeHost,
+) -> Result<Planner> {
+    call_planner(request, call, Project::find(&request.cwd)?, host, true)
 }
 
 /// Plans a one-shot call in the trusted caller's private directory. Its configuration is
@@ -526,6 +603,25 @@ pub fn make_host_image_call_planner(
     routes: RouteTable,
     max_usd: Option<Usd>,
     call: ImageCall<'_>,
+) -> Result<Planner> {
+    make_host_call_planner(
+        cwd,
+        routes,
+        max_usd,
+        GenerationCall {
+            capability: GenerationCapability::Image,
+            route: call.route,
+            inputs: &call.inputs(),
+        },
+    )
+}
+
+/// Plans an inline capability using only the routes supplied by the trusted caller.
+pub fn make_host_call_planner(
+    cwd: &Path,
+    routes: RouteTable,
+    max_usd: Option<Usd>,
+    call: GenerationCall<'_>,
 ) -> Result<Planner> {
     let request = PlanRequest {
         cwd: cwd.to_owned(),
@@ -538,50 +634,103 @@ pub fn make_host_image_call_planner(
         document: Default::default(),
         has_file: false,
     };
-    image_call_planner(&request, call, project, &mut crate::host::NoHost, false)
+    call_planner(&request, call, project, &mut crate::host::NoHost, false)
 }
 
-fn image_call_planner(
+fn call_planner(
     request: &PlanRequest,
-    call: ImageCall<'_>,
+    call: GenerationCall<'_>,
     project: Project,
     host: &mut dyn NodeHost,
     read_project_lock: bool,
 ) -> Result<Planner> {
-    let mut step = json!({
-        "uses": "fx/image.generate@1",
-        "with": { "prompt": "${{ inputs.prompt }}" }
-    });
+    let (uses, source) = match call.capability {
+        GenerationCapability::Image
+            if call
+                .inputs
+                .get("output_format")
+                .is_some_and(|v| !v.is_null()) =>
+        {
+            ("fx/image.generate@2", INLINE_IMAGE_SOURCE)
+        }
+        GenerationCapability::Image => ("fx/image.generate@1", INLINE_IMAGE_SOURCE),
+        GenerationCapability::Video => ("fx/video.generate@1", INLINE_VIDEO_SOURCE),
+    };
+    let output = call.capability.output();
+    let mut step = json!({ "uses": uses, "with": {} });
     if let Some(route) = call.route {
         step["route"] = Value::from(route);
     }
-    for (name, value) in [("background", call.background), ("size", call.size)] {
-        if let Some(value) = value {
-            step["with"][name] = Value::from(value);
+    if call.capability == GenerationCapability::Video {
+        step["requires"] = json!(["text_to_video"]);
+    }
+    let mut input_schema = json!({ "prompt": { "type": "string" } });
+    let mut given = IndexMap::new();
+    let mut provider_options = None;
+    step["with"]["prompt"] = Value::from("${{ inputs.prompt }}");
+    for (name, value) in call.inputs {
+        let schema = match (call.capability, name.as_str()) {
+            (_, "prompt") => json!({ "type": "string" }),
+            // These settings have a constrained vocabulary. Store them inline to preserve
+            // the legacy image workflow identity.
+            (GenerationCapability::Image, "size" | "background" | "output_format") => {
+                if let Some(literal) = value.as_str().filter(|s| !s.contains("${{")) {
+                    step["with"][name] = Value::from(literal);
+                } else if !value.is_null() {
+                    return Err(Error::input(format!("{name} needs literal text")));
+                }
+                continue;
+            }
+            (GenerationCapability::Video, "duration") => {
+                json!({ "type": "number", "exclusive_minimum": 0 })
+            }
+            (GenerationCapability::Video, "aspect_ratio" | "resolution") => {
+                json!({ "type": "string" })
+            }
+            (_, "provider_options") => {
+                if value.is_object() {
+                    provider_options = Some(value);
+                    step["with"][name] = Value::from("${{ tables.provider_options }}");
+                } else if !value.is_null() {
+                    return Err(Error::input("provider_options needs an object"));
+                }
+                continue;
+            }
+            _ => {
+                return Err(Error::input(format!(
+                    "{} one-shot calls do not accept {name}",
+                    call.capability.name()
+                )));
+            }
+        };
+        if !value.is_null() {
+            input_schema[name] = schema;
+            given.insert(name.clone(), value.clone());
+            step["with"][name] = Value::from(format!("${{{{ inputs.{name} }}}}"));
         }
     }
-    let document = json!({
+    let mut document = json!({
         "fx": "workflow/v1",
-        "id": "fx-call-image-generate",
-        "title": "Generate image",
-        "inputs": { "prompt": { "type": "string" } },
+        "id": format!("fx-call-{output}-generate"),
+        "title": format!("Generate {output}"),
+        "inputs": input_schema,
         "steps": { "generate": step },
-        "outputs": { "image": "${{ steps.generate.outputs.image }}" }
+        "outputs": { output: format!("${{{{ steps.generate.outputs.{output} }}}}") }
     });
-    let workflow = parse_workflow(&document, INLINE_IMAGE_SOURCE)?;
+    if let Some(options) = provider_options {
+        // Table values are JSON data, so provider-specific options can contain nested
+        // objects, arrays and expression-like strings.
+        document["tables"] = json!({ "provider_options": options });
+    }
+    let workflow = parse_workflow(&document, source)?;
     let schema = crate::inputs::compile_inputs(&workflow.inputs, None)?;
-    let inputs = crate::inputs::bind::load_inputs(
-        &schema,
-        &[],
-        IndexMap::from([("prompt".into(), Value::from(call.prompt))]),
-        &request.cwd,
-    )?;
+    let inputs = crate::inputs::bind::load_inputs(&schema, &[], given, &request.cwd)?;
     let loaded = LoadedTarget {
         project,
         workflow: LoadedWorkflow {
             document,
             workflow: Rc::new(workflow),
-            source: INLINE_IMAGE_SOURCE.into(),
+            source: source.into(),
             path: PathBuf::new(),
         },
         builder_takes: None,
@@ -605,7 +754,7 @@ fn complete_planner(
         mut workflow,
         builder_takes,
     } = loaded;
-    let inline = workflow.source == INLINE_IMAGE_SOURCE;
+    let inline = is_inline_call_source(&workflow.source);
     if builder_takes.is_none() && !inline {
         workflow.source = workflow_source(&home, &workflow.path);
     }
@@ -764,5 +913,56 @@ mod tests {
         assert!(!is_workflow_file("a.YAML"));
         assert!(!is_workflow_file(".yaml"));
         assert!(!is_workflow_file("case"));
+    }
+
+    #[test]
+    fn inline_video_plan_binds_literal_settings_and_uses_the_standard_port() {
+        let root = tempfile::tempdir().unwrap();
+        let routes = RouteTable::from_document(
+            &json!({
+                "fx": "routes/v1",
+                "routes": [{
+                    "capability": "video.generate", "route": "motion-b@acme",
+                    "features": ["text_to_video"], "price": {"usd": 0.2}
+                }]
+            }),
+            "routes.yaml",
+        )
+        .unwrap();
+        let inputs = json!({
+            "prompt": "./prompt.txt",
+            "duration": 1.25,
+            "resolution": "${{ inputs.unknown }}",
+            "provider_options": {"acme": {"labels": ["${{ inputs.unknown }}"]}}
+        });
+        let mut planner = make_host_call_planner(
+            root.path(),
+            routes,
+            None,
+            GenerationCall {
+                capability: GenerationCapability::Video,
+                route: Some("motion-b@acme"),
+                inputs: inputs.as_object().unwrap(),
+            },
+        )
+        .unwrap();
+        assert!(planner.is_inline_call());
+        assert_eq!(planner.workflow.source, INLINE_VIDEO_SOURCE);
+        assert_eq!(
+            planner.workflow.document["outputs"]["video"],
+            "${{ steps.generate.outputs.video }}"
+        );
+        let plan = crate::plan::make_plan(
+            &mut planner,
+            &mut crate::host::NoHost,
+            None,
+            &crate::host::NoCache,
+        )
+        .unwrap();
+        assert!(plan.ok(), "{:?}", plan.problems);
+        let step = plan.expansion.ordered().next().unwrap();
+        for (key, expected) in inputs.as_object().unwrap() {
+            assert_eq!(step.with[key].plain().as_ref(), Some(expected), "{key}");
+        }
     }
 }

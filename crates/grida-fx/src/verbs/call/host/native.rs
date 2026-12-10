@@ -1,10 +1,8 @@
 //! Static built-in routes with application-selected provider credentials.
 
-use super::CAPABILITY;
 use crate::engine;
 use grida_fx_core::Error;
 use grida_fx_core::routes::{Route, RouteTable};
-use grida_fx_providers::adapter::Adapter;
 use grida_fx_providers::clock::SystemClock;
 use grida_fx_providers::live::{self, Network};
 use grida_fx_providers::transport::http::{HttpConfig, HttpTransport};
@@ -21,19 +19,23 @@ pub struct Native {
 }
 
 impl Native {
-    /// An exact request adapter on a static route, without project or provider discovery.
-    pub fn select(id: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Self>, Error> {
+    /// An exact installed route, without project or provider discovery.
+    pub fn select(
+        capability: &str,
+        id: &str,
+        credential: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Option<Self>, Error> {
         let mut routes = engine::builtin_routes()?;
         let Some(route) = routes
             .entries
-            .shift_remove(&(CAPABILITY.into(), id.to_owned()))
+            .shift_remove(&(capability.into(), id.to_owned()))
         else {
             return Ok(None);
         };
         let Some(key) = KeyName::of_provider(&route.provider) else {
             return Ok(None);
         };
-        let value = env(key.variable());
+        let value = credential(key.variable());
         let credential = value.as_deref().map(str::trim).filter(|value| {
             !value.is_empty()
                 && value.len() <= 4096
@@ -47,15 +49,16 @@ impl Native {
             route,
             key,
             keys,
-            network: Network::from_env(env),
+            network: Network::from_env(&engine::process_env),
         }))
     }
 
     pub fn routes(&self) -> RouteTable {
         let mut table = RouteTable::new();
-        table
-            .entries
-            .insert((CAPABILITY.into(), self.route.id()), self.route.clone());
+        table.entries.insert(
+            (self.route.capability.clone(), self.route.id()),
+            self.route.clone(),
+        );
         table
     }
 
@@ -66,7 +69,7 @@ impl Native {
             .then(|| self.key.missing())
     }
 
-    /// Exposes only the selected request adapter, using FX's ordinary provider registration and
+    /// Exposes only the selected adapter, using FX's ordinary provider registration and
     /// redaction on the provider's built-in endpoint.
     pub fn adapters(&self, live: bool) -> Result<Option<Adapters>, Error> {
         let transport: Arc<dyn Transport> =
@@ -81,23 +84,29 @@ impl Native {
     fn bind(&self, transport: Arc<dyn Transport>) -> Option<Adapters> {
         let setup = Setup::new(transport, self.keys.clone(), Arc::new(SystemClock::new()));
         let available = live::adapters(&setup);
-        let serving =
-            available.serving_contract(CAPABILITY, &self.route.provider, &self.route.contract)?;
-        let Adapter::Request(_) = serving else {
-            return None;
-        };
+        let serving = available.serving_contract(
+            &self.route.capability,
+            &self.route.provider,
+            &self.route.contract,
+        )?;
         let mut adapters = Adapters::new();
-        adapters.register(CAPABILITY, &self.route.provider, serving.clone());
+        adapters.register(
+            &self.route.capability,
+            &self.route.provider,
+            serving.clone(),
+        );
         Some(adapters)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::CAPABILITY;
     use super::*;
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use grida_fx_providers::Sent;
+    use grida_fx_providers::adapter::Adapter;
     use grida_fx_providers::testing::{CallBuilder, media};
     use grida_fx_providers::transport::HttpResponse;
     use grida_fx_providers::transport::replay::{Expect, ReplayTransport};
@@ -106,7 +115,7 @@ mod tests {
     #[tokio::test]
     async fn selected_builtin_uses_its_adapter_and_default_endpoint_with_only_its_key() {
         let id = "openai/gpt-image-2.5-sunburst@openrouter";
-        let native = Native::select(id, &|name| match name {
+        let native = Native::select(CAPABILITY, id, &|name| match name {
             "OPENROUTER_API_KEY" => Some("synthetic-selected-key".into()),
             "OPENAI_API_KEY" => panic!("asked for an unselected provider's key"),
             "OPENROUTER_BASE_URL" => panic!("asked for an endpoint override"),

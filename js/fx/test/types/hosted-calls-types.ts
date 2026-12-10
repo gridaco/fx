@@ -1,5 +1,7 @@
 // Compiled by the SDK typecheck as an application consuming the public exports.
-import { type HostedCallCredentials, HostedCalls } from "../../src/index.js";
+import {
+  adapter, Fx, type HostedArtifactReference, type HostedCallCredentials, HostedCalls, type HostedCapabilityRequest,
+} from "../../src/index.js";
 
 function expectType<T>(_value: T): void {}
 
@@ -44,4 +46,51 @@ export async function makeImage(directory: string, authority: string, signal: Ab
     expectType<number>(recovered.ceilingUsd);
   }
   return recovered;
+}
+
+export async function makeAsset(directory: string, authority: string, signal: AbortSignal) {
+  const motionJobs = adapter({
+    jobs: ["video.generate"], version: 1,
+    submit(call) {
+      expectType<"video.generate">(call.capability);
+      return { outcome: "accepted", handle: { job: "motion-1" } };
+    },
+    collect(call) {
+      expectType<"video.generate">(call.capability);
+      expectType<string>(call.route.id);
+      return { outcome: "unreachable", reason: "Fixture still running" };
+    },
+  });
+  const fx = new Fx({ host: {
+    directory, authority, bindings: [{
+      route: { capability: "video.generate", route: "motion-b@acme", price: { usd: 0.2 } },
+      adapter: motionJobs,
+    }],
+  } });
+  const request = {
+    capability: "video.generate",
+    route: "motion-b@acme",
+    inputs: { prompt: "A turning lantern", duration: 5 },
+  } as const satisfies HostedCapabilityRequest;
+  const requestId = "b".repeat(32);
+  // @ts-expect-error A direct start still requires an authorized ceiling.
+  void fx.calls.start(request, { requestId });
+  // @ts-expect-error Duration belongs to video generation, even when inputs were declared separately.
+  void fx.calls.estimate({ ...request, capability: "image.generate" });
+  // @ts-expect-error GIF is the output format of an image request.
+  void fx.calls.estimate({ ...request, inputs: { ...request.inputs, output_format: "gif" } });
+  const started = await fx.calls.start(request, { requestId, maxUsd: 0.2, signal });
+  if (started.status === "ok" && started.capability === "video.generate") {
+    expectType<number>(started.data.facts.duration_seconds);
+    expectType<HostedArtifactReference<"video/mp4">>(started.outputs.video);
+    // @ts-expect-error A video result has a video port.
+    void started.outputs.image;
+    const file = await new Fx({ host: { directory, authority } }).calls.resolveFile(requestId, started.outputs.video);
+    expectType<string | null>(file.localPath);
+  }
+  if (started.status === "ok" && started.capability === "image.generate") {
+    expectType<HostedArtifactReference>(started.outputs.image);
+    // @ts-expect-error An image result has an image port.
+    void started.outputs.video;
+  }
 }

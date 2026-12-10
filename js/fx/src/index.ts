@@ -148,6 +148,29 @@ export {
 export { FxError, type FxErrorDetails } from "./errors.js";
 export { AdapterFile, InputFile, type Output } from "./files.js";
 export {
+  Fx,
+  type FxHost,
+  type FxOptions,
+  type HostedArtifactReference,
+  type HostedCapability,
+  type HostedCapabilityCalls,
+  type HostedCapabilityEstimate,
+  type HostedCapabilityForecast,
+  type HostedCapabilityRequest,
+  type HostedCapabilityResult,
+  type HostedFileResolution,
+  type HostedImageInputs,
+  type HostedRoute,
+  type HostedRouteBinding,
+  type HostedRouteEntry,
+  HostedRouteError,
+  type HostedRoutePrice,
+  type HostedRouteSelector,
+  type HostedRoutes,
+  type HostedVideoFacts,
+  type HostedVideoInputs,
+} from "./fx.js";
+export {
   HostedCalls,
   type HostedCallsOptions,
   type HostedCallAcceptance,

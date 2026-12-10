@@ -2,7 +2,7 @@
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { AdapterCall, AdapterServer } from "./adapter.js";
+import { AdapterCall, type AdapterMethod, type AdapterRecord, AdapterServer, type CallKind, functionFor } from "./adapter.js";
 import type { HostedImageAdapter, HostedImageRequest } from "./hosted-calls.js";
 import {
   CANCELLED, frame, FrameReader, type Id, INTERNAL, INVALID_PARAMS,
@@ -12,12 +12,22 @@ import { socketRoot } from "./socket.js";
 
 const CAPABILITY = "image.generate";
 const ADAPTER = "host#adapter";
-/** One setup, up to six transmissions of one small text request, and shutdown. */
+/** One setup, a bounded number of calls for a text request, and shutdown. */
 const MAX_INBOUND_BYTES = 256 * 1024;
 
 interface HostedAdapterSocket {
   readonly path: string;
   close(): Promise<void>;
+}
+
+interface Endpoint {
+  readonly version: number;
+  readonly capability: string;
+  readonly kind: CallKind;
+  readonly route: string;
+  readonly methods: readonly AdapterMethod[];
+  readonly check?: ((signal: AbortSignal) => boolean | Promise<boolean>) | undefined;
+  handler(method: AdapterMethod, call: AdapterCall): ((call: never) => unknown) | undefined;
 }
 
 /** The dedicated listener makes concurrent approvals and recovery independent. */
@@ -27,6 +37,32 @@ export async function openHostedAdapter(
   live: boolean,
   networkAllowed: boolean,
 ): Promise<HostedAdapterSocket> {
+  return openSocket({
+    version: adapter.version, capability: CAPABILITY, kind: "request", route,
+    methods: live ? ["adapter.send"] : [], check: adapter.check,
+    handler(_method, call) {
+      const request = imageRequest(call, route, networkAllowed);
+      return () => adapter.send(request);
+    },
+  });
+}
+
+/** The adapter uses its own provider transport. Recovery permits collection only. */
+export function openCapabilityAdapter(
+  adapter: AdapterRecord & { readonly version: number },
+  capability: string,
+  kind: CallKind,
+  route: string,
+  recovering: boolean,
+): Promise<HostedAdapterSocket> {
+  return openSocket({
+    version: adapter.version, capability, kind, route,
+    methods: recovering ? ["adapter.collect"] : ["adapter.send", "adapter.submit", "adapter.collect"],
+    handler: (method, call) => functionFor(adapter, method, call.capability),
+  });
+}
+
+async function openSocket(endpoint: Endpoint): Promise<HostedAdapterSocket> {
   let root = await realpath(socketRoot());
   // Resolving the temporary directory can add a prefix on macOS.
   if (Buffer.byteLength(join(root, "fx-call-XXXXXX", "s")) > 103) root = await realpath("/tmp");
@@ -36,7 +72,7 @@ export async function openHostedAdapter(
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
-    serve(socket, adapter, route, live, networkAllowed);
+    serve(socket, endpoint);
   });
   server.maxConnections = 1;
   const close = async () => {
@@ -61,13 +97,7 @@ export async function openHostedAdapter(
   }
 }
 
-function serve(
-  socket: Socket,
-  adapter: HostedImageAdapter,
-  route: string,
-  live: boolean,
-  networkAllowed: boolean,
-): void {
+function serve(socket: Socket, endpoint: Endpoint): void {
   const reader = new FrameReader();
   const server = new AdapterServer({ errorText: () => "the application adapter could not answer" });
   const setup = new AbortController();
@@ -89,12 +119,12 @@ function serve(
   async function load(id: Id): Promise<void> {
     loading = id;
     try {
-      const ready = adapter.check === undefined || await adapter.check(setup.signal) === true;
+      const ready = endpoint.check === undefined || await endpoint.check(setup.signal) === true;
       if (loading !== id) return;
       if (ready) {
         loaded = true;
         reply(id, {
-          result: { adapter: { version: adapter.version, capabilities: { [CAPABILITY]: "request" } }, closure: [] },
+          result: { adapter: { version: endpoint.version, capabilities: { [endpoint.capability]: endpoint.kind } }, closure: [] },
         });
       } else {
         refuse(id, LOAD_FAILED, "the application adapter needs setup");
@@ -138,23 +168,30 @@ function serve(
           void load(id);
         }
         return;
-      case "adapter.send": {
-        if (!live || !loaded || ending || server.pending !== 0 ||
+      case "adapter.send":
+      case "adapter.submit":
+      case "adapter.collect": {
+        const method = message.method;
+        if (!endpoint.methods.includes(method) || !loaded || ending || server.pending !== 0 ||
             !isPlainObject(message.params) || !isTarget(message.params.adapter)) {
           refuse(id, INVALID_PARAMS, "the application adapter cannot send this call");
           return;
         }
         const controller = new AbortController();
         try {
-          const call = new AdapterCall(message.params, { signal: controller.signal });
-          const request = imageRequest(call, route, networkAllowed);
+          const call = new AdapterCall(message.params, { method, signal: controller.signal });
+          if (call.capability !== endpoint.capability || call.route.id !== endpoint.route) {
+            throw new TypeError("unexpected application adapter route");
+          }
+          const fn = endpoint.handler(method, call);
+          if (fn === undefined) throw new TypeError("unexpected application adapter operation");
           server.start(
             id,
-            { method: "adapter.send", fn: () => adapter.send(request), call, controller, name: ADAPTER },
+            { method, fn, call, controller, name: ADAPTER },
             (replyBody) => reply(id, replyBody),
           );
         } catch {
-          refuse(id, INVALID_PARAMS, "the application adapter received an invalid image request");
+          refuse(id, INVALID_PARAMS, "the application adapter received an invalid request");
         }
         return;
       }

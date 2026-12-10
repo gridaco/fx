@@ -11,6 +11,7 @@ reduced to its `fx` verb), installs the three into a fresh npm prefix, and runs 
 
 - the launcher checks: `--version` names the engine, usage and usage errors name `grida fx`, and
   any other verb of the stand-in is refused;
+- direct video and GIF calls through both installed entry points (tools/check_host_calls.py);
 - the whole conformance suite, strict, as the `grida` invoker (conformance/run.py --invoker);
 - the embedded-viewer check (tools/check_viewer.py).
 
@@ -135,6 +136,12 @@ def check(grida: Path, version: str, cwd: Path, env: dict[str, str]) -> None:
     if done.returncode != 2:
         raise HostError(f"the stand-in ran a verb other than fx (exit {done.returncode})")
     print(f"check_host: {shown}: version, usage, errors and dispatch", flush=True)
+    subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "check_host_calls.py"), str(grida)],
+        cwd=cwd,
+        env=env,
+        check=True,
+    )
     subprocess.run(
         [
             sys.executable,

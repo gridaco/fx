@@ -133,6 +133,40 @@ inspect and respond while the execution call is pending. `inspect_requests` /
 already running local project viewer. The URL is null when no verified viewer
 is available. Neither inspection nor registration starts a server.
 
+## Hosted direct calls
+
+The Node SDK exports `Fx` from `@grida/fx`. Construct it with
+`new Fx({ host: { directory, authority, bindings } })`. The private directory
+retains state across processes. The application authorizes access and supplies
+the same nonsecret funding authority for that scope. Each binding admits
+one exact selector, using `{ capability, route, credentials? }` for an
+installed adapter or `{ route, adapter }` with a routes/v1 declaration and
+a versioned `adapter()` for application-owned execution.
+
+- `routes.list(capability)` lists admitted route facts. `calls.estimate(request)`
+  returns an advisory forecast without creating run state or connecting to a
+  provider adapter.
+- `calls.start(request, { requestId, maxUsd, onAccepted?, signal? })` sends one
+  engine start. The caller saves its 32-character lowercase hexadecimal
+  request ID before invoking it. FX computes the current allowance and records
+  admission before it dispatches. An accepted ID can be replayed with the same
+  request and ceiling.
+- `calls.status(requestId)` inspects state without credentials. An explicit
+  `calls.collect(requestId)` can collect a retained job in the same host scope
+  under the original approval. The compatible adapter and its provider setup
+  must be available for collection.
+- A successful result has a capability discriminant and a named output,
+  `outputs.image` or `outputs.video`. Pass the recorded reference to
+  `calls.resolveFile(requestId, reference)` to obtain the verified local path.
+  The path belongs to the trusted application. The application can retry
+  delivery independently of FX.
+
+See the [engine protocol](call.md#6-hosted-direct-calls) for result states,
+allowances and evidence of dispatch. Python applications use one-step
+workflows for this job with the regular run, recovery and file APIs. The
+root host binding for authored workflows is tracked in
+[#175](https://github.com/gridaco/fx/issues/175).
+
 ## One-shot image calls
 
 JavaScript exposes `HostedCalls` from `@grida/fx` for Node.js applications on

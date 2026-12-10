@@ -272,7 +272,8 @@ plan_digest = digest({
   the plan digest. It requires a new run folder; identical work can still reuse the result and
   call caches. Other presentation metadata is not exempt from this authored-document rule.
 - `source` is the document's project-relative POSIX path, `<path>:<function>` for a
-  builder, or the reserved `fx:call/image.generate` for an inline image call.
+  builder, or a reserved `fx:call/image.generate` or `fx:call/video.generate` for
+  an inline generation call.
   An inline call's validated one-step workflow document is recorded as
   `inline_workflow` in the graph, with the caller's given values in the saved
   plan's `inputs`.

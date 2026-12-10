@@ -10,13 +10,32 @@
   "properties": {
     "kind": {"const": "fx-call-result-v1"},
     "status": {"enum": ["planned", "ok", "refused", "failed", "cancelled", "error"]},
-    "capability": {"const": "image.generate"},
+    "capability": {"enum": ["image.generate", "video.generate"]},
     "route": {"$ref": "#/$defs/optional_text"},
     "cache": {"enum": ["step", "call", "miss", null]},
     "run": {"$ref": "#/$defs/optional_text"},
     "invocation_id": {"$ref": "#/$defs/optional_text"},
     "artifact": {"$ref": "#/$defs/optional_text"},
     "output": {"$ref": "#/$defs/optional_text"},
+    "media_kind": {"enum": ["image/png", "image/gif", "image/svg+xml", "video/mp4"]},
+    "data": {
+      "type": "object",
+      "required": ["facts"],
+      "properties": {
+        "facts": {
+          "type": "object",
+          "required": ["width", "height", "duration_seconds", "fps"],
+          "properties": {
+            "width": {"type": "integer", "minimum": 1},
+            "height": {"type": "integer", "minimum": 1},
+            "duration_seconds": {"type": "number", "minimum": 0},
+            "fps": {"type": "number", "exclusiveMinimum": 0}
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
     "charged_usd": {"$ref": "#/$defs/optional_usd"},
     "ceiling_usd": {"$ref": "#/$defs/optional_usd"},
     "forecast": {
