@@ -120,6 +120,37 @@ def cli_check(command: list[str], directory: Path, env: dict[str, str], python: 
     )
     assert result["status"] == "ok", result
     assert (png / "lantern.png").read_bytes() == (directory / "source.png").read_bytes()
+
+    # Exact pixel dimensions use the ordinary GG route and its installed forecast.
+    # Use a fresh directory with no provider declaration or credential.
+    gg = directory.parent / "estimate-gg"
+    gg.mkdir(mode=0o700)
+    result = call(
+        gg,
+        (
+            "video.generate",
+            "--route",
+            "alibaba/wan-3.0@gg",
+            "--prompt",
+            "A paper lantern",
+            "--duration",
+            "5",
+            "--resolution",
+            "1280x720",
+            "--dry-run",
+        ),
+    )
+    assert result["status"] == "planned" and result["run"] is None, result
+    forecast = result["forecast"]
+    assert (forecast["low_usd"], forecast["high_usd"]) == (0.25, 1), forecast
+    subprocess.run(
+        ["node", str(directory / "check-estimate.mjs"), json.dumps(forecast)],
+        cwd=gg,
+        env=env,
+        check=True,
+        timeout=60,
+    )
+    assert not (gg / "runs").exists() and not (gg / ".fx").exists()
     print(
         "check_host_calls: installed CLI video, GIF and PNG, estimates, ceiling, cache and fresh",
         flush=True,

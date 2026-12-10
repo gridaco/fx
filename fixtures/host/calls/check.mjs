@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { binary, Fx, HostedCalls } from "@grida/fx";
 import { fixtureAdapters } from "./adapters.mjs";
+import { checkRequestFailures } from "./check-failure.mjs";
 
 const self = fileURLToPath(import.meta.url);
 const { routes } = JSON.parse(readFileSync(new URL("./routes.json", import.meta.url)));
@@ -39,7 +40,7 @@ function client(state, options = {}) {
   }));
   return new Fx({ host: {
     directory: state, authority: options.authority ?? authority,
-    bindings: options.offline ? [] : bindings,
+    bindings: options.offline ? [] : [...bindings, ...(options.additionalBindings ?? [])],
     env: { GRIDA_FX_BIN: options.bin, GRIDA_FX_NETWORK: "off" },
   } });
 }
@@ -195,9 +196,7 @@ async function invalidRequests() {
   assert.deepEqual(methodNames(unpriced), ["submit", "collect"]);
 }
 
-async function recovery(python) {
-  const state = directory("recover");
-  const recoveredId = requestId(1);
+async function interruptVideo(state) {
   // A killed SDK cannot clean up its listener. Confine its sockets to a unique,
   // short directory so the parent can remove them after the simulated crash.
   const sockets = mkdtempSync("/tmp/fx-call-check-");
@@ -217,13 +216,8 @@ async function recovery(python) {
     await exited;
     rmSync(sockets, { recursive: true, force: true });
   }
-  const wrongScope = client(state, { authority: "different" });
-  for (const result of [await wrongScope.calls.status(recoveredId), await wrongScope.calls.collect(recoveredId)]) {
-    assert.equal(result.status, "refused", JSON.stringify(result));
-    assert.equal(result.run, null);
-    assert.equal(result.outputs, null);
-  }
   const offline = client(state, { offline: true });
+  const recoveredId = requestId(1);
   let status = await offline.calls.status(recoveredId);
   const deadline = Date.now() + 20_000;
   while (status.status === "pending" && Date.now() < deadline) {
@@ -231,6 +225,82 @@ async function recovery(python) {
     status = await offline.calls.status(recoveredId);
   }
   assert.equal(status.status, "recoverable", JSON.stringify(status));
+  return { offline, status };
+}
+
+async function verifyRecovery(state, offline, status, final, python) {
+  assert.equal(final.status, "ok", JSON.stringify(final));
+  assert.equal(final.requestId, status.requestId);
+  assert.equal(final.run, status.run);
+  assert.equal(final.attempt, status.attempt);
+  assert.equal(status.ceilingUsd, 1);
+  assert.equal(final.ceilingUsd, status.ceilingUsd);
+  assert.deepEqual(methodNames(state), ["submit", "collect", "collect"]);
+  const events = jsonLines(join(final.run, "events.jsonl"));
+  assert.equal(events.filter(({ event }) => event === "budget_settled").length, 1);
+  return verifyFile(offline, final, "video", "mp4", python);
+}
+
+async function scopedBindings(python) {
+  const state = directory("unrelated-binding");
+  const { offline, status } = await interruptVideo(state);
+  const additionalBindings = [{ capability: "image.generate", route: "unavailable@openrouter" }];
+  const scoped = client(state, { additionalBindings });
+  const listed = await scoped.routes.list("video.generate");
+  assert.deepEqual(listed.map(({ route }) => route), [video.route]);
+  const motion = routes.find(({ route }) => route === video.route);
+  const duplicate = client(state, { routes: [motion, motion], additionalBindings });
+  await assert.rejects(duplicate.routes.list("video.generate"), { code: "ambiguous_binding" });
+  const conflicting = await duplicate.calls.collect(status.requestId);
+  assert.equal(conflicting.status, "refused", JSON.stringify(conflicting));
+  assert.equal(conflicting.error.code, "ambiguous_binding");
+  assert.deepEqual(methodNames(state), ["submit", "collect"]);
+
+  const final = await scoped.calls.collect(status.requestId);
+  await verifyRecovery(state, offline, status, final, python);
+  console.log("SDK scope → listed and recovered the video beside an unavailable image binding");
+}
+
+async function admittedRouteFacts(python) {
+  const state = directory("admitted-route-facts");
+  const { offline, status } = await interruptVideo(state);
+  const plan = join(status.run, "plan.json");
+  const saved = join(state, "retained-plan.json");
+  renameSync(plan, saved);
+  try {
+    const refused = await client(state).calls.collect(status.requestId);
+    assert.equal(refused.status, "refused", JSON.stringify(refused));
+    assert.equal(refused.error.code, "recovery_unavailable");
+    assert.equal((await offline.calls.status(status.requestId)).status, "recoverable");
+    assert.deepEqual(methodNames(state), ["submit", "collect"]);
+    console.log("SDK collect with missing plan → refused · retained job is still recoverable");
+  } finally {
+    renameSync(saved, plan);
+  }
+
+  // Feature facts do not enter the route fingerprint or adapter contract. The
+  // compatible binding can still collect work admitted with the original facts.
+  const updated = routes.map((entry) => entry.route === video.route
+    ? { ...entry, features: entry.features.filter((feature) => feature !== "text_to_video") }
+    : entry);
+  const reopened = client(state, { routes: updated });
+  const current = await reopened.routes.list("video.generate");
+  assert.deepEqual(current[0].features, []);
+  const final = await reopened.calls.collect(status.requestId);
+  await verifyRecovery(state, offline, status, final, python);
+  console.log("SDK admitted route → recovered after removing current text_to_video · one submission, one settlement");
+}
+
+async function recovery(python) {
+  const state = directory("recover");
+  const { offline, status } = await interruptVideo(state);
+  const recoveredId = status.requestId;
+  const wrongScope = client(state, { authority: "different" });
+  for (const result of [await wrongScope.calls.status(recoveredId), await wrongScope.calls.collect(recoveredId)]) {
+    assert.equal(result.status, "refused", JSON.stringify(result));
+    assert.equal(result.run, null);
+    assert.equal(result.outputs, null);
+  }
   const changed = await client(state, { version: 2 }).calls.collect(recoveredId);
   assert.equal(changed.status, "refused", JSON.stringify(changed));
   assert.deepEqual(methodNames(state), ["submit", "collect"]);
@@ -242,13 +312,7 @@ async function recovery(python) {
   assert.equal(final.status, "ok", JSON.stringify({ final, results }));
   assert.ok(results.some(({ status }) => status === "ok"), JSON.stringify(results));
   assert.ok(results.every(({ status }) => status === "ok" || status === "pending"), JSON.stringify(results));
-  assert.equal(final.run, status.run);
-  assert.equal(final.attempt, status.attempt);
-  assert.equal(final.ceilingUsd, 1);
-  assert.deepEqual(methodNames(state), ["submit", "collect", "collect"]);
-  const events = jsonLines(join(final.run, "events.jsonl"));
-  assert.equal(events.filter(({ event }) => event === "budget_settled").length, 1);
-  const path = await verifyFile(offline, final, "video", "mp4", python);
+  const path = await verifyRecovery(state, offline, status, final, python);
   assert.throws(() => copyFileSync(path, join(state, "missing", "lantern.mp4")), { code: "ENOENT" });
   await verifyFile(offline, final, "video", "mp4", python);
   const another = await reopened.calls.start(video, approve(2));
@@ -297,7 +361,10 @@ if (mode === "interrupt") {
 } else {
   await direct(mode);
   await invalidRequests();
+  await scopedBindings(mode);
+  await admittedRouteFacts(mode);
   await recovery(mode);
+  await checkRequestFailures();
   await legacyPng();
   console.log("check_host_calls: installed Node SDK direct wire starts, offline files, recovery and legacy PNG");
 }

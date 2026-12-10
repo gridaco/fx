@@ -107,6 +107,7 @@ export interface HostedRoute {
   readonly concurrency: number | null;
   readonly requestsPerMinute: number | null;
   readonly maxDurationSeconds: number | null;
+  /** Resolution names with explicit price tiers. */
   readonly resolutions: readonly string[] | null;
   readonly contract: Readonly<Record<string, JsonValue>>;
 }

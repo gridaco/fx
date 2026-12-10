@@ -13,11 +13,12 @@ use grida_fx_core::money::{Units, Usd};
 use grida_fx_core::project::{
     GenerationCall, GenerationCapability, Planner, make_host_call_planner,
 };
-use grida_fx_core::routes::{Route, RouteTable, parse_route_id};
+use grida_fx_core::routes::{PriceUnit, Route, RoutePrice, RouteTable, parse_route_id};
 use grida_fx_core::value::digest;
 use grida_fx_protocol::CallKind;
 use grida_fx_providers::Adapters;
 use grida_fx_providers::adapter::{CallRequest, RouteLimits, RouteRef};
+use grida_fx_providers::gg::video as gg_video;
 use grida_fx_providers::live::Network;
 use grida_fx_runtime::engine::Engine;
 use grida_fx_runtime::runner::{self, RunOptions};
@@ -135,8 +136,15 @@ pub(super) struct Reservation {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Disposition {
-    Closed { error: Value },
-    Admitted { call: Call, binding: String },
+    Closed {
+        error: Value,
+    },
+    Admitted {
+        call: Call,
+        binding: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route_entry: Option<Value>,
+    },
 }
 
 #[derive(Default)]
@@ -222,13 +230,12 @@ fn handle(input: &mut Value, reply: &mut Reply) -> Result<(), Error> {
                     "unsupported_capability",
                     "choose image.generate or video.generate",
                 );
-            } else if let Some(table) = bindings_table(bindings, reply)? {
+            } else if let Some(table) = bindings_table(bindings, &capability, None, reply)? {
                 reply.capability = Some(capability.clone());
                 reply.routes = Some(
                     table
                         .values()
                         .map(Selected::route)
-                        .filter(|route| route.capability == capability)
                         .map(route_facts)
                         .collect(),
                 );
@@ -289,23 +296,25 @@ const UNSUPPORTED: RouteRefusal = RouteRefusal(
     "choose an admitted exact route for this capability",
 );
 
-type Bindings = BTreeMap<(String, String), Selected>;
-
-fn bindings_table(bindings: Vec<Binding>, reply: &mut Reply) -> Result<Option<Bindings>, Error> {
-    let mut table = Bindings::new();
+fn bindings_table(
+    bindings: Vec<Binding>,
+    capability: &str,
+    selector: Option<&str>,
+    reply: &mut Reply,
+) -> Result<Option<BTreeMap<String, Selected>>, Error> {
+    let mut declarations = BTreeMap::new();
     for binding in bindings {
-        let selected = match binding.select()? {
-            Ok(selected) => selected,
-            Err(refusal) => {
-                reply.route_refusal(refusal);
-                return Ok(None);
-            }
-        };
-        let route = selected.route();
-        if table
-            .insert((route.capability.clone(), route.id()), selected)
-            .is_some()
+        let (declared_capability, declared_route) = binding.key();
+        if declared_capability != Some(capability)
+            || selector.is_some_and(|selector| declared_route != Some(selector))
         {
+            continue;
+        }
+        let Some(route) = declared_route else {
+            reply.route_refusal(UNSUPPORTED);
+            return Ok(None);
+        };
+        if declarations.insert(route.to_owned(), binding).is_some() {
             reply.refuse(
                 "ambiguous_binding",
                 "more than one binding serves an exact route",
@@ -313,10 +322,33 @@ fn bindings_table(bindings: Vec<Binding>, reply: &mut Reply) -> Result<Option<Bi
             return Ok(None);
         }
     }
+    let mut table = BTreeMap::new();
+    for (route, binding) in declarations {
+        let selected = match binding.select()? {
+            Ok(selected) => selected,
+            Err(refusal) => {
+                reply.route_refusal(refusal);
+                return Ok(None);
+            }
+        };
+        table.insert(route, selected);
+    }
     Ok(Some(table))
 }
 
 impl Binding {
+    fn key(&self) -> (Option<&str>, Option<&str>) {
+        match self {
+            Self::Installed {
+                capability, route, ..
+            } => (Some(capability), Some(route)),
+            Self::Application { route, .. } => (
+                route.get("capability").and_then(Value::as_str),
+                route.get("route").and_then(Value::as_str),
+            ),
+        }
+    }
+
     fn select(self) -> Result<Result<Selected, RouteRefusal>, Error> {
         match self {
             Self::Installed {
@@ -403,12 +435,117 @@ fn route_facts(route: &Route) -> Value {
     })
 }
 
+/// Reconstructible routes/v1 facts for the private receipt, free of connection details.
+fn route_entry(route: &Route) -> Value {
+    let mut entry = json!({
+        "capability": route.capability,
+        "route": route.id(),
+        "features": route.features,
+        "contract": route.contract,
+        "price": route_price(&route.price),
+    });
+    for (member, value) in [
+        ("model_id", json!(route.model_id)),
+        ("max_input_pictures", json!(route.max_input_pictures)),
+        ("concurrency", json!(route.concurrency)),
+        ("requests_per_minute", json!(route.requests_per_minute)),
+    ] {
+        if !value.is_null() {
+            entry[member] = value;
+        }
+    }
+    entry
+}
+
+fn route_price(price: &RoutePrice) -> Value {
+    let dollars = |usd: Usd| route_number(i128::from(usd.0), 6);
+    if price.unknown {
+        return Value::Null;
+    }
+    if price.capped {
+        return json!({"cap_usd": dollars(price.high)});
+    }
+    let mut entry = json!({
+        "low_usd": dollars(price.low),
+        "high_usd": dollars(price.high),
+        "unit": match price.unit {
+            PriceUnit::Call => "call",
+            PriceUnit::Second => "second",
+            PriceUnit::KChars => "1k_chars",
+        },
+    });
+    if let Some(units) = price.max_units {
+        entry["max_units"] = route_number(units.mantissa, units.scale);
+    }
+    if let Some(by) = &price.by {
+        entry["by"] = json!(by);
+        entry["tiers"] = Value::Object(
+            price
+                .tiers
+                .iter()
+                .map(|(name, (low, high))| {
+                    (
+                        name.clone(),
+                        json!({"low_usd": dollars(*low), "high_usd": dollars(*high)}),
+                    )
+                })
+                .collect(),
+        );
+    }
+    entry
+}
+
+fn route_number(mantissa: i128, scale: u32) -> Value {
+    // Parse the exact decimal rather than divide two rounded binary floats.
+    json!(
+        format!("{mantissa}e-{scale}")
+            .parse::<f64>()
+            .expect("normalized route decimal")
+    )
+}
+
+fn restore_route(selected: &mut Selected, call: &Call, entry: Option<&Value>) -> Result<(), Error> {
+    let invalid = || Error::internal("invalid hosted route receipt");
+    if let Some(entry) = entry {
+        let routes = RouteTable::from_document(
+            &json!({"fx": "routes/v1", "routes": [entry]}),
+            "admitted hosted route",
+        )?;
+        let route = routes
+            .resolve(&call.capability, &call.route)
+            .map_err(|_| invalid())?;
+        if route.fingerprint() != selected.route().fingerprint() {
+            return Err(invalid());
+        }
+        selected.routes = routes;
+    } else {
+        // Older receipts pin the binding without snapshotting route facts. The original
+        // admission proves these required features were present. Recovery never reserves
+        // the compatible route's current allowance or submits new work.
+        let route = selected
+            .routes
+            .entries
+            .values_mut()
+            .next()
+            .ok_or_else(invalid)?;
+        if call.capability == "video.generate" {
+            route.features.insert("text_to_video".into());
+        } else if let Ok(format) =
+            grida_fx_providers::capabilities::image_output_format(&call.inputs)
+        {
+            route.features.insert(format.feature().into());
+        }
+    }
+    Ok(())
+}
+
 struct Execution {
     runtime: tokio::runtime::Runtime,
     engine: Arc<Engine>,
     planner: Planner,
     plan: grida_fx_core::plan::Plan,
     binding: String,
+    route_entry: Value,
 }
 
 impl Drop for Execution {
@@ -433,10 +570,11 @@ fn prepare(
         );
         return Ok(None);
     };
-    let Some(mut table) = bindings_table(bindings, reply)? else {
+    let Some(mut table) = bindings_table(bindings, &call.capability, Some(&call.route), reply)?
+    else {
         return Ok(None);
     };
-    let Some(selected) = table.remove(&(call.capability.clone(), call.route.clone())) else {
+    let Some(selected) = table.remove(&call.route) else {
         reply.route_refusal(UNSUPPORTED);
         return Ok(None);
     };
@@ -526,9 +664,13 @@ fn valid_inputs(call: &Call, route: &Route) -> bool {
                         .is_none_or(|max| duration.min(max) == duration)
             })
             && call.inputs["resolution"].as_str().is_none_or(|resolution| {
-                limits
-                    .tiers_by("resolution")
-                    .is_none_or(|tiers| tiers.iter().any(|tier| tier == resolution))
+                if route.contract["adapter"] == gg_video::ADAPTER {
+                    gg_video::accepts_resolution(resolution)
+                } else {
+                    limits
+                        .tiers_by("resolution")
+                        .is_none_or(|tiers| tiers.iter().any(|tier| tier == resolution))
+                }
             })
     } else {
         grida_fx_providers::wire::parse_size(call.inputs.get("size")).is_ok()
@@ -546,6 +688,7 @@ fn execution(
 ) -> Result<Option<Execution>, Error> {
     let runtime = engine::runtime()?;
     let binding = selected.identity();
+    let route_entry = route_entry(selected.route());
     let live = approval.is_some();
     let (adapters, peer) = {
         let _entered = runtime.enter();
@@ -595,6 +738,7 @@ fn execution(
         planner,
         plan,
         binding,
+        route_entry,
     };
     if let Some(peer) = peer
         && execution.runtime.block_on(peer.verify()).is_err()
@@ -718,6 +862,7 @@ fn start(
             Some(execution) => Disposition::Admitted {
                 call,
                 binding: execution.binding.clone(),
+                route_entry: Some(execution.route_entry.clone()),
             },
             None => Disposition::Closed {
                 error: reply.report.error.clone(),
@@ -850,6 +995,9 @@ fn observe(
         reply.dispatch = Some("not_dispatched");
         return Ok(Vec::new());
     }
+    // Read events after probing the writer so a collector that just finished is visible.
+    let run_active = File::open(cwd.join(run_path(id)).join("run.lock"))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)));
     let events = read_run(cwd, id, reply)?;
     let terminal = events.last().filter(|last| {
         matches!(
@@ -867,16 +1015,14 @@ fn observe(
     }
 
     // Read the retained job by its original ledger hold, never by scanning another run's jobs.
-    let call_key = events
+    let call_hold = events
         .iter()
-        .find(|event| event["event"] == "budget_reserved")
-        .and_then(|event| event["call"].as_str());
-    let run_active = File::open(cwd.join(run_path(id)).join("run.lock"))
-        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)));
+        .filter(|event| event["event"] == "budget_reserved")
+        .find_map(|event| Some((event, event["call"].as_str()?)));
     if run_active {
         reply.status("pending");
         reply.dispatch = Some("unknown");
-    } else if let Some(key) = call_key {
+    } else if let Some((hold, key)) = call_hold {
         let store = Store::open(&cwd.join(STORE));
         let job = store.load_job(key)?;
         if store.load_call(key).is_some()
@@ -899,17 +1045,40 @@ fn observe(
             reply.dispatch = Some("dispatched");
         } else if job.is_some_and(|job| job.state == JobState::Submitting) {
             uncertain(reply);
-        } else if let Some((code, message)) = terminal.and_then(|_| {
-            events
-                .iter()
-                .rfind(|event| event["event"] == "call_attempt_failed")
-                .filter(|event| event["retryable"] == false)
-                .and_then(confirmed_refusal)
-        }) {
-            reply.refuse(code, message);
-            reply.dispatch = Some("not_dispatched");
         } else {
-            uncertain(reply);
+            let failure = terminal.and_then(|_| {
+                events
+                    .iter()
+                    .rfind(|event| {
+                        event["event"] == "call_attempt_failed"
+                            && event["call"] == key
+                            && event["invocation_id"] == hold["invocation_id"]
+                    })
+                    .filter(|event| event["retryable"] == false)
+            });
+            if let Some((code, message)) = failure.and_then(confirmed_refusal) {
+                reply.refuse(code, message);
+                reply.dispatch = Some("not_dispatched");
+            } else if failure.is_some_and(|event| event["outcome"] == "failed")
+                && events.iter().any(|event| {
+                    // FX also books the hold after a lost reply. Only a provider-reported
+                    // cost on this attempt establishes dispatch from its failure record.
+                    event["event"] == "budget_settled"
+                        && event["node_id"] == hold["node_id"]
+                        && event["invocation_id"] == hold["invocation_id"]
+                        && event["reported"] == true
+                })
+            {
+                reply.report.failure(
+                    "failed",
+                    Some("call_failed"),
+                    "the provider call failed after dispatch",
+                    Value::Null,
+                );
+                reply.dispatch = Some("dispatched");
+            } else {
+                uncertain(reply);
+            }
         }
     } else if let Some(last) = terminal {
         if last["event"] == "run_cancelled" {
@@ -983,14 +1152,20 @@ fn collect(
     if reply.report.status != "recoverable" {
         return Ok(());
     }
-    let Disposition::Admitted { call, binding } = &record.disposition else {
+    let Disposition::Admitted {
+        call,
+        binding,
+        route_entry,
+    } = &record.disposition
+    else {
         return Ok(());
     };
-    let Some(mut table) = bindings_table(bindings, reply)? else {
+    let Some(mut table) = bindings_table(bindings, &call.capability, Some(&call.route), reply)?
+    else {
         return Ok(());
     };
-    let Some(selected) = table
-        .remove(&(call.capability.clone(), call.route.clone()))
+    let Some(mut selected) = table
+        .remove(&call.route)
         .filter(|selected| selected.identity() == *binding)
     else {
         reply.refuse(
@@ -999,6 +1174,7 @@ fn collect(
         );
         return Ok(());
     };
+    restore_route(&mut selected, call, route_entry.as_ref())?;
     let capability = GenerationCapability::from_name(&call.capability)
         .ok_or_else(|| Error::internal("invalid hosted record"))?;
     let inputs = call
@@ -1017,15 +1193,12 @@ fn collect(
     else {
         return Ok(());
     };
-    let expected = events
-        .iter()
-        .rfind(|event| event["event"] == "run_started")
-        .and_then(|event| event["invocation_id"].as_str())
-        .ok_or_else(|| Error::internal("invalid hosted record"))?;
+    let expected =
+        last_invocation(&events).ok_or_else(|| Error::internal("invalid hosted record"))?;
     let run = run_path(id);
     // The runner checks the last invocation and takes the folder lock before recovery; a
     // concurrent collector observes the winning invocation without acquiring another hold.
-    let _ = runner::run_with_expected_invocation(
+    let outcome = runner::run_with_expected_invocation(
         Arc::clone(&execution.engine),
         &mut execution.planner,
         &mut NoHost,
@@ -1042,8 +1215,27 @@ fn collect(
         |_| crate::interrupt::runner_started(),
     );
     crate::interrupt::runner_ended();
-    observe(cwd, id, record, reply)?;
+    if let Err(runner::RunError::Fatal(error)) = outcome {
+        return Err(error);
+    }
+    let observed = observe(cwd, id, record, reply)?;
+    if matches!(outcome, Err(runner::RunError::Refused(_)))
+        && reply.report.status == "recoverable"
+        && last_invocation(&observed) == Some(expected)
+    {
+        reply.refuse(
+            "recovery_unavailable",
+            "the retained run could not start collection",
+        );
+    }
     Ok(())
+}
+
+fn last_invocation(events: &[Value]) -> Option<&str> {
+    events
+        .iter()
+        .rfind(|event| event["event"] == "run_started")
+        .and_then(|event| event["invocation_id"].as_str())
 }
 
 fn resolve(

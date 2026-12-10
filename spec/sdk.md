@@ -143,9 +143,9 @@ one exact selector, using `{ capability, route, credentials? }` for an
 installed adapter or `{ route, adapter }` with a routes/v1 declaration and
 a versioned `adapter()` for application-owned execution.
 
-- `routes.list(capability)` lists admitted route facts. `calls.estimate(request)`
-  returns an advisory forecast without creating run state or connecting to a
-  provider adapter.
+- `routes.list(capability)` lists admitted route facts for that capability.
+  `calls.estimate(request)` resolves the exact selector and returns an advisory
+  forecast without creating run state or connecting to a provider adapter.
 - `calls.start(request, { requestId, maxUsd, onAccepted?, signal? })` sends one
   engine start. The caller saves its 32-character lowercase hexadecimal
   request ID before invoking it. FX computes the current allowance and records
@@ -153,8 +153,8 @@ a versioned `adapter()` for application-owned execution.
   request and ceiling.
 - `calls.status(requestId)` inspects state without credentials. An explicit
   `calls.collect(requestId)` can collect a retained job in the same host scope
-  under the original approval. The compatible adapter and its provider setup
-  must be available for collection.
+  under the original approval and admitted route facts. The compatible adapter
+  and its provider setup must be available for collection.
 - A successful result has a capability discriminant and a named output,
   `outputs.image` or `outputs.video`. Pass the recorded reference to
   `calls.resolveFile(requestId, reference)` to obtain the verified local path.

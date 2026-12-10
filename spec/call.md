@@ -247,8 +247,11 @@ text-initiated [image](capabilities.md#2-imagegenerate) and
 [video](capabilities.md#6-videogenerate) generation. File inputs use authored
 workflows. Provider-specific inputs use the standard `provider_options` object.
 
-The `bindings` array admits one entry per capability and selector. An installed
-binding is `{capability, route, credential?}`. For live work it needs an explicit
+The `bindings` array admits one entry per capability and selector. Listing
+resolves the bindings for the requested capability. Estimation, start and
+collection resolve the exact binding for the call. Duplicate matching bindings
+are refused before selecting a route. An installed binding is
+`{capability, route, credential?}`. For live work it needs an explicit
 key for the API-key adapter that serves the route in FX's installed table. The
 engine uses that adapter's installed endpoint and mapping. An application binding
 is `{route, adapter_version, adapter_kind, adapter_socket?}`. Its `route` is a
@@ -268,7 +271,7 @@ private endpoints and provider handles belong to the host or adapter.
 | `estimate` | `call`, `bindings` | `estimated` with resolved route and advisory forecast, or a refusal. Estimation reads local facts without reserving an ID, creating a run, or connecting to a provider adapter. |
 | `start` | `call`, `bindings`, `request_id`, `max_usd` | Validate and admit the call, reserve the ID durably, then execute. The ID is 32 lowercase hexadecimal characters and the ceiling is a decimal string. No earlier operation is required. |
 | `status` | `request_id` | Observe retained state offline. A missing ID or a different authority yields `request_unknown`. |
-| `collect` | `request_id`, `bindings` | Recover the retained job or cached outcome for the original accepted call. FX requires the original route fingerprint and adapter contract, reuses the original run, attempt and ceiling, and serializes collection with the current writer. |
+| `collect` | `request_id`, `bindings` | Recover the retained job or cached outcome using the admitted route facts and the original run, attempt and ceiling. FX checks the current binding against the original route fingerprint and adapter contract, and serializes collection with the current writer. |
 | `resolve_file` | `request_id`, `reference` | Resolve an exact recorded output for this request through [native file resolution](files.md#native-resolution). An unavailable copy has `local_path: null` and a reason. |
 
 Start checks the current allowance. A priced or capped route needs a ceiling
@@ -289,8 +292,12 @@ Stdout emits JSON lines. Before dispatch, start emits
 `fx-host-call-result-v2` reports status, request and run identity, route,
 forecast, ceiling and recorded charge when available. `pending` indicates
 an active writer. `recoverable` indicates retained work that can be collected.
+If FX cannot resume the run, collection reports a refusal and preserves the
+retained work for later recovery. A recorded terminal failure with a
+provider-reported cost yields `failed` with `dispatch: "dispatched"`.
 `uncertain` means FX lacks sufficient evidence of the provider outcome,
-including after loss of a submission reply with no retained handle.
+including after loss of a submission reply with no retained handle or a
+request reply where FX booked the allowance without a provider-reported cost.
 Neither uncertainty nor a lookup miss confirms that replacement is safe.
 `dispatch` is `dispatched`, `not_dispatched`, `unknown` or null. Only
 `not_dispatched` affirms that the old ID is closed to dispatch.
