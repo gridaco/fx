@@ -1,0 +1,24 @@
+{
+  "fx": "routes/v1",
+  "routes": [
+    {
+      "capability": "video.generate",
+      "route": "motion-b@acme-jobs",
+      "model_id": "acme/motion-b",
+      "features": ["text_to_video"],
+      "price": {"low_usd": 0.2, "high_usd": 0.4}
+    },
+    {
+      "capability": "image.generate",
+      "route": "image-a@acme",
+      "features": ["gif_output", "png_output"],
+      "price": {"low_usd": 0.02, "high_usd": 0.04}
+    },
+    {
+      "capability": "image.generate",
+      "route": "image-b@acme",
+      "features": ["png_output"],
+      "price": {"usd": 0.01}
+    }
+  ]
+}

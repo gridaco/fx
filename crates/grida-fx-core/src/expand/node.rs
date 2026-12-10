@@ -937,7 +937,7 @@ impl Expander<'_> {
         if let Some(port) = spec.inputs.get(name) {
             value = self.port_files(value, port, at);
         } else if spec.is_template(name)
-            && self.env.workflow.source != crate::project::INLINE_IMAGE_SOURCE
+            && !crate::project::is_inline_call_source(&self.env.workflow.source)
             && let Some(path) = project_path(&value)
         {
             value = self.project_file(&path, at);

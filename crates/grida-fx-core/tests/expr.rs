@@ -351,6 +351,9 @@ fn mixed_templates_with_pending_or_failed_parts() {
     // A pending part makes the whole string pending, with exact refs.
     let value = rendered("v=${{ P }} and ${{ Q.x }}").unwrap();
     assert_eq!(refs(&value), ["a#1", "b#1"]);
+    assert!(!value.may_contain_files());
+    assert!(rendered("${{ P }}").unwrap().may_contain_files());
+    assert!(!Val::List(vec![value.clone()]).may_contain_files());
     let Val::Pending(p) = &value else { panic!() };
     let a = Pending::of("a#1", None);
     let qx = Pending::of("b#1", None).derive("field", &[s("x")]).unwrap();

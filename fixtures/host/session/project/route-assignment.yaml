@@ -1,0 +1,15 @@
+fx: workflow/v1
+id: route-assignment
+title: The defaulted step keeps its specific approved route
+steps:
+  chosen:
+    uses: fx/image.generate@1
+    with: { prompt: A compass sketch }
+  ink:
+    uses: fx/image.generate@1
+    route: ink@acme
+    with: { prompt: An ink study }
+  paper:
+    uses: fx/image.generate@1
+    route: paper@acme
+    with: { prompt: A paper study }

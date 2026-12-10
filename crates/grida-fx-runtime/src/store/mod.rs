@@ -203,10 +203,34 @@ impl Store {
     /// A source that cannot be read or that changes while it is copied is
     /// [`StoreError::Source`]; a store that cannot be written is [`StoreError::Io`].
     pub fn put_file(&self, source: &Path, label: &str) -> Result<Stored, StoreError> {
+        self.put_source(|| File::open(source), label)
+    }
+
+    /// Stores an already opened source without resolving any path again.
+    pub(crate) fn put_open_file(
+        &self,
+        mut source: File,
+        label: &str,
+    ) -> Result<Stored, StoreError> {
+        use std::io::{Seek, SeekFrom};
+        self.put_source(
+            || {
+                source.seek(SeekFrom::Start(0))?;
+                source.try_clone()
+            },
+            label,
+        )
+    }
+
+    fn put_source(
+        &self,
+        mut open: impl FnMut() -> io::Result<File>,
+        label: &str,
+    ) -> Result<Stored, StoreError> {
         let unreadable = |error: &io::Error| {
             StoreError::Source(format!("cannot read {label}: {}", io_reason(error)))
         };
-        let (digest, size) = File::open(source)
+        let (digest, size) = open()
             .and_then(|mut file| hash_reader(&mut file))
             .map_err(|e| unreadable(&e))?;
         if self.has(&digest, size) {
@@ -218,7 +242,7 @@ impl Store {
         let failed = |error: &io::Error| io_error(relative.clone(), error);
         let folder = parent_of(&path);
         fs::create_dir_all(folder).map_err(|e| failed(&e))?;
-        let mut source_file = File::open(source).map_err(|e| unreadable(&e))?;
+        let mut source_file = open().map_err(|e| unreadable(&e))?;
         let mut temp = TempFile::create(folder).map_err(|e| failed(&e))?;
         let mut hasher = Sha256::new();
         let mut copied = 0u64;
@@ -663,7 +687,8 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The SHA-256 (hex) and length of everything a reader yields, streamed.
-fn hash_reader(reader: &mut impl Read) -> io::Result<(String, u64)> {
+/// Returns the SHA-256 digest and byte count of the stream.
+pub fn hash_reader(reader: &mut impl Read) -> io::Result<(String, u64)> {
     let mut hasher = Sha256::new();
     let mut size = 0u64;
     let mut buffer = vec![0u8; CHUNK];

@@ -133,6 +133,90 @@ inspect and respond while the execution call is pending. `inspect_requests` /
 already running local project viewer. The URL is null when no verified viewer
 is available. Neither inspection nor registration starts a server.
 
+## Hosted direct calls
+
+The Node SDK exports `Fx` from `@grida/fx`. Construct it with
+`new Fx({ host: { directory, authority, bindings } })`. The private directory
+retains state across processes. The application authorizes access and supplies
+the same nonsecret funding authority for that scope. Each binding admits
+one exact selector, using `{ capability, route, credentials? }` for an
+installed adapter or `{ route, adapter }` with a routes/v1 declaration and
+a versioned `adapter()` for application-owned execution.
+
+The SDK sends bindings for the requested capability on list and the exact
+selector on estimate and start. Collection uses the configured bindings to
+reattach the original route by request ID. The engine's 32 KiB request limit
+applies to each operation.
+
+- `routes.list(capability)` lists admitted route facts for that capability.
+  `calls.estimate(request)` resolves the exact selector and returns an advisory
+  forecast without creating run state or connecting to a provider adapter.
+- `calls.start(request, { requestId, maxUsd, onAccepted?, signal? })` sends one
+  engine start. The caller saves its 32-character lowercase hexadecimal
+  request ID before invoking it. FX computes the current allowance and records
+  admission before it dispatches. An accepted ID can be replayed with the same
+  request and ceiling.
+- `calls.status(requestId)` inspects state without credentials. An explicit
+  `calls.collect(requestId)` can collect a retained job in the same host scope
+  under the original approval and admitted route facts. The compatible adapter
+  and its provider setup must be available for collection.
+- A successful result has a capability discriminant and a named output,
+  `outputs.image` or `outputs.video`. Pass the recorded reference to
+  `calls.resolveFile(requestId, reference)` to obtain the verified local path.
+  The path belongs to the trusted application. The application can retry
+  delivery independently of FX.
+
+See the [engine protocol](call.md#6-hosted-direct-calls) for result states,
+allowances and evidence of dispatch. Python applications use one-step
+workflows for this job with the regular run, recovery and file APIs. The
+same root host context also supports [authored workflows](#launcher-attached-cli-and-workflows).
+
+## Launcher-attached CLI and workflows
+
+`Fx.listen({ authorize, authorizeFiles?, onAccepted?, deliver? })` opens a
+[launcher host session](host.md) for the same private state, funding authority
+and admitted bindings used by `Fx.calls`. Configure host route defaults in
+`host.defaults`. Pass `session.env` to ordinary FX commands and close the session
+when the launcher is finished. For a confined shell, `await session.connect()`
+returns an anonymous broker socket and environment. Pass the socket as descriptor
+3 in the shell's `stdio` array. Close the application's copy after launch. The
+shell can run ordinary FX commands sequentially or concurrently with that one
+descriptor. The trusted worker keeps binding credentials and receipts private.
+
+`authorize(operation)` receives a fresh operation ID, resolved plan identity,
+forecast, available ceiling and operation kind. The application journals the
+ID before returning `{ maxUsd }` or null. `onAccepted(receipt)` observes durable
+acceptance. `deliver({ id, outputs })` receives verified named local files and
+any requested destinations, and returns caller-visible paths by output name.
+Configure it when relaying commands that produce file outputs. FX checks that
+the publisher is present before approval and keeps forecasts and workflows
+with known file-free outputs available.
+
+`authorizeFiles(transfer)` receives the accepted operation ID, concrete
+capability and route, call key, and the verified files proposed for that
+provider call. Return true to allow those exact bytes to transfer. FX
+declines when the callback is absent or returns false.
+
+A restarted application opens a session with the original funding authority.
+Use `session.status(id)` to read its receipt, `session.collect(id)` to continue a
+retained job with a compatible binding, and `session.deliver(id)` to repeat
+publication of a recorded result. Collection records the recovered result.
+Delivery publishes its original verified output separately.
+To recover an unfinished CLI-relayed workflow, launch ordinary `grida fx resume`
+with `--live --recover` under the original caller workspace and confinement.
+Use `grida fx inspect OPERATION_ID --standalone` to open a scoped viewer.
+
+For authored workflows, use `fx.workflows.prepare(target, options)` and
+`fx.workflows.run(plan, { live: true, name, maxUsd, onAuthorize? })`. The SDK compares the
+prepared host plan identity with the resolved plan before authorizing the run.
+Use `onAuthorize(operation)` to save `operation.id` before the SDK returns
+the approved ceiling to FX.
+Pass `authorizeFiles` to `fx.workflows.run` and `fx.workflows.collect` when
+the host permits specific provider transfers.
+Call `fx.workflows.collect(id)` to recover with the same host context. Python can
+launch the ordinary CLI with a host attachment supplied by the application.
+The listener and root hosted workflow convenience API are available in Node.
+
 ## One-shot image calls
 
 JavaScript exposes `HostedCalls` from `@grida/fx` for Node.js applications on

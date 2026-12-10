@@ -1455,7 +1455,7 @@ class GraphCheck:
         if not isinstance(source, str) or not isinstance(workflow_id, str):
             self.notes.append(skip + "the graph names no workflow file")
             return
-        is_inline = source == "fx:call/image.generate"
+        is_inline = source in {"fx:call/image.generate", "fx:call/video.generate"}
         if ":" in source and not is_inline:
             self.notes.append(skip + f"{source} is a builder, which this checker cannot run")
             return

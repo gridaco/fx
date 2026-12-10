@@ -120,6 +120,7 @@ pub struct LanguageHost {
     /// (spec/protocol.md §1); programs inside it are named from the open project with `..`
     /// segments.
     planning_root: Option<PathBuf>,
+    launcher: Option<process::Launcher>,
     process: Option<HostProcess>,
     /// What `initialize` answered.
     pub info: Option<InitializeResult>,
@@ -142,6 +143,7 @@ impl LanguageHost {
             program: None,
             entry: None,
             planning_root: None,
+            launcher: None,
             process: None,
             info: None,
             failure: None,
@@ -182,6 +184,12 @@ impl LanguageHost {
     /// the open project's when it locates the program (spec/protocol.md §1).
     pub fn with_planning_root(mut self, root: PathBuf) -> LanguageHost {
         self.planning_root = Some(root);
+        self
+    }
+
+    /// Starts authored nodes through this caller's authority.
+    pub fn with_launcher(mut self, launcher: process::Launcher) -> LanguageHost {
+        self.launcher = Some(launcher);
         self
     }
 
@@ -270,6 +278,19 @@ impl LanguageHost {
 
     /// How the host of the open project starts; `Err` is why it cannot.
     fn spec(&self) -> Result<HostSpec, String> {
+        if let Some(launcher) = &self.launcher {
+            let root = self
+                .project_root
+                .clone()
+                .ok_or("the node host has no project")?;
+            return Ok(HostSpec::relayed(
+                self.language,
+                root,
+                self.planning_root.clone(),
+                self.sources.clone(),
+                launcher.clone(),
+            ));
+        }
         // With a project, there is always a program.
         let (Some(root), Some(program)) = (self.project_root.clone(), self.program()) else {
             return Err("the node host has no project: open one before describe or build".into());
@@ -562,6 +583,14 @@ impl NodeHosts {
         NodeHosts {
             python: self.python.with_planning_root(root.clone()),
             typescript: self.typescript.with_planning_root(root),
+        }
+    }
+
+    /// Starts both languages through the caller's authority.
+    pub fn with_launcher(self, launcher: process::Launcher) -> NodeHosts {
+        NodeHosts {
+            python: self.python.with_launcher(launcher.clone()),
+            typescript: self.typescript.with_launcher(launcher),
         }
     }
 

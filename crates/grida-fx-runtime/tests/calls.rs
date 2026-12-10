@@ -141,6 +141,7 @@ fn live_with(
         invocation_id: "inv".into(),
         fresh_id: None,
         recover: false,
+        recovery_calls: None,
         single_attempt: false,
         prior_call_charges: Default::default(),
         runs: AtomicU64::new(0),
@@ -2180,6 +2181,55 @@ async fn concurrent_invocations_share_one_long_job_submission() {
 }
 
 #[tokio::test]
+async fn scoped_recovery_collects_only_jobs_recorded_by_the_original_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = json!({"request_id": "R1"});
+    let fake = FakeAdapter::long_job(
+        Vec::new(),
+        vec![Collected::Answered(answered(b"picture", Some(Usd(20_000))))],
+    );
+    let mut adapters = Adapters::new();
+    adapters.register("image.generate", "acme", fake.as_job());
+    let engine = engine(dir.path(), adapters, true);
+    let job = job_record(JobState::Submitted, Some(handle.clone()));
+    engine.store.save_job(&job).unwrap();
+    let site = site(vec![img_a()], &[("image.generate", 1)]);
+    let files = RunFiles::new();
+    let recover = |keys| {
+        let mut services = live(Arc::clone(&engine), Some(Usd::ZERO));
+        let options = Arc::get_mut(&mut services).unwrap();
+        options.recover = true;
+        options.recovery_calls = Some(keys);
+        let site = &site;
+        let files = &files;
+        async move {
+            call(
+                &services,
+                site,
+                &CallCounter::new(),
+                files,
+                "image.generate",
+                lantern_request(),
+            )
+            .await
+        }
+    };
+
+    let error = rpc(recover(Default::default()).await);
+    assert_eq!(error.code, ErrorCode::NotLive.code());
+    assert!(fake.log().is_empty());
+    assert_eq!(engine.store.load_job(LANTERN_KEY).unwrap(), Some(job));
+
+    let collected = recover([LANTERN_KEY.to_owned()].into()).await.unwrap();
+    assert!(!collected.cached);
+    assert!(matches!(&fake.log()[..], [FakeCall::Collect(_, h)] if *h == handle));
+
+    let cached = recover(Default::default()).await.unwrap();
+    assert!(cached.cached);
+    assert_eq!(fake.log().len(), 1);
+}
+
+#[tokio::test]
 async fn legacy_and_unavailable_jobs_block_paid_submission() {
     let dir = tempfile::tempdir().unwrap();
     let handle = json!({"request_id": "R1"});
@@ -3225,6 +3275,84 @@ async fn a_cancelled_question_sends_cancel_and_drops_the_late_answer() {
     tokio::task::yield_now().await;
     assert!(!dir.path().join(".fx/cache/stand-in/calls").exists());
     assert_eq!(services.calls_running(), 0);
+}
+
+#[tokio::test]
+async fn provider_file_consent_covers_the_concrete_verified_bytes() {
+    use grida_fx_runtime::engine::ProviderFileConsent;
+
+    struct Consent(&'static str);
+
+    impl ProviderFileConsent for Consent {
+        fn authorize<'a>(
+            &'a self,
+            capability: &'a str,
+            route: &'a str,
+            key: &'a str,
+            files: &'a [FileValue],
+        ) -> grida_fx_providers::BoxFuture<'a, Result<bool, String>> {
+            Box::pin(async move {
+                assert_eq!((capability, route), ("image.generate", "img-a@acme"));
+                assert!(grida_fx_core::value::is_digest(key));
+                let [file] = files else {
+                    panic!("expected precisely the referenced file");
+                };
+                assert_eq!(
+                    (file.name.as_str(), file.kind.as_str(), file.size),
+                    ("brief.txt", "text/plain", 5)
+                );
+                let path = file.location.as_ref().unwrap();
+                assert_eq!(std::fs::read(path).unwrap(), b"first");
+                assert_eq!(file.digest, file_digest(b"first"));
+                if self.0 == "change" {
+                    std::fs::remove_file(path).unwrap();
+                    std::fs::write(path, b"other").unwrap();
+                }
+                Ok(self.0 != "deny")
+            })
+        }
+    }
+
+    for decision in ["approve", "deny", "change"] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeAdapter::plain(vec![Sent::Answered(answered(&lantern_png(), Some(Usd(1))))]);
+        let mut adapters = Adapters::new();
+        adapters.register("image.generate", "acme", fake.as_request());
+        let engine = engine(dir.path(), adapters, true);
+        let engine = Arc::new(
+            Arc::into_inner(engine)
+                .unwrap_or_else(|| panic!("unshared engine"))
+                .with_provider_file_consent(Arc::new(Consent(decision))),
+        );
+        let input = file(b"first", "text/plain", "brief.txt");
+        let files = RunFiles::new();
+        files.insert(&input);
+        engine.store.put_bytes(b"first").unwrap();
+        let services = live(engine, Some(Usd(1_000_000)));
+        let result = call(
+            &services,
+            &site(vec![img_a()], &[("image.generate", 1)]),
+            &CallCounter::new(),
+            &files,
+            "image.generate",
+            json!({"prompt":"A kite", "input": {"file":input.digest}}),
+        )
+        .await;
+        if decision == "approve" {
+            assert!(result.is_ok(), "{result:?}");
+            assert!(matches!(fake.log().as_slice(), [FakeCall::Send(_)]));
+        } else {
+            let error = rpc(result);
+            assert_eq!(error.code, ErrorCode::CapabilityRefused.code());
+            assert!(error.message.contains(if decision == "change" {
+                "changed before transfer"
+            } else {
+                "host declined"
+            }));
+            assert!(fake.log().is_empty());
+            assert_eq!(services.ledger.as_ref().unwrap().charged(), Usd::ZERO);
+        }
+    }
 }
 
 #[tokio::test]

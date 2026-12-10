@@ -1,0 +1,11 @@
+fx: workflow/v1
+id: deferred-route-assignment
+title: A repeated image uses the approved project routing settings
+steps:
+  select:
+    uses: ./nodes.mjs#select
+  draw:
+    uses: fx/image.generate@1
+    for_each: ${{ steps.select.outputs.items.prompts }}
+    max: 1
+    with: { prompt: "${{ item }}" }

@@ -1,0 +1,10 @@
+{
+  "fx": "routes/v1",
+  "routes": [
+    {
+      "capability": "image.generate",
+      "route": "ink@acme",
+      "price": { "usd": 0 }
+    }
+  ]
+}

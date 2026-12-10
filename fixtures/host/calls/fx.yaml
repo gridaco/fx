@@ -1,0 +1,13 @@
+fx: project/v1
+budget: { max_usd: 1 }
+routes:
+  video.generate: motion-b@acme-jobs
+  image.generate: image-a@acme
+route_tables: [routes.json]
+providers:
+  acme-jobs:
+    base_url: { default: "https://jobs.acme.test/v1" }
+    adapter: adapters.mjs#motionJobs
+  acme:
+    base_url: { default: "https://images.acme.test/v1" }
+    adapter: adapters.mjs#pictures

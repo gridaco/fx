@@ -43,6 +43,17 @@ class Clock implements ViewerPollingScheduler {
 }
 
 describe("project route and artifact boundary", () => {
+  test("a hosted grant selects a single run and its exact artifact prefix", () => {
+    const hosted = parseViewerRoute(`/r/${id}/`);
+    const base = `/r/${id}/api`;
+    expect(hosted).toEqual({ api_base: base, project_id: null, entry_id: null, kind: "run" });
+    expect(parseViewerEntry(run(base), hosted)).toEqual(run(base));
+    expect(() => parseViewerEntry(catalog(), hosted)).toThrow();
+    expect(() => parseViewerEntry(run(apiBase), hosted)).toThrow();
+    expect(() => parseViewerEntry(run(`/r/${digest}/api`), hosted)).toThrow();
+    expect(() => parseViewerRoute(`/r/${id.toUpperCase()}/`)).toThrow();
+  });
+
   test("resolves root, run, and plan paths without accepting arbitrary request prefixes", () => {
     expect(parseViewerRoute("/")).toEqual({ api_base: "/api", project_id: null, entry_id: null, kind: "root" });
     expect(route).toEqual({ api_base: apiBase, project_id: project, entry_id: id, kind: "run" });

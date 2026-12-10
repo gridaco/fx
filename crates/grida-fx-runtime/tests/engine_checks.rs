@@ -106,6 +106,7 @@ fn run(root: &Path, adapter: grida_fx_providers::Adapter) -> Arc<Services> {
         invocation_id: "inv".into(),
         fresh_id: None,
         recover: false,
+        recovery_calls: None,
         single_attempt: false,
         prior_call_charges: Default::default(),
         runs: AtomicU64::new(0),

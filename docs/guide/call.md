@@ -20,48 +20,35 @@ npm install -g grida
 **Try this in Codex or Claude Code:**
 
 > Make a five-second video of a brass compass needle settling on north. Use Grida FX
-> with the Grida Gateway video route below. Write the workflow and show me the cost
+> with the Grida Gateway video route below. Show me the cost
 > estimate first. Wait for my approval and spending limit before generating `compass.mp4`.
 
 The agent runs the CLI locally. The selected provider generates the media and bills
 the account associated with that route. You can plan the examples below before
-configuring credentials. For a single image, `grida fx call` takes a prompt directly.
-For video, music and 3D, give `grida fx plan` and `grida fx run` a workflow file.
+configuring credentials. For a single image or text-to-video clip, `grida fx call` takes a prompt directly.
+For music and 3D, give `grida fx plan` and `grida fx run` a workflow file.
 For live generation, [choose a provider](13-providers.md)
 and set its key in your environment or sign in to the supported local tool.
 
 ## Generate a video from Codex or the terminal
 
-Save this as `clip.yaml`. The Grida Gateway route accepts a text prompt, so this
-example can start without a reference image.
-
-```yaml
-fx: workflow/v1
-id: compass-clip
-title: Compass needle settling on north
-steps:
-  shot:
-    uses: fx/video.generate@1
-    route: alibaba/wan-3.0@gg
-    with:
-      prompt: A brass compass needle swings once and settles on north. Overhead shot.
-      duration: 5
-      resolution: 720p
-      aspect_ratio: "16:9"
-outputs:
-  clip: ${{ steps.shot.outputs.video }}
-```
+The Grida Gateway route accepts a text prompt. Forecast a five-second clip:
 
 ```sh
-grida fx plan clip.yaml
+grida fx call video.generate --route alibaba/wan-3.0@gg \
+  --prompt "A brass compass needle swings once and settles on north. Overhead shot." \
+  --duration 5 --resolution 720p --aspect-ratio 16:9 --dry-run
 ```
 
-The plan reports one provider call and its estimated cost. When you approve it, set
-`APPROVED_USD` to your dollar limit and make `GG_API_KEY` available to FX.
-This command generates the clip and copies the output to `compass.mp4`:
+When you approve the forecast, set `APPROVED_USD` to your dollar limit and make
+`GG_API_KEY` available to FX. This command generates the clip and copies it to
+`compass.mp4`:
 
 ```sh
-grida fx run clip.yaml --live --max-usd "$APPROVED_USD" --deliver clip=compass.mp4
+grida fx call video.generate --route alibaba/wan-3.0@gg \
+  --prompt "A brass compass needle swings once and settles on north. Overhead shot." \
+  --duration 5 --resolution 720p --aspect-ratio 16:9 \
+  --live --max-usd "$APPROVED_USD" --out compass.mp4
 ```
 
 To animate an existing illustration, see the [image-to-video example](../../examples/movie-sprite/README.md).
@@ -145,6 +132,10 @@ Choose an unused filename for `--out`. FX keeps a copy in the run folder and can
 replay a cached image. Add `--fresh` to the live command for another generation,
 or `--json` to read the output path in a script. For a metered image route, set a
 ceiling with `--max-usd` or the project's `budget.max_usd`. [One-shot call reference](../../spec/call.md)
+
+For an animated GIF, choose a configured route that declares `gif_output` and
+add `--output-format gif --out compass.gif` to the live image call. You can preview
+the same request with `--output-format gif --dry-run`.
 
 To see which models your installation can route to, run `grida fx nodes video.generate`
 (or `music.generate`, `mesh.generate` or `image.generate`). A project can also keep

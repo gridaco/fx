@@ -137,6 +137,8 @@ pub struct RunOptions {
     pub require_estimates: bool,
     /// Permit only call cache hits and collection of retained jobs.
     pub recover: bool,
+    /// When present, only these recorded call keys may contact a provider during recovery.
+    pub recovery_calls: Option<BTreeSet<String>>,
     /// Allow one attempt per call. A send proven not received can still be resent.
     pub single_attempt: bool,
     /// The workflow's takes file, project-relative (recorded in `plan.json`).
@@ -278,7 +280,9 @@ pub fn run_with_fallible_ready(
     run_with_guarded_ready(engine, planner, host, plan, options, None, ready)
 }
 
-fn run_with_guarded_ready(
+/// Publishes a caller-owned receipt under the same run lock that checks the source invocation.
+/// A publication error closes the new invocation before executing its run-phase steps.
+pub fn run_with_guarded_ready(
     engine: Arc<Engine>,
     planner: &mut Planner,
     host: &mut dyn NodeHost,
@@ -680,6 +684,7 @@ fn invoke(
     );
     services.fresh_id.clone_from(&planner.fresh_id);
     services.recover = options.recover;
+    services.recovery_calls.clone_from(&options.recovery_calls);
     services.single_attempt = options.single_attempt;
     services.prior_call_charges = prior_call_charges(&prior);
     let services = Arc::new(services);

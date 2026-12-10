@@ -134,8 +134,16 @@ fn selected(
             "the current directory cannot be read",
         ))
     })?;
-    exact_folder(given, &cwd, wait)
-        .map_err(|(code, message)| Box::new(ControlResult::error(operation, code, &message)))
+    let path = exact_folder(given, &cwd, wait)
+        .map_err(|(code, message)| Box::new(ControlResult::error(operation, code, &message)))?;
+    super::check_run_access(&path).map_err(|error| {
+        Box::new(ControlResult::error(
+            operation,
+            "invalid_target",
+            &error.message,
+        ))
+    })?;
+    Ok(path)
 }
 
 fn report(result: &ControlResult, json: bool) -> u8 {

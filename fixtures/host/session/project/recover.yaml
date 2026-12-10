@@ -1,0 +1,10 @@
+fx: workflow/v1
+id: recover
+title: A long hosted video
+steps:
+  motion:
+    uses: fx/video.generate@1
+    route: motion@acme
+    with: { prompt: A turning lantern, duration: 1.001 }
+outputs:
+  lantern: ${{ steps.motion.outputs.video }}

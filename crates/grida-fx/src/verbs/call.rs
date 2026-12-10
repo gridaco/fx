@@ -1,7 +1,11 @@
-//! The in-memory one-step image workflow (spec/call.md).
+//! Engine-owned one-step workflows for the one-shot command (spec/call.md).
 
 #[cfg(unix)]
+mod attached;
+#[cfg(unix)]
 pub mod host;
+#[cfg(unix)]
+pub(crate) use attached::recover as recover_attached;
 
 #[cfg(not(unix))]
 pub mod host {
@@ -20,12 +24,15 @@ use grida_fx_core::Error;
 use grida_fx_core::host::NodeHost;
 use grida_fx_core::money::Usd;
 use grida_fx_core::plan::{Estimate, output::forecast_document};
-use grida_fx_core::project::{ImageCall, PlanRequest, Planner, make_image_call_planner};
+use grida_fx_core::project::{
+    GenerationCall, GenerationCapability, PlanRequest, Planner, make_call_planner,
+};
+use grida_fx_core::val::Val;
 use grida_fx_runtime::engine::Engine;
 use grida_fx_runtime::folder::{new_folder, output_files, same_file};
 use grida_fx_runtime::runner::{self, RunError, RunOptions};
 use grida_fx_runtime::stderr;
-use serde_json::{Value, json};
+use serde_json::{Map, Number, Value, json};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -57,15 +64,30 @@ fn execute(args: &CallArgs, report: &mut Report) -> Result<u8, Error> {
     if args.fresh && !args.live && args.stand_in.is_none() {
         return Err(Error::usage("--fresh needs --live or --stand-in"));
     }
-    let size = args.size.as_deref().map(Value::from);
-    grida_fx_providers::wire::parse_size(size.as_ref())
-        .map_err(|message| Error::usage(format!("--{message}")))?;
+    let capability = GenerationCapability::from_name(&args.capability)
+        .ok_or_else(|| Error::usage("unsupported one-shot capability"))?;
+    let inputs = call_inputs(args, capability)?;
     let cwd = working_directory()?;
     let max_usd = args
         .max_usd
         .as_deref()
         .map(|s| amount("--max-usd", s))
         .transpose()?;
+    #[cfg(unix)]
+    if let Some(session) = crate::attached::current() {
+        return attached::execute(
+            session,
+            args,
+            capability,
+            &inputs,
+            PlanRequest {
+                cwd,
+                max_usd,
+                ..PlanRequest::default()
+            },
+            report,
+        );
+    }
     let stand_in = args
         .stand_in
         .as_deref()
@@ -83,13 +105,12 @@ fn execute(args: &CallArgs, report: &mut Report) -> Result<u8, Error> {
         builtin_routes: crate::engine::builtin_routes()?,
         ..PlanRequest::default()
     };
-    let call = ImageCall {
-        prompt: &args.prompt,
+    let call = GenerationCall {
+        capability,
         route: args.route.as_deref(),
-        background: args.background.as_deref(),
-        size: args.size.as_deref(),
+        inputs: &inputs,
     };
-    let mut planner = make_image_call_planner(&request, call, &mut host)?;
+    let mut planner = make_call_planner(&request, call, &mut host)?;
     if args.route.is_none()
         && !planner
             .project
@@ -100,7 +121,10 @@ fn execute(args: &CallArgs, report: &mut Report) -> Result<u8, Error> {
         report.failure(
             "refused",
             Some("no_route"),
-            "select a route with --route or set routes.image.generate in fx.yaml",
+            &format!(
+                "select a route with --route or set routes.{} in fx.yaml",
+                capability.name()
+            ),
             Value::Null,
         );
         return Ok(1);
@@ -125,7 +149,70 @@ fn execute(args: &CallArgs, report: &mut Report) -> Result<u8, Error> {
     ran
 }
 
-fn fresh_id() -> Result<String, Error> {
+fn call_inputs(
+    args: &CallArgs,
+    capability: GenerationCapability,
+) -> Result<Map<String, Value>, Error> {
+    let mut inputs = Map::from_iter([("prompt".into(), Value::from(args.prompt.as_str()))]);
+    for (name, flag, value, allowed) in [
+        (
+            "background",
+            "--background",
+            args.background.as_deref(),
+            GenerationCapability::Image,
+        ),
+        (
+            "size",
+            "--size",
+            args.size.as_deref(),
+            GenerationCapability::Image,
+        ),
+        (
+            "output_format",
+            "--output-format",
+            args.output_format.as_deref(),
+            GenerationCapability::Image,
+        ),
+        (
+            "resolution",
+            "--resolution",
+            args.resolution.as_deref(),
+            GenerationCapability::Video,
+        ),
+        (
+            "aspect_ratio",
+            "--aspect-ratio",
+            args.aspect_ratio.as_deref(),
+            GenerationCapability::Video,
+        ),
+    ] {
+        if let Some(value) = value {
+            if capability != allowed {
+                return Err(Error::usage(format!(
+                    "{flag} is only available for {}",
+                    allowed.name()
+                )));
+            }
+            inputs.insert(name.into(), Value::from(value));
+        }
+    }
+    if let Some(duration) = args.duration {
+        if capability != GenerationCapability::Video {
+            return Err(Error::usage(
+                "--duration is only available for video.generate",
+            ));
+        }
+        let duration = Number::from_f64(duration)
+            .filter(|_| duration > 0.0)
+            .ok_or_else(|| Error::usage("--duration needs a positive number of seconds"))?;
+        inputs.insert("duration".into(), Value::Number(duration));
+    }
+    grida_fx_providers::wire::parse_size(inputs.get("size"))
+        .map_err(|message| Error::usage(format!("--{message}")))?;
+    Ok(inputs)
+}
+
+pub(crate) fn fresh_id() -> Result<String, Error> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random)
         .map_err(|_| Error::internal("cannot create a fresh call identity"))?;
@@ -141,6 +228,8 @@ fn run_prepared(
     delivery: Option<Delivery>,
     report: &mut Report,
 ) -> Result<u8, Error> {
+    let capability = GenerationCapability::from_name(&args.capability)
+        .ok_or_else(|| Error::usage("unsupported one-shot capability"))?;
     let plan = crate::engine::plan(engine, planner, host)?;
     report.route = plan
         .expansion
@@ -218,19 +307,34 @@ fn run_prepared(
         }
         return Ok(1);
     }
-    let Some((path, digest)) = outcome
-        .outputs
-        .get("image")
-        .and_then(|image| output_files("image", image).into_iter().next())
-    else {
+    let name = capability.output();
+    let Some((path, digest, kind)) = outcome.outputs.get(name).and_then(|value| {
+        let Val::File(file) = value else { return None };
+        output_files(name, value)
+            .into_iter()
+            .next()
+            .map(|(path, digest)| (path, digest, file.kind.clone()))
+    }) else {
         report.failure(
             "failed",
             Some("missing_output"),
-            "the run did not produce an image",
+            match capability {
+                GenerationCapability::Image => "the run did not produce an image",
+                GenerationCapability::Video => "the run did not produce a video",
+            },
             Value::Null,
         );
         return Ok(1);
     };
+    report.media_kind = Some(kind);
+    if capability == GenerationCapability::Video
+        && let Some(event) = recorded
+            .iter()
+            .rev()
+            .find(|event| super::event_name(event) == Some("node_finished"))
+    {
+        report.data = Some(json!({ "facts": video_facts(&event["facts"]) }));
+    }
     let artifact = folder.join(path);
     let artifact_label = shown_path(&artifact, &cwd);
     report.artifact = Some(artifact_label.clone());
@@ -263,6 +367,17 @@ struct Delivery {
 
 impl Delivery {
     fn prepare(cwd: &Path, typed: &Path) -> Result<Self, Error> {
+        let delivery = Self::validate(cwd, typed)?;
+        let parent = delivery
+            .target
+            .parent()
+            .expect("canonical destination parent");
+        crate::interrupt::with_delivery_staging(parent, tempfile::NamedTempFile::close)
+            .map_err(|error| Error::io(&delivery.label, &error))?;
+        Ok(delivery)
+    }
+
+    fn validate(cwd: &Path, typed: &Path) -> Result<Self, Error> {
         let label = typed
             .to_str()
             .ok_or_else(|| Error::usage("--out needs a UTF-8 file path"))?
@@ -282,8 +397,6 @@ impl Delivery {
             Err(error) => return Err(Error::io(&label, &error)),
             Ok(_) => return Err(Error::usage(format!("{label}: output already exists"))),
         }
-        crate::interrupt::with_delivery_staging(&parent, tempfile::NamedTempFile::close)
-            .map_err(|error| Error::io(&label, &error))?;
         Ok(Self {
             requested,
             target,
@@ -296,7 +409,7 @@ impl Delivery {
         let bytes = fs::read(artifact).map_err(io_error)?;
         if grida_fx_core::value::file_digest(&bytes) != digest {
             return Err(Error::internal(
-                "the recorded image does not match its digest",
+                "the recorded file does not match its digest",
             ));
         }
         let parent = self
@@ -335,6 +448,9 @@ struct Report {
     invocation: Option<String>,
     artifact: Option<String>,
     output: Option<String>,
+    operation: Option<String>,
+    media_kind: Option<String>,
+    data: Option<Value>,
     charged: Option<Usd>,
     ceiling: Option<Usd>,
     forecast: Option<Estimate>,
@@ -365,7 +481,7 @@ impl Report {
                 Some("node_failed") => self.failure(
                     "failed",
                     super::text(event, "code"),
-                    super::text(event, "error").unwrap_or("the image step failed"),
+                    super::text(event, "error").unwrap_or("the generation step failed"),
                     event["diagnostic"].clone(),
                 ),
                 _ => {}
@@ -374,7 +490,7 @@ impl Report {
     }
 
     fn document(&self, capability: &str, stand_in: bool) -> Value {
-        json!({
+        let mut document = json!({
             "kind": "fx-call-result-v1",
             "status": self.status,
             "capability": capability,
@@ -393,10 +509,23 @@ impl Report {
             }),
             "stand_in": stand_in,
             "error": self.error,
-        })
+        });
+        if let Some(operation) = &self.operation {
+            document["operation_id"] = Value::from(operation.as_str());
+        }
+        if let Some(kind) = &self.media_kind {
+            document["media_kind"] = Value::from(kind.as_str());
+        }
+        if let Some(data) = &self.data {
+            document["data"] = data.clone();
+        }
+        document
     }
 
     fn print(&self) {
+        if let Some(operation) = &self.operation {
+            print_line(&labelled("operation", operation));
+        }
         if let Some(route) = &self.route {
             print_line(&labelled("route", route));
         }
@@ -433,4 +562,12 @@ impl Report {
             print_line(&labelled("artifact", artifact));
         }
     }
+}
+
+/// The video result's probed facts, excluding runner accounting and cache fields.
+fn video_facts(facts: &Value) -> Map<String, Value> {
+    ["width", "height", "duration_seconds", "fps"]
+        .into_iter()
+        .filter_map(|name| facts.get(name).map(|value| (name.into(), value.clone())))
+        .collect()
 }

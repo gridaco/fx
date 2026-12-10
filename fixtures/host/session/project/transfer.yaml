@@ -1,0 +1,8 @@
+fx: workflow/v1
+id: transfer
+title: A provider file chosen by a running node
+steps:
+  transmit:
+    uses: ./transfer.mjs#transfer
+outputs:
+  receipt: ${{ steps.transmit.outputs.receipt }}

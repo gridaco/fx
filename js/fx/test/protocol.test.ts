@@ -69,6 +69,13 @@ describe("framing", () => {
     reader.end();
   });
 
+  test("a bounded peer rejects an oversized body from its header", () => {
+    const reader = new FrameReader(4);
+    expect(reader.push(framed("null")).map((body) => body.toString())).toEqual(["null"]);
+    expect(reader.push(Buffer.from("Content-Length: 5\r\n\r\n"))).toEqual([]);
+    expect(reader.broken).toEqual(new ProtocolError("a message body is too large"));
+  });
+
   test("a message is one frame of compact UTF-8 JSON", () => {
     const body = '{"jsonrpc":"2.0","id":1,"result":{"text":"é","n":0.5}}';
     expect(frame({ jsonrpc: "2.0", id: 1, result: { text: "é", n: 0.5 } })).toEqual(

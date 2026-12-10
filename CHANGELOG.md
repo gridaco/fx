@@ -14,7 +14,17 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 ### Added
 
+- Node applications can attach a host session to ordinary `grida fx` commands and fund authored workflows under one approved ceiling. Recover accepted work by its original operation ID and publish its verified named outputs through the host. [#184](https://github.com/gridaco/fx/issues/184) · [#175](https://github.com/gridaco/fx/issues/175)
+- Host sessions supervise paid work outside the caller's sandbox. A confined shell can reuse one descriptor across commands, approve exact workflow file transfers, and reopen its authorized run with `grida fx inspect OPERATION_ID --standalone`. [#183](https://github.com/gridaco/fx/pull/183)
+- Generate a video or animated GIF directly with `grida fx call` or the Node SDK’s `Fx` client. Hosted calls can start with an authorized ceiling in one operation, recover a retained video job under its admitted route by request ID, and resolve its original output offline. Video settings follow the selected adapter's supported resolutions. [#182](https://github.com/gridaco/fx/issues/182)
 - Generate SVG or animated GIF files through format-capable project routes with `fx/image.generate@2`, and split a raster image into ordered PNG layers with `fx/image.decompose@1`. [#179](https://github.com/gridaco/fx/issues/179)
+
+### Fixed
+
+- Attached one-shot calls read only the project files they need. Help, version, schema and template discovery work locally with an attachment present. Relayed commands preserve the caller's offline restriction. [#183](https://github.com/gridaco/fx/pull/183)
+- Supervised commands forward Ctrl-C and SIGTERM and verify authored-node cleanup. A lost connection leaves accepted provider jobs recoverable. [#183](https://github.com/gridaco/fx/pull/183)
+- Attached commands verify that the caller can read published bytes, stop before dispatch if interrupted during staging, and check the approved routing settings before recovering a deferred workflow. [#183](https://github.com/gridaco/fx/pull/183)
+- Attached file destinations require a publisher before approval. Calls stage absolute route-table paths inside the project, and workflow cleanup verifies that the authored process group has ended. [#183](https://github.com/gridaco/fx/pull/183)
 
 ## [0.14.0] - 2026-12-09
 

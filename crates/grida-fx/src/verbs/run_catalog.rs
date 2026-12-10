@@ -1,7 +1,7 @@
 //! Named run allocation and recorded-workflow lookup, independent of a viewer service.
 
 use grida_fx_core::Error;
-use grida_fx_core::project::INLINE_IMAGE_SOURCE;
+use grida_fx_core::project::is_inline_call_source;
 use grida_fx_core::value::sha256_hex;
 use grida_fx_runtime::events::run_metadata;
 use grida_fx_runtime::folder::safe_name;
@@ -217,9 +217,9 @@ fn resolve_bounded(
         .collect();
     if candidates
         .iter()
-        .any(|run| run.source != INLINE_IMAGE_SOURCE)
+        .any(|run| !is_inline_call_source(&run.source))
     {
-        candidates.retain(|run| run.source != INLINE_IMAGE_SOURCE);
+        candidates.retain(|run| !is_inline_call_source(&run.source));
     }
     let sources: BTreeSet<_> = candidates.iter().map(|run| &run.source).collect();
     if sources.len() > 1 {
@@ -539,7 +539,7 @@ mod tests {
         let inline = record(
             runs,
             "case/call",
-            INLINE_IMAGE_SOURCE,
+            grida_fx_core::project::INLINE_IMAGE_SOURCE,
             None,
             "2026-10-08T03:00:00Z",
             true,

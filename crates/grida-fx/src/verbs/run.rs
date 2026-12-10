@@ -66,6 +66,12 @@
 //! 8. Exit 0 when the run is ok and every requested output was delivered, else 1. The stand-in's
 //!    answerer is ended with the engine ([`crate::engine::shutdown`]).
 
+#[cfg(unix)]
+mod attached_run;
+
+#[cfg(unix)]
+pub(crate) use attached_run::resume_attached;
+
 use super::rerun::{Launch, Rerun, report_accepted};
 use crate::cli::RunArgs;
 use crate::print::{labelled, print_line, shown_path};
@@ -95,7 +101,12 @@ const KEY: &str = "{key}";
 
 /// Runs `grida-fx run`.
 pub fn run(args: &RunArgs) -> Result<u8, Error> {
-    execute(args, super::planning::working_directory()?, None)
+    let cwd = super::planning::working_directory()?;
+    #[cfg(unix)]
+    if let Some(session) = crate::attached::current() {
+        return attached_run::execute(args, cwd, session);
+    }
+    execute(args, cwd, None)
 }
 
 /// Execution context read from the selected run before planning.
@@ -127,6 +138,16 @@ pub(super) fn resume(
 }
 
 fn execute(args: &RunArgs, cwd: PathBuf, resume: Option<ResumeContext<'_>>) -> Result<u8, Error> {
+    #[cfg(unix)]
+    if args
+        .run
+        .as_ref()
+        .is_some_and(|folder| crate::attached::is_managed_run(&cwd.join(folder)))
+    {
+        return Err(Error::usage(
+            "this run requires its original FX host attachment",
+        ));
+    }
     let expected_invocation = resume.as_ref().map(|context| context.invocation);
     if args.recover && args.run.is_none() && args.resume.is_none() {
         return Err(Error::usage(
@@ -218,6 +239,15 @@ fn execute(args: &RunArgs, cwd: PathBuf, resume: Option<ResumeContext<'_>>) -> R
     } else {
         args.run.as_ref().map(|folder| cwd.join(folder))
     };
+    #[cfg(unix)]
+    if recorded_folder
+        .as_deref()
+        .is_some_and(crate::attached::is_managed_run)
+    {
+        return Err(Error::usage(
+            "this run requires its original FX host attachment",
+        ));
+    }
     let snapshot = if let Some(file) = &args.resolved_models {
         Some(crate::models::read(&cwd.join(file))?)
     } else if let Some(file) = recorded_folder
@@ -424,6 +454,7 @@ fn plan_and_run(
         wait_for_answers: args.wait_for_answers,
         require_estimates: args.require_estimates,
         recover: args.recover,
+        recovery_calls: None,
         single_attempt: false,
         folder: folder.clone(),
         label: label.clone(),
@@ -912,6 +943,37 @@ enum OutputFiles {
     One(FileValue),
     /// Each file of a list, keyed collection or object, with its label.
     Several(Vec<(String, FileValue)>),
+}
+
+/// Resolve explicit workflow delivery patterns into the names carried by the host receipt.
+#[cfg(unix)]
+pub(crate) fn hosted_destinations(
+    outputs: &IndexMap<String, Val>,
+    patterns: &std::collections::BTreeMap<String, PathBuf>,
+    placed: &crate::attached::DeliveryFiles,
+) -> Result<std::collections::BTreeMap<String, PathBuf>, Error> {
+    let mut destinations = std::collections::BTreeMap::new();
+    for (name, pattern) in patterns {
+        let files = output_files(outputs.get(name))
+            .ok_or_else(|| Error::usage(format!("the hosted run did not produce output {name}")))?;
+        let pattern = pattern
+            .to_str()
+            .ok_or_else(|| Error::usage("an output destination needs a UTF-8 path"))?;
+        let request = Delivery {
+            request: format!("{name}={pattern}"),
+            name: name.clone(),
+            pattern: pattern.into(),
+        };
+        let targets = request.targets(files)?;
+        let names = placed
+            .get(name)
+            .filter(|names| names.len() == targets.len())
+            .ok_or_else(|| Error::internal("hosted output names did not match the saved files"))?;
+        for ((name, _), (path, _)) in names.iter().zip(targets) {
+            destinations.insert(name.clone(), PathBuf::from(path));
+        }
+    }
+    Ok(destinations)
 }
 
 /// The files of an output, or `None` when it holds none.

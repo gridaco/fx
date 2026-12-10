@@ -42,6 +42,53 @@ async fn value(response: Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
 }
 
+#[tokio::test]
+async fn hosted_runs_stay_outside_discovery_stale_links_and_history() {
+    let (_directory, catalog) = catalog();
+    let private = catalog
+        .root
+        .join(".fx/launcher")
+        .join("a".repeat(64))
+        .join("runs");
+    fs::create_dir_all(&private).unwrap();
+    let private_catalog = Catalog::open(&catalog.root, &private).unwrap();
+    let discovered = Fixture::new("image/png");
+    let hidden = private.join("account");
+    fs::rename(discovered.root(), &hidden).unwrap();
+    assert!(private_catalog.entries().unwrap().is_empty());
+    assert!(private_catalog.register_run(&hidden).is_err());
+
+    let stale = Fixture::new("image/png");
+    let entry = catalog.register_run(&stale.root()).unwrap();
+    assert_eq!(catalog.entries().unwrap().len(), 1);
+    fs::write(
+        stale
+            .root()
+            .join(grida_fx_runtime::folder::HOST_BOUND_MARKER),
+        b"\"operation\"",
+    )
+    .unwrap();
+    assert!(catalog.entries().unwrap().is_empty());
+    assert!(registered_runs(&catalog.root).unwrap().0.is_empty());
+    assert!(
+        catalog
+            .latest_exact_url(entry.run_id.as_deref().unwrap())
+            .is_err()
+    );
+    let (app, _stop) = app(catalog);
+    for path in [
+        format!("{}api/run", entry.url),
+        format!("{}api/history", entry.url),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(&path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
 fn recorded_workflow(
     fixture: &Fixture,
     source: &str,

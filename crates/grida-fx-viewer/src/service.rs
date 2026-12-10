@@ -6,6 +6,7 @@ use axum::http::Uri;
 use axum::routing::post;
 use chrono::{DateTime, SecondsFormat, Utc};
 use grida_fx_core::value::digest;
+use grida_fx_runtime::folder::is_hosted_run;
 use grida_fx_runtime::waiting::{self as requests, RequestState};
 use grida_fx_runtime::{attempts, run_index};
 use serde::{Deserialize, Serialize};
@@ -364,7 +365,14 @@ impl Catalog {
         if !is_digest(id) {
             return Err(invalid("Unknown catalog entry."));
         }
-        read_entry(&self.state_dir.join("entries"), id)
+        let record = read_entry(&self.state_dir.join("entries"), id)?;
+        if matches!(&record, Record::Run { root, .. } if is_hosted_run(root)) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Unknown catalog entry.",
+            ));
+        }
+        Ok(record)
     }
 
     fn entry(&self, record: &Record) -> Entry {
@@ -496,13 +504,18 @@ impl Catalog {
             Err(error) => return Err(error),
         }
         for path in run_index::entries(&self.root)? {
-            candidates.entry(path).or_default();
+            if !is_hosted_run(&path) {
+                candidates.entry(path).or_default();
+            }
         }
 
         let mut allocations = BTreeMap::new();
         for allocation in attempts::allocations(&self.root, run_id)? {
             let number = allocation.attempt_number;
             let path = allocation.path(&self.root);
+            if is_hosted_run(&path) {
+                continue;
+            }
             let folder = allocation.existing_folder(&self.root);
             let verified = matches!(folder, Ok(Some(_)));
             if verified {
@@ -636,6 +649,9 @@ impl Catalog {
                 break;
             }
             seen += 1;
+            if is_hosted_run(&directory) {
+                continue;
+            }
             if directory.join("plan.json").is_file() {
                 let _ = self.register_run(&directory);
                 continue;
@@ -714,7 +730,10 @@ pub fn registered_runs(project_root: &Path) -> io::Result<(Vec<RegisteredRun>, V
             continue;
         };
         match read_entry(&entries, id) {
-            Ok(Record::Run { root, identity, .. }) => runs.push(RegisteredRun { root, identity }),
+            Ok(Record::Run { root, identity, .. }) if !is_hosted_run(&root) => {
+                runs.push(RegisteredRun { root, identity });
+            }
+            Ok(Record::Run { .. }) => {}
             Ok(Record::Plan { .. }) => {}
             Err(_) => unreadable.push(name),
         }
@@ -852,6 +871,9 @@ fn read_run_registration(
     if binding.id != id || local_run_id(&root, &identity) != id {
         return Err(invalid("The catalog entry identity differs."));
     }
+    if is_hosted_run(&root) {
+        return Ok(None);
+    }
     Ok(Some((RegisteredRun { root, identity }, binding.attempt)))
 }
 
@@ -903,6 +925,12 @@ impl RunHistory {
 }
 
 fn run_start(root: &Path) -> io::Result<Value> {
+    if is_hosted_run(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "The registered run folder is unavailable.",
+        ));
+    }
     if !root.is_dir()
         || root.canonicalize()? != root
         || fs::symlink_metadata(root)?.file_type().is_symlink()

@@ -65,10 +65,15 @@ pub fn planning_host(target: &str, cwd: &Path) -> grida_fx_runtime::host::NodeHo
     } else {
         cwd.to_path_buf()
     };
-    match grida_fx_core::docs::project::Project::find(&start) {
+    let host = match grida_fx_core::docs::project::Project::find(&start) {
         Ok(project) => host().with_planning_root(project.root),
         Err(_) => host(),
+    };
+    #[cfg(unix)]
+    if let Some(launcher) = crate::node_relay::launcher() {
+        return host.with_launcher(launcher);
     }
+    host
 }
 
 /// A summary line: `label` padded to [`LABEL_WIDTH`] columns, then `text`.

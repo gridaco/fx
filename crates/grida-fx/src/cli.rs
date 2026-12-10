@@ -100,6 +100,13 @@ pub enum Verb {
     Call(CallArgs),
     #[command(hide = true)]
     CallHost,
+    #[cfg(unix)]
+    #[command(hide = true)]
+    HostOperation {
+        #[arg(value_parser = ["status", "deliver"])]
+        action: String,
+        id: String,
+    },
     /// draw the next take of one step of a run
     Reroll(RerollArgs),
     /// use one take of a step of a run from now on
@@ -387,6 +394,9 @@ pub struct ResumeArgs {
     /// a run ID, WORKFLOW_ID/NAME, or an exact run folder
     #[arg(value_name = "RUN")]
     pub run: String,
+    /// retrieve retained provider results without submitting new provider work
+    #[arg(long, requires = "live")]
+    pub recover: bool,
     #[command(flatten)]
     pub options: SavedRunOptions,
 }
@@ -408,6 +418,9 @@ pub struct RerunArgs {
 
 #[derive(Debug, Args)]
 pub struct SavedRunOptions {
+    /// Recover an attached operation without publishing its recorded outputs.
+    #[arg(long, requires = "live", hide = true)]
+    pub collect_only: bool,
     /// require an applicable cost forecast for uncached paid work
     #[arg(long)]
     pub require_estimates: bool,
@@ -438,9 +451,9 @@ pub struct SavedRunOptions {
 #[derive(Debug, Args)]
 pub struct CallArgs {
     /// the capability to invoke
-    #[arg(value_parser = ["image.generate"])]
+    #[arg(value_parser = ["image.generate", "video.generate"])]
     pub capability: String,
-    /// the image prompt, treated as literal text
+    /// the generation prompt, treated as literal text
     #[arg(long, value_name = "TEXT")]
     pub prompt: String,
     /// override the project's route for this capability
@@ -452,6 +465,18 @@ pub struct CallArgs {
     /// the requested image size, auto or WxH
     #[arg(long, value_name = "SIZE")]
     pub size: Option<String>,
+    /// the requested image format (defaults to PNG)
+    #[arg(long, value_parser = ["png", "svg", "gif"])]
+    pub output_format: Option<String>,
+    /// the requested video duration in seconds
+    #[arg(long, value_name = "SECONDS", allow_negative_numbers = true)]
+    pub duration: Option<f64>,
+    /// the requested video resolution
+    #[arg(long, value_name = "RESOLUTION")]
+    pub resolution: Option<String>,
+    /// the requested video aspect ratio
+    #[arg(long, value_name = "RATIO")]
+    pub aspect_ratio: Option<String>,
     /// admit a live provider call, including routes that use a subscription
     #[arg(long)]
     pub live: bool,
@@ -461,7 +486,7 @@ pub struct CallArgs {
     /// answer the call offline with a file's function
     #[arg(long, value_name = "FILE#FUNCTION", conflicts_with = "live")]
     pub stand_in: Option<String>,
-    /// also write the image to this new file
+    /// also write the generated file to this new path
     #[arg(long, value_name = "FILE")]
     pub out: Option<std::path::PathBuf>,
     /// validate the request and report the resolved route and forecast
@@ -821,6 +846,8 @@ pub struct ViewArgs {
 
 /// Parses `argv` (the program name first), runs the verb, and maps the outcome to an exit code.
 pub fn main(argv: Vec<OsString>) -> ExitCode {
+    #[cfg(unix)]
+    let attachment = crate::attached::startup_locator();
     let invoker = match Invoker::from_value(std::env::var_os(invoker::VARIABLE)) {
         Ok(invoker) => invoker,
         Err(message) => {
@@ -838,6 +865,15 @@ pub fn main(argv: Vec<OsString>) -> ExitCode {
             return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
         }
     };
+    #[cfg(unix)]
+    let attachment = attachment.and_then(|(locator, token)| {
+        if local_discovery(&cli.verb) {
+            crate::attached::close_caller_descriptor(&locator);
+            None
+        } else {
+            Some((locator, token))
+        }
+    });
     crate::interrupt::install();
     if matches!(
         cli.verb,
@@ -850,7 +886,13 @@ pub fn main(argv: Vec<OsString>) -> ExitCode {
     ) {
         crate::interrupt::expect_runner();
     }
-    let ran = on_big_stack(move || dispatch(cli.verb, rest));
+    let ran = on_big_stack(move || {
+        #[cfg(unix)]
+        if let Some((locator, token)) = attachment {
+            crate::attached::attach(locator, token)?;
+        }
+        dispatch(cli.verb, rest)
+    });
     // A host the verb did not end (none should be left) goes with what it started, and what the
     // hosts wrote reaches stderr first.
     grida_fx_runtime::host::end_every_host();
@@ -872,6 +914,33 @@ fn parse(argv: Vec<OsString>, invoker: Invoker) -> Result<Cli, clap::Error> {
     let mut command = Cli::command().bin_name(invoker.command());
     let matches = command.try_get_matches_from_mut(argv)?;
     Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut command))
+}
+
+#[cfg(unix)]
+pub(crate) fn caller_discovery(argv: &[OsString]) -> bool {
+    let Ok(invoker) = Invoker::from_value(std::env::var_os(invoker::VARIABLE)) else {
+        return false;
+    };
+    let (args, _) = split_plan_args(argv);
+    match parse(args, invoker) {
+        Ok(cli) => local_discovery(&cli.verb),
+        Err(error) => matches!(
+            error.kind(),
+            clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+        ),
+    }
+}
+
+#[cfg(unix)]
+fn local_discovery(verb: &Verb) -> bool {
+    matches!(
+        verb,
+        Verb::Schema(_)
+            | Verb::Init(InitArgs {
+                list_templates: true,
+                ..
+            })
+    )
 }
 
 /// The stack a verb runs on. Reserved, not committed: pages are touched only as deep as the
@@ -951,6 +1020,8 @@ fn dispatch(verb: Verb, rest: Vec<String>) -> Result<u8, Error> {
         Verb::ViewerRun => verbs::viewer_run::child(),
         Verb::Call(args) => verbs::call::run(&args),
         Verb::CallHost => verbs::call::host::run(),
+        #[cfg(unix)]
+        Verb::HostOperation { action, id } => crate::attached::operation(&action, &id),
         Verb::Reroll(args) => verbs::takes::reroll(&args),
         Verb::Pick(args) => verbs::takes::pick(&args),
         Verb::Takes(args) => verbs::takes::takes(&args),

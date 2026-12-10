@@ -75,9 +75,23 @@ use std::path::{Component, Path, PathBuf};
 /// Runs `grida-fx inspect`.
 pub fn run(args: &InspectArgs) -> Result<u8, Error> {
     let cwd = super::planning::working_directory()?;
+    #[cfg(unix)]
+    if crate::supervised::caller_cwd().is_some() {
+        let session = crate::attached::current().ok_or_else(|| {
+            Error::usage("the hosted operation is unavailable in this funding scope")
+        })?;
+        if grida_fx_core::value::is_fresh_id(&args.run) {
+            session.receipt(&args.run)?;
+        } else {
+            session.receipt_for_run(&cwd.join(&args.run))?;
+        }
+    }
+    let selected = args
+        .attempt
+        .map(|attempt| find_folder_at(&args.run, &cwd, Some(attempt)))
+        .transpose()?;
     let explicit;
-    let args = if let Some(attempt) = args.attempt {
-        let (folder, _) = find_folder_at(&args.run, &cwd, Some(attempt))?;
+    let args = if let Some((folder, _)) = &selected {
         explicit = InspectArgs {
             run: folder
                 .to_str()
@@ -96,7 +110,13 @@ pub fn run(args: &InspectArgs) -> Result<u8, Error> {
     if args.control {
         return super::control::inspect(args);
     }
-    let (folder, label) = find_folder(&args.run, &cwd)?;
+    let (folder, label) = match selected {
+        Some((folder, label)) if grida_fx_runtime::folder::is_hosted_run(&folder) => {
+            (folder, label)
+        }
+        _ => find_folder(&args.run, &cwd)?,
+    };
+    super::check_run_access(&folder)?;
     if args.history {
         return super::history::print(&folder, &cwd, args.json);
     }
@@ -179,7 +199,12 @@ pub fn run(args: &InspectArgs) -> Result<u8, Error> {
     if args.open || args.standalone {
         let project = Project::find(&cwd)?;
         let declarations = project.declarations();
-        if args.standalone || !project.has_file {
+        if args.standalone
+            || !project.has_file
+            || folder
+                .canonicalize()
+                .is_ok_and(|path| grida_fx_runtime::folder::is_hosted_run(&path))
+        {
             super::view::serve(
                 None,
                 Some(&folder),
@@ -209,6 +234,19 @@ fn find_folder_at(
     cwd: &Path,
     attempt: Option<u64>,
 ) -> Result<(PathBuf, String), Error> {
+    #[cfg(unix)]
+    if let Some(session) = crate::attached::current()
+        && grida_fx_core::value::is_fresh_id(given)
+    {
+        let receipt = session.receipt(given)?;
+        if attempt.is_some_and(|number| number != receipt.attempt) {
+            return Err(Error::usage(format!(
+                "this hosted operation records attempt {}",
+                receipt.attempt
+            )));
+        }
+        return Ok((receipt.run, given.into()));
+    }
     let folder = cwd.join(given);
     let describe = |path: PathBuf| {
         let label = shown_path(&path, cwd);
@@ -216,6 +254,7 @@ fn find_folder_at(
     };
     if folder.is_dir() {
         if let Some(attempt) = attempt {
+            super::check_run_access(&folder)?;
             return describe(super::history::select(folder, cwd, Some(attempt))?);
         }
         return Ok((folder, given.to_string()));

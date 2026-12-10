@@ -110,7 +110,57 @@ pub struct HostSpec {
     /// §9). Both empty for every other host, which inherits FX's environment as it is.
     pub withheld: Vec<String>,
     pub given: Vec<(String, Secret)>,
+    launcher: Option<Launcher>,
+    planning_root: Option<PathBuf>,
 }
+
+/// Evidence that the authored host never started or the launcher ended its group and reaped it.
+pub type RelayCleanup = Pin<Box<dyn Future<Output = bool> + Send>>;
+
+/// Starts a node host under the caller's execution restrictions.
+pub trait HostLauncher: Send + Sync {
+    /// Maps an authoritative project path to the one visible to the node host.
+    fn project_path(&self, path: &Path) -> Result<PathBuf, String>;
+
+    /// A local I/O relay using the existing node protocol and separate cleanup evidence.
+    fn command(
+        &self,
+        language: Language,
+        project: &Path,
+        planning: Option<&Path>,
+        cwd: &Path,
+    ) -> Result<(Command, RelayCleanup), String>;
+}
+
+/// A launch authority shared by planning hosts and run-time host pools.
+#[derive(Clone)]
+pub struct Launcher(Arc<dyn HostLauncher>);
+
+impl Launcher {
+    /// Uses this authority for later starts.
+    pub fn new(launcher: impl HostLauncher + 'static) -> Self {
+        Self(Arc::new(launcher))
+    }
+
+    /// The path visible to the authored node process.
+    pub fn project_path(&self, path: &Path) -> Result<PathBuf, String> {
+        self.0.project_path(path)
+    }
+}
+
+impl std::fmt::Debug for Launcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Launcher")
+    }
+}
+
+impl PartialEq for Launcher {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Launcher {}
 
 impl HostSpec {
     /// The Python host of `project_root`: `<python> -P -m grida.fx.host`, checked before it
@@ -131,6 +181,8 @@ impl HostSpec {
             check_version: true,
             withheld: Vec::new(),
             given: Vec::new(),
+            launcher: None,
+            planning_root: None,
         }
     }
 
@@ -153,6 +205,31 @@ impl HostSpec {
             check_version: true,
             withheld: Vec::new(),
             given: Vec::new(),
+            launcher: None,
+            planning_root: None,
+        }
+    }
+
+    /// Leaves interpreter selection and execution to the caller's launch authority.
+    pub fn relayed(
+        language: Language,
+        project_root: PathBuf,
+        planning_root: Option<PathBuf>,
+        sources: Vec<String>,
+        launcher: Launcher,
+    ) -> HostSpec {
+        HostSpec {
+            language,
+            program: PathBuf::new(),
+            args: Vec::new(),
+            label: "the caller's node host".into(),
+            project_root,
+            sources,
+            check_version: false,
+            withheld: Vec::new(),
+            given: Vec::new(),
+            launcher: Some(launcher),
+            planning_root,
         }
     }
 
@@ -315,7 +392,11 @@ impl HostProcess {
         let shown = &spec.label;
         let title = spec.language.title();
         let sdk = spec.language.sdk();
-        let Some(project_root) = spec.project_root.to_str() else {
+        let project = spec.launcher.as_ref().map_or_else(
+            || Ok(spec.project_root.clone()),
+            |launcher| launcher.project_path(&spec.project_root),
+        )?;
+        let Some(project_root) = project.to_str() else {
             return Err(
                 "the project folder's path is not UTF-8, which the node protocol needs".into(),
             );
@@ -366,8 +447,20 @@ impl HostProcess {
                 return Err(refusal);
             }
         }
-        let mut command = Command::new(program(&spec.program));
-        command.args(&spec.args).current_dir(cwd);
+        check_host_environment()?;
+        let (mut command, mut relay_cleanup) = if let Some(launcher) = &spec.launcher {
+            let (command, cleanup) = launcher.0.command(
+                spec.language,
+                &spec.project_root,
+                spec.planning_root.as_deref(),
+                cwd,
+            )?;
+            (command, Some(cleanup))
+        } else {
+            let mut command = Command::new(program(&spec.program));
+            command.args(&spec.args).current_dir(cwd);
+            (command, None)
+        };
         for name in &spec.withheld {
             command.env_remove(name);
         }
@@ -392,14 +485,19 @@ impl HostProcess {
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        check_host_environment()?;
-        let mut child = command.spawn().map_err(|e| {
-            format!(
-                "cannot start the {title} node host with {shown}: {}; {}",
-                grida_fx_core::error::io_reason(&e),
-                advice(spec.language)
-            )
-        })?;
+        let spawned = command.spawn();
+        drop(command);
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(error) => {
+                await_relay_cleanup(&mut relay_cleanup, &cleanup_verified).await;
+                return Err(format!(
+                    "cannot start the {title} node host with {shown}: {}; {}",
+                    grida_fx_core::error::io_reason(&error),
+                    advice(spec.language)
+                ));
+            }
+        };
         let forwarded = child.stderr.take().and_then(forward);
         // `process_group(0)`: the host leads a group whose id is its pid.
         let group = if cfg!(unix) { child.id() } else { None };
@@ -420,6 +518,7 @@ impl HostProcess {
             {
                 verified.store(false, Ordering::SeqCst);
             }
+            await_relay_cleanup(&mut relay_cleanup, &cleanup_verified).await;
             return Err(if enlisted {
                 format!(
                     "cannot start the {title} node host with {shown}: its streams are not piped"
@@ -436,6 +535,7 @@ impl HostProcess {
             status: None,
             cleanup_verified,
             group_delivery_verified: true,
+            relay_cleanup,
             forwarded,
         };
         let asking = connection.clone();
@@ -599,13 +699,16 @@ struct Running {
     /// Pool receipt eligibility: a dropped or failed reap leaves cleanup unverified.
     cleanup_verified: Option<Arc<AtomicBool>>,
     group_delivery_verified: bool,
+    relay_cleanup: Option<RelayCleanup>,
     /// The copy of a TypeScript host's stderr (module doc), until it has been waited for.
     forwarded: Option<Arc<StderrCopy>>,
 }
 
 impl Running {
-    /// Waits for the copy of the host's stderr to end ([`StderrCopy::wait`]), once.
+    /// Waits for the caller's cleanup evidence and for stderr copying to end, once.
     async fn drained(&mut self) {
+        self.group_delivery_verified &=
+            await_relay_cleanup(&mut self.relay_cleanup, &self.cleanup_verified).await;
         if let Some(copy) = self.forwarded.take() {
             copy.limit();
             let _ = tokio::task::spawn_blocking(move || copy.wait()).await;
@@ -741,12 +844,27 @@ impl Drop for Running {
     fn drop(&mut self) {
         self.try_status();
         self.end_group();
-        if self.status.is_none()
+        if (self.status.is_none() || self.relay_cleanup.is_some())
             && let Some(verified) = &self.cleanup_verified
         {
             verified.store(false, Ordering::SeqCst);
         }
     }
+}
+
+async fn await_relay_cleanup(
+    cleanup: &mut Option<RelayCleanup>,
+    pool_verified: &Option<Arc<AtomicBool>>,
+) -> bool {
+    let Some(evidence) = cleanup.as_mut() else {
+        return true;
+    };
+    let verified = matches!(tokio::time::timeout(GRACE, evidence).await, Ok(true));
+    cleanup.take();
+    if !verified && let Some(pool_verified) = pool_verified {
+        pool_verified.store(false, Ordering::SeqCst);
+    }
+    verified
 }
 
 /// The process groups of the hosts this process started and has not ended, and whether hosts may
@@ -1598,6 +1716,45 @@ mod tests {
             "an invalid group must never reach kill"
         )));
         assert!(kill_groups_now(&[]));
+    }
+
+    #[tokio::test]
+    async fn a_reaped_proxy_needs_the_callers_cleanup_acknowledgement() {
+        for acknowledged in [true, false] {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .process_group(0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let group = child.id();
+            let connection = Connection::start(
+                child.stdout.take().unwrap(),
+                child.stdin.take().unwrap(),
+                Arc::new(NoIncoming),
+            );
+            let (acknowledge, evidence) = tokio::sync::oneshot::channel();
+            if acknowledged {
+                acknowledge.send(()).unwrap();
+            } else {
+                drop(acknowledge);
+            }
+            let verified = Arc::new(AtomicBool::new(true));
+            let mut running = Running {
+                connection,
+                child,
+                group,
+                status: None,
+                cleanup_verified: Some(verified.clone()),
+                group_delivery_verified: true,
+                relay_cleanup: Some(Box::pin(async move { evidence.await.is_ok() })),
+                forwarded: None,
+            };
+            assert!(running.end(false, GRACE).await.unwrap().success());
+            assert_eq!(running.group_delivery_verified, acknowledged);
+            assert_eq!(verified.load(Ordering::SeqCst), acknowledged);
+        }
     }
 
     #[tokio::test]

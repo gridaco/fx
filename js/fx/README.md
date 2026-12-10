@@ -113,6 +113,104 @@ Normal npm installation can still install the matching optional engine package;
 those files are not included in a browser bundle. The viewer application itself
 ships with the engine; this entry is a client, not a rendering/component SDK.
 
+## Hosted direct calls
+
+Use `Fx` in a trusted Node.js application to generate one image or text-to-video
+clip with FX. Keep a private state directory and a nonsecret funding identifier
+for the application's approved scope. Supply admitted bindings with either an
+explicit provider credential or a versioned application `adapter()`.
+
+```ts
+import { Fx } from "@grida/fx";
+
+const fx = new Fx({
+  host: {
+    directory: fxStateDirectory,
+    authority: fundingScopeId,
+    bindings: [
+      {
+        capability: "video.generate",
+        route: "alibaba/wan-3.0@gg",
+        credentials: { provider: "gg", apiKey: ggApiKey },
+      },
+    ],
+  },
+});
+const request = {
+  capability: "video.generate",
+  route: "alibaba/wan-3.0@gg",
+  inputs: { prompt: "A copper lantern turning slowly", duration: 5, resolution: "720p" },
+} as const;
+
+// The application approves maxUsd and saves requestId before invoking FX.
+const result = await fx.calls.start(request, { requestId, maxUsd });
+if (result.status === "ok" && result.capability === "video.generate") {
+  const file = await fx.calls.resolveFile(requestId, result.outputs.video);
+  if (file.status === "ok" && file.localPath) await deliver(file.localPath);
+}
+```
+
+Use `fx.calls.estimate(request)` for an optional advisory forecast, or
+`fx.routes.list("video.generate")` to inspect admitted routes. An application
+binding supplies `{ route: routeEntry, adapter: motionJobs }`. For an animated
+GIF, choose an image route declaring `gif_output` and pass
+`inputs: { prompt, output_format: "gif" }`.
+
+After a restart, construct a client for the same state directory and authority
+and call `fx.calls.status(requestId)`. To recover a retained job, reattach the
+compatible binding and call `fx.calls.collect(requestId)`. Resolve the recorded
+output again whenever the application needs to retry delivery. See the
+[hosted SDK contract](../../spec/sdk.md#hosted-direct-calls).
+
+## Launcher-attached CLI and workflows
+
+Listen once to let ordinary commands use your application's host context.
+Give each command the session environment with its normal working directory.
+
+```ts
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { Fx } from "@grida/fx";
+
+const fx = new Fx({ host });
+const session = await fx.listen({
+  async authorize(operation) {
+    await journal.link(commandId, operation.id);
+    return spendingPolicy.decide(operation); // { maxUsd } or null
+  },
+  authorizeFiles: (transfer) => filePolicy.allows(transfer),
+  onAccepted: (receipt) => journal.recordAcceptance(receipt),
+  deliver: ({ id, outputs }) => publishNamedFiles(id, outputs),
+});
+
+try {
+  const child = spawn("grida", ["fx", "run", "poster.yaml", "--live"], {
+    cwd: projectDirectory,
+    env: { ...process.env, ...session.env },
+    stdio: "inherit",
+  });
+  const [status] = await once(child, "exit");
+  if (status !== 0) throw new Error("FX did not finish the workflow");
+} finally {
+  await session.close();
+}
+```
+
+The launcher and the host callbacks are application code. For a confined shell,
+call `session.connect()` and pass its `socket` as the fourth entry in `stdio` and
+its `env` to the child. Close the launcher's socket copy after spawning. One shell
+can run sequential and concurrent commands over that connection. The supervisor
+keeps provider credentials and the receipt store outside the shell. With the same retained host scope,
+`session.status(id)`, `session.collect(id)`, and `session.deliver(id)` reconcile
+the operation from the ID saved during authorization. For direct SDK workflow
+execution, call `fx.workflows.prepare(target)` and
+`fx.workflows.run(plan, { live: true, name, maxUsd, onAuthorize })`. The optional
+`onAuthorize` callback can save the operation ID before the SDK approves spend.
+`authorizeFiles` approves exact reference bytes for a concrete provider call.
+To reopen an accepted workflow viewer, run
+`grida fx inspect OPERATION_ID --standalone` under the original attachment.
+[Host protocol](../../spec/host.md) · [SDK contract](../../spec/sdk.md#launcher-attached-cli-and-workflows)
+
 ## One-shot image calls
 
 Use `HostedCalls` in a Node.js application to prepare an image generation

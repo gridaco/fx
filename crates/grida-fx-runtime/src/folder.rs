@@ -59,6 +59,27 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// The private marker connecting a launcher-hosted run to its operation receipt.
+pub const HOST_BOUND_MARKER: &str = "host-bound.json";
+
+/// Only an attached engine may expose a marked run or the reserved launcher runs tree.
+/// Recognize the tree during initialization too, before the receipt marker is durable.
+pub fn is_hosted_run(path: &Path) -> bool {
+    path.join(HOST_BOUND_MARKER).symlink_metadata().is_ok()
+        || path.ancestors().any(|ancestor| {
+            ancestor.file_name().is_some_and(|part| part == "runs")
+                && ancestor.parent().is_some_and(|scope| {
+                    scope
+                        .file_name()
+                        .and_then(|part| part.to_str())
+                        .is_some_and(is_digest)
+                        && scope
+                            .parent()
+                            .is_some_and(|path| path.ends_with(".fx/launcher"))
+                })
+        })
+}
+
 /// A run folder the invocation holds the lock of.
 #[derive(Debug)]
 pub struct RunFolder {

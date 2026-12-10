@@ -38,6 +38,7 @@ grida-fx-providers = { workspace = true, features = ["testing"] }
 jsonschema.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+libc = "0.2"
 # Exclusive directory installation. The node_output tests also use its pipe ioctls.
 rustix = { version = "1.1", features = ["fs"] }
 

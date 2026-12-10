@@ -131,7 +131,8 @@ pub fn closure_digests(closure: &[ClosureEntry]) -> std::result::Result<SourceDi
                 crate::text::py_repr_str(&entry.label)
             ));
         }
-        let bytes = std::fs::read(&entry.path)
+        let bytes = crate::project_access::path(Path::new(&entry.path))
+            .and_then(std::fs::read)
             .map_err(|error| format!("cannot read {}: {}", entry.label, io_reason(&error)))?;
         digests
             .files
@@ -274,6 +275,15 @@ impl Registry {
                     .insert(capability.clone(), provider.clone());
                 self.provider_sources.insert(capability.clone(), source);
             }
+        }
+    }
+
+    /// Supply an exact host selector when the workflow and planning projects leave it open.
+    pub(crate) fn add_route_defaults(&mut self, defaults: &BTreeMap<String, String>) {
+        for (capability, selector) in defaults {
+            self.route_defaults
+                .entry(capability.clone())
+                .or_insert_with(|| selector.clone());
         }
     }
 
@@ -662,6 +672,8 @@ fn is_relative_label(label: &str) -> bool {
 
 /// Reads a regular file; the error is a short reason without its path.
 fn read_file(path: &Path) -> std::result::Result<Vec<u8>, String> {
+    let scoped = crate::project_access::path(path).map_err(|error| io_reason(&error))?;
+    let path = scoped.as_path();
     match std::fs::metadata(path) {
         Ok(metadata) if !metadata.is_file() => return Err("not a file".into()),
         Ok(_) => {}
@@ -719,7 +731,8 @@ pub fn read_project_bytes(root: &Path, relative: &str) -> Result<Option<Vec<u8>>
     if relative_inside(root, &path).is_none() || !path.is_file() {
         return Ok(None);
     }
-    std::fs::read(&path)
+    crate::project_access::path(&path)
+        .and_then(std::fs::read)
         .map(Some)
         .map_err(|error| Error::io(relative, &error))
 }

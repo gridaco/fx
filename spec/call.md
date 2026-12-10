@@ -4,13 +4,19 @@
 validates and routes the request, admits it against a budget, manages caching,
 retries and cancellation, and records the run through the execution path of a
 one-step workflow. The command takes its request from arguments and starts no
-viewer. The first supported capability is text-to-image `image.generate`.
+viewer. It supports text-initiated `image.generate` and `video.generate`.
 
 ## 1. Arguments and planning
 
 ```text
 grida-fx call image.generate --prompt TEXT [--route SELECTOR]
   [--background auto|opaque|transparent] [--size auto|WIDTHxHEIGHT]
+  [--output-format png|svg|gif]
+  [--live | --stand-in FILE#FUNCTION] [--max-usd USD]
+  [--out FILE] [--dry-run] [--fresh] [--json]
+
+grida-fx call video.generate --prompt TEXT [--route SELECTOR]
+  [--duration SECONDS] [--resolution TEXT] [--aspect-ratio RATIO]
   [--live | --stand-in FILE#FUNCTION] [--max-usd USD]
   [--out FILE] [--dry-run] [--fresh] [--json]
 ```
@@ -19,7 +25,10 @@ grida-fx call image.generate --prompt TEXT [--route SELECTOR]
 strings. Background and size use the defaults and validation of
 [`image.generate`](capabilities.md#2-imagegenerate). Pixel dimensions are
 positive decimal integers of at most six digits, with no leading zeroes.
-This command accepts text input and produces one PNG called `image`.
+Image generation produces one `image`, defaulting to PNG. For SVG and GIF,
+select a route that declares the corresponding output feature. Video generation
+selects a route with `text_to_video` and produces one MP4 called `video`. It
+uses the standard [video settings](capabilities.md#6-videogenerate).
 
 FX finds the nearest `fx.yaml` at or above the working directory, as for other
 project commands. It reads that project's route defaults, provider preferences,
@@ -52,8 +61,9 @@ store and conflicts with `--live`. Ordinary invocations may use a compatible
 result or call cache entry, including entries shared with an equivalent
 one-step workflow. A cache hit can succeed without `--live`. Each invocation
 that runs creates a new run record. Its workflow ID is `fx-call-image-generate`
-and its `workflow.file` is the virtual source `fx:call/image.generate`. The
-source has no editable file, takes file, or workflow repeat command. If an
+and its `workflow.file` is the virtual source `fx:call/image.generate`. Video
+uses `fx-call-video-generate` and `fx:call/video.generate`. These sources have
+no editable file, takes file, or workflow repeat command. If an
 authored run shares the ID, workflow-ID and named lookups use the authored
 runs. The command reports its exact run folder for inspecting the inline call.
 
@@ -67,8 +77,9 @@ different key. Pending or uncertain jobs remain visible in `jobs`.
 
 ## 3. Delivery and results
 
-An invocation that produces an image places it at `outputs/image.png` in its
-run folder. With no `--out`, the command reports the path to this saved
+The engine saves the generated file in the run folder as
+`outputs/image.png`, `outputs/image.svg`, `outputs/image.gif` or
+`outputs/video.mp4`. With no `--out`, the command reports the path to this saved
 artifact. `--out` additionally delivers a copy to the named UTF-8 file path,
 resolving relative paths from the working directory. Its parent directory
 must already exist and allow a new file. FX refuses directory-form paths and
@@ -79,6 +90,10 @@ copy before reporting delivery. If delivery fails, the run and its saved
 artifact remain available. An interrupt during delivery ends the command
 with exit 130. FX attempts to remove the unpublished staging file, with a
 bounded wait for cleanup. The saved run and any published copy remain available.
+
+For a [relayed host call](host.md#3-recovery-and-delivery), a registered
+publisher owns delivery and returns the readable output path, including when
+the caller leaves `--out` unset.
 
 ## 4. Command result
 
@@ -92,12 +107,13 @@ errors use stderr and exit 2. The document always includes:
 |---|---|
 | `kind` | `fx-call-result-v1` |
 | `status` | `planned`, `ok`, `refused`, `failed`, `cancelled` or `error` |
-| `capability`, `route` | The capability (`image.generate`) and its resolved concrete route, or `null` for an unresolved route |
+| `capability`, `route` | The capability and its resolved concrete route, or `null` for an unresolved route |
 | `cache` | `step` for a result cache hit, `call` for a call cache hit, `miss` for uncached execution, or `null` when no completed cache evidence is available |
 | `run`, `invocation_id` | The run folder and invocation ID, each `null` when unavailable |
-| `artifact`, `output` | The saved run artifact and the final output path, each `null` when unavailable. Without `--out`, `output` is the same path as `artifact`. If delivery fails, the saved artifact path is still reported. |
+| `artifact`, `output` | The saved run artifact's path or label and the readable delivered path, each `null` when unavailable. In standalone calls without `--out`, `output` is the same path as `artifact`. If delivery fails, FX still reports the saved artifact. |
 | `charged_usd`, `ceiling_usd` | The booked amount and applicable ceiling in USD, each `null` when unavailable |
 | `forecast` | `{low_usd, high_usd, unpriced_calls}` when planning produced a forecast, otherwise `null`. With unpriced calls, the overall bounds are `null` and `known_low_usd` and `known_high_usd` give the known subtotal. |
+| `media_kind`, `data` | If present, the saved media kind and, for video, `data.facts` with its probed width, height, duration in seconds and frame rate. |
 | `stand_in` | Whether the invocation uses a stand-in |
 | `error` | `null` or `{code, message, diagnostic}`. `code` and the structured adapter `diagnostic` are `null` when unavailable. |
 
@@ -105,6 +121,12 @@ Run and artifact paths are relative to the invocation's working directory when
 possible. A delivered output keeps the path the caller supplied. These paths
 are local command results, outside portable record fields. A dry run has plan
 facts and no run, invocation ID, artifact or output.
+
+In a relayed call, `artifact` is a receipt-relative label such as
+`OPERATION_ID/outputs/image.png`. The bytes remain in private FX state. Open
+`output` to read a successful delivery. When `output` is null following a
+delivery failure, the host can use the original operation ID to
+[deliver the saved artifact again](host.md#3-recovery-and-delivery).
 
 | Exit | Status | Meaning |
 |---|---|---|
@@ -119,6 +141,9 @@ The run-control contract governs the recorded invocation when a run already
 exists.
 
 ## 5. Hosted one-shot calls
+
+This section specifies the published PNG protocol used by the Node
+`HostedCalls` class. For direct capability calls see [§6](#6-hosted-direct-calls).
 
 A trusted application can run `grida-fx call-host` on Unix from a private
 directory it owns. The directory has no group or other permissions and stays in
@@ -211,3 +236,88 @@ provider result is known. `charged_usd` is the FX ledger's settled amount
 when available. An unconfirmed failure, including a failed reply
 without proof of non-delivery, is never a reason to dispatch the reservation
 again. Hosted job submission and collection are outside this version.
+
+## 6. Hosted direct calls
+
+A trusted host binds a private same-user state directory, a nonsecret funding
+authority and the exact routes it admits. The directory is the subprocess
+working directory and stays in place across restarts. The authority has the
+syntax from §5. Hosts control who can access the directory and funding scope.
+FX uses only the supplied bindings. Project configuration, ambient credentials
+and model metadata discovery are outside this operation.
+
+### Requests and bindings
+
+Run `grida-fx call-host` on Unix and send one UTF-8 JSON object of at most 32 KiB
+on stdin, then close stdin. Requests use `version: 2`, `kind` and `authority`.
+A `call` is `{capability, route, inputs}`. The selector is an exact
+`model@provider`, and `inputs` contains a nonblank literal prompt of at most
+8 KiB and optional standard settings. The first supported request shapes are
+text-initiated [image](capabilities.md#2-imagegenerate) and
+[video](capabilities.md#6-videogenerate) generation. File inputs use authored
+workflows. Provider-specific inputs use the standard `provider_options` object.
+The adapter defines supported video resolutions. A resolution outside the
+named price tiers uses the route's overall price range.
+
+The `bindings` array admits one entry per capability and selector. Listing
+resolves the bindings for the requested capability. Estimation, start and
+collection resolve the exact binding for the call. Duplicate matching bindings
+are refused before selecting a route. An installed binding is
+`{capability, route, credential?}`. For live work it needs an explicit
+key for the API-key adapter that serves the route in FX's installed table. The
+engine uses that adapter's installed endpoint and mapping. An application binding
+is `{route, adapter_version, adapter_kind, adapter_socket?}`. Its `route` is a
+[routes/v1 entry](schemas/fx-routes-v1.schema.json). It can extend an installed
+entry in the same capability and provider. The adapter declares one capability,
+with `request` or `job` for images and `job` for video, using the existing
+[adapter protocol](protocol.md#58-adapters) as `host#adapter` with an empty
+source closure. FX verifies the declaration and socket owner before dispatch.
+The application supplies a socket for live work in a private directory as in
+§5. It owns provider access through the socket and enforces any network policy
+for that access. Installed dispatch respects `GRIDA_FX_NETWORK=off`. Credentials,
+private endpoints and provider handles belong to the host or adapter.
+
+| `kind` | Additional request members | Result |
+|---|---|---|
+| `list` | `capability`, `bindings` | `ok` with `routes`, including exact selectors, canonical model IDs when available, declared features, limits and route contracts. Listing describes admitted facts. |
+| `estimate` | `call`, `bindings` | `estimated` with resolved route and advisory forecast, or a refusal. Estimation reads local facts without reserving an ID, creating a run, or connecting to a provider adapter. |
+| `start` | `call`, `bindings`, `request_id`, `max_usd` | Validate and admit the call, reserve the ID durably, then execute. The ID is 32 lowercase hexadecimal characters and the ceiling is a decimal string. No earlier operation is required. |
+| `status` | `request_id` | Observe retained state offline. A missing ID or a different authority yields `request_unknown`. |
+| `collect` | `request_id`, `bindings` | Recover the retained job or cached outcome using the admitted route facts and the original run, attempt and ceiling. FX checks the current binding against the original route fingerprint and adapter contract, and serializes collection with the current writer. |
+| `resolve_file` | `request_id`, `reference` | Resolve an exact recorded output for this request through [native file resolution](files.md#native-resolution). An unavailable copy has `local_path: null` and a reason. |
+
+Start checks the current allowance. A priced or capped route needs a ceiling
+at least as high as the allowed amount. An unpriced route requires a positive
+ceiling and reserves the remaining authorization under the normal
+[accounting rules](adapters.md#5-costs). A known zero-dollar
+route may use a zero-dollar ceiling. The same authority, call and ceiling
+replay the existing result even if bindings or prices have changed. A conflicting
+reuse refuses. New IDs use fresh cache identities. Admission refusals that return
+`dispatch: "not_dispatched"` close the request ID durably, including during a
+racing start. A changed approval or replacement uses a new ID.
+
+### Receipts and files
+
+Stdout emits JSON lines. Before dispatch, start emits
+`fx-host-call-accepted-v2` with `request_id`, `run`, `invocation_id` and
+`attempt`, after writing the acceptance to disk. The final
+`fx-host-call-result-v2` reports status, request and run identity, route,
+forecast, ceiling and recorded charge when available. `pending` indicates
+an active writer. `recoverable` indicates retained work that can be collected.
+If FX cannot resume the run, collection reports a refusal and preserves the
+retained work for later recovery. A recorded terminal failure with a
+provider-reported cost yields `failed` with `dispatch: "dispatched"`.
+`uncertain` means FX lacks sufficient evidence of the provider outcome,
+including after loss of a submission reply with no retained handle or a
+request reply where FX booked the allowance without a provider-reported cost.
+Neither uncertainty nor a lookup miss confirms that replacement is safe.
+`dispatch` is `dispatched`, `not_dispatched`, `unknown` or null. Only
+`not_dispatched` affirms that the old ID is closed to dispatch.
+
+A successful call returns `outputs.image` or `outputs.video` as
+`{request_id, target}`, where `target` is the standard artifact target
+with recorded name, kind, size and digest. Video returns probed
+`data.facts` with `width`, `height`, `duration_seconds` and `fps`.
+The local file path is only returned by authorized native resolution.
+The host owns delivery and can resolve the same output again after a delivery
+failure, including after removing the provider connection.

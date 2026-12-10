@@ -21,9 +21,15 @@ use crate::print::{labelled, print_json, print_line};
 use grida_fx_core::Error;
 use grida_fx_core::docs::project::Project;
 use grida_fx_core::money::Usd;
+#[cfg(unix)]
+use grida_fx_core::plan::Estimate;
 use grida_fx_core::plan::{Plan, output, render};
+#[cfg(unix)]
+use grida_fx_core::project::{BoundRoutes, make_bound_planner};
 use grida_fx_core::project::{PlanRequest, Planner, make_planner};
 use serde_json::Value;
+#[cfg(unix)]
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Which planning verb.
@@ -57,10 +63,16 @@ pub fn run(verb: PlanVerb, args: &PlanArgs) -> Result<u8, Error> {
             } else if args.json {
                 let graph = output::graph_document(&plan, &planner);
                 if args.prepared {
-                    print_json(
-                        &serde_json::json!({"kind":"fx-prepared-plan-v1", "graph":graph,
-                        "price":output::price_document(&plan), "resolved_models":resolved_models}),
-                    );
+                    let prepared = serde_json::json!({"kind":"fx-prepared-plan-v1", "graph":graph,
+                        "price":output::price_document(&plan), "resolved_models":resolved_models});
+                    #[cfg(unix)]
+                    let mut prepared = prepared;
+                    #[cfg(unix)]
+                    if let Some(session) = crate::attached::current() {
+                        prepared["plan_id"] =
+                            serde_json::json!(approval_plan_id(session, &plan, &planner));
+                    }
+                    print_json(&prepared);
                 } else {
                     print_json(&graph);
                 }
@@ -145,6 +157,36 @@ fn materialized(plan: &Plan, planner: &Planner) -> Value {
 fn planned(args: &PlanArgs) -> Result<(Plan, Planner, Value), Error> {
     let request = request(args)?;
     let mut host = crate::print::planning_host(&request.target, &request.cwd);
+    #[cfg(unix)]
+    if let Some(session) = crate::attached::current() {
+        if args.resolved_models.is_some() {
+            return Err(Error::usage("the attached host supplies all model facts"));
+        }
+        let mut planner = make_bound_planner(
+            &request,
+            &mut host,
+            BoundRoutes {
+                catalog: session.routes(),
+                defaults: session.defaults(),
+            },
+        )?;
+        let runtime = crate::engine::runtime()?;
+        let engine = crate::engine::engine_for(
+            &runtime,
+            &planner,
+            false,
+            None,
+            std::slice::from_ref(&request.cwd),
+            None,
+        )?;
+        let plan = crate::engine::plan(&engine, &mut planner, &mut host);
+        crate::engine::shutdown(&runtime, &engine);
+        let mut plan = plan?;
+        if args.require_estimates {
+            plan.require_estimates();
+        }
+        return Ok((plan, planner, Value::Null));
+    }
     let mut planner = make_planner(&request, &mut host)?;
     let snapshot = args
         .resolved_models
@@ -174,6 +216,94 @@ fn planned(args: &PlanArgs) -> Result<(Plan, Planner, Value), Error> {
         plan.require_estimates();
     }
     Ok((plan, planner, prepared.facts))
+}
+
+/// Approval covers the execution graph and the route facts the host presented with its forecast.
+/// A pending repeat may resolve more host routes while running, so bind its entire admitted
+/// catalog and the planner's merged routing settings. Concrete graphs bind routes per step.
+#[cfg(unix)]
+pub(crate) fn approval_plan_id(
+    session: &crate::attached::Session,
+    plan: &Plan,
+    planner: &Planner,
+) -> Option<String> {
+    let deferred = !plan.expansion.pending.is_empty();
+    let mut routes = BTreeMap::new();
+    if deferred {
+        routes.extend(
+            session
+                .routes()
+                .entries
+                .iter()
+                .map(|(key, route)| (key.clone(), route)),
+        );
+    } else {
+        for route in plan
+            .expansion
+            .ordered()
+            .flat_map(|instance| instance.routes.values())
+        {
+            let key = (route.capability.clone(), route.id());
+            routes.insert(
+                key.clone(),
+                session.routes().entries.get(&key).unwrap_or(route),
+            );
+        }
+    }
+    let facts: Vec<_> = routes
+        .values()
+        .map(|route| {
+            serde_json::json!({
+                "route": crate::verbs::call::host::route_entry(route),
+                "binding": session.binding_facts(route),
+            })
+        })
+        .collect();
+    approval_id_from_facts(plan, planner, &facts, plan.estimate())
+}
+
+/// Hashes a resolved workflow and the route and forecast facts supplied at admission.
+#[cfg(unix)]
+pub(crate) fn approval_id_from_facts(
+    plan: &Plan,
+    planner: &Planner,
+    facts: &[Value],
+    estimate: Estimate,
+) -> Option<String> {
+    let graph = output::plan_digest(plan, planner)?;
+    let step_routes: BTreeMap<_, Vec<_>> = plan
+        .expansion
+        .ordered()
+        .filter(|step| !step.routes.is_empty())
+        .map(|step| {
+            (
+                &step.id,
+                step.routes
+                    .values()
+                    .map(|route| route.fingerprint())
+                    .collect(),
+            )
+        })
+        .collect();
+    let deferred_routing = (!plan.expansion.pending.is_empty()).then(|| workflow_routing(planner));
+    Some(grida_fx_core::value::digest(&serde_json::json!({
+        "kind": "fx-host-workflow-approval-v1",
+        "graph": graph,
+        "routes": facts,
+        "step_routes": step_routes,
+        "deferred_routing": deferred_routing,
+        "defaulted_file_inputs": crate::verbs::repeat::defaulted_file_inputs_digest(planner),
+        "forecast": [estimate.low.0, estimate.high.0, estimate.unpriced_calls],
+    })))
+}
+
+/// Effective selector and provider preferences shared by approval and recovery.
+#[cfg(unix)]
+pub(crate) fn workflow_routing(planner: &Planner) -> Value {
+    serde_json::json!({
+        "route_defaults": planner.registry.route_defaults,
+        "provider_preferences": planner.registry.provider_preferences,
+    })
 }
 
 /// The request of a planning verb's arguments.

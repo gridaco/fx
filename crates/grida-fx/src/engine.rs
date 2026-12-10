@@ -143,17 +143,31 @@ pub fn engine_with_env(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Arc<Engine>, Error> {
     // The transport is built inside the runtime, whatever it needs from it.
+    #[cfg(unix)]
+    let attached = crate::attached::current();
     let adapters = {
         let _entered = runtime.enter();
+        #[cfg(unix)]
+        if let Some(session) = attached {
+            session.adapters(live)?
+        } else {
+            adapters_for(planner, live, settings, env)?
+        }
+        #[cfg(not(unix))]
         adapters_for(planner, live, settings, env)?
     };
     let store = match &stand_in {
         Some(_) => stand_in_store(planner),
         None => planner.project.cache_dir(),
     };
+    #[cfg(unix)]
+    let store = attached.map_or(store, |session| session.cache_dir());
     // Whatever this process writes to a store marks the planning project among its users
     // (spec/store.md §6).
-    grida_fx_runtime::store::lease::set_user(&planner.project.root, &planner.project.cache_dir());
+    let project_store = planner.project.cache_dir();
+    #[cfg(unix)]
+    let project_store = attached.map_or(project_store, |session| session.cache_dir());
+    grida_fx_runtime::store::lease::set_user(&planner.project.root, &project_store);
     let home = &planner.home;
     let typescript = home_spec(Language::TypeScript, planner, env);
     // Node's messages may name the files of a @grida/fx outside the home: the engine's host
@@ -183,6 +197,18 @@ pub fn engine_with_env(
     .with_private_roots(
         std::iter::once(planner.project.root.clone()).chain(private.iter().cloned()),
     );
+    #[cfg(unix)]
+    if let Some(session) = attached {
+        engine = engine
+            .with_private_roots([session.cache_dir(), session.runs_dir()])
+            .with_provider_file_consent(Arc::new(HostedFileConsent(session)));
+    }
+    #[cfg(unix)]
+    if let Some(launcher) = crate::node_relay::launcher()
+        && let Some(work) = crate::node_relay::work_root()
+    {
+        engine = engine.with_node_workspace(launcher, work.to_path_buf());
+    }
     for package in packages {
         engine = engine.with_labelled_root(package, Language::TypeScript.sdk());
     }
@@ -190,6 +216,37 @@ pub fn engine_with_env(
         Some(stand_in) => engine.with_stand_in(stand_in),
         None => engine,
     }))
+}
+
+#[cfg(unix)]
+struct HostedFileConsent(&'static crate::attached::Session);
+
+#[cfg(unix)]
+impl grida_fx_runtime::engine::ProviderFileConsent for HostedFileConsent {
+    fn authorize<'a>(
+        &'a self,
+        capability: &'a str,
+        route: &'a str,
+        key: &'a str,
+        files: &'a [grida_fx_core::val::FileValue],
+    ) -> grida_fx_providers::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let files: Vec<_> = files
+                .iter()
+                .map(|file| {
+                    serde_json::json!({
+                        "digest": file.digest, "name": file.name, "kind": file.kind,
+                        "size": file.size, "local_path": file.location,
+                    })
+                })
+                .collect();
+            self.0
+                .authorize_provider_files(serde_json::json!({
+                    "capability": capability, "route": route, "call": key, "files": files,
+                }))
+                .await
+        })
+    }
 }
 
 /// The stand-in store of the planning project (spec/store.md §1, §8 "Stand-in runs").
@@ -405,6 +462,16 @@ fn home_spec(
 ) -> Result<HostSpec, String> {
     let home = &planner.home;
     let sources = home.document.sources.clone();
+    #[cfg(unix)]
+    if let Some(launcher) = crate::node_relay::launcher() {
+        return Ok(HostSpec::relayed(
+            language,
+            home.root.clone(),
+            Some(planner.project.root.clone()),
+            sources,
+            launcher,
+        ));
+    }
     HostSpec::locate(
         language,
         &home.root,

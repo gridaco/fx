@@ -48,7 +48,7 @@ use grida_fx_protocol::BuildParams;
 use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -58,6 +58,14 @@ const PROJECT_FILE: &str = "fx.yaml";
 
 /// Portable source label of the engine's workflow for an inline `image.generate` call.
 pub const INLINE_IMAGE_SOURCE: &str = "fx:call/image.generate";
+
+/// Portable source label of the engine's workflow for an inline `video.generate` call.
+pub const INLINE_VIDEO_SOURCE: &str = "fx:call/video.generate";
+
+/// Whether a workflow source is reserved for an engine-owned one-shot call.
+pub fn is_inline_call_source(source: &str) -> bool {
+    matches!(source, INLINE_IMAGE_SOURCE | INLINE_VIDEO_SOURCE)
+}
 
 /// `file.py:function` or `file.ts:function` (also `.mts`, `.js`, `.mjs`); `.tsx`, `.cts` and
 /// `.cjs` are builder targets too, refused when loaded (module doc, step 2).
@@ -118,6 +126,8 @@ fn absolute(cwd: &Path, path: &str) -> PathBuf {
 pub fn find_workflow(target: &str, project: &Project, cwd: &Path) -> Result<PathBuf> {
     if is_workflow_file(target) {
         let path = absolute(cwd, target);
+        let path = crate::project_access::path(&path)
+            .map_err(|_| Error::plan(format!("no workflow file {target}")))?;
         if !path.is_file() {
             return Err(Error::plan(format!("no workflow file {target}")));
         }
@@ -126,7 +136,7 @@ pub fn find_workflow(target: &str, project: &Project, cwd: &Path) -> Result<Path
     let mut matches = Vec::new();
     let mut refused: Option<Error> = None;
     for path in project_workflow_files(project) {
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(bytes) = crate::project_access::path(&path).and_then(std::fs::read) else {
             continue;
         };
         let Ok(text) = std::str::from_utf8(&bytes) else {
@@ -238,7 +248,7 @@ pub fn project_workflow_files(project: &Project) -> Vec<PathBuf> {
 
 /// The workflow-file candidates directly in `folder`, sorted by name.
 fn candidates(folder: &Path, found: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
+    let Ok(entries) = crate::project_access::path(folder).and_then(std::fs::read_dir) else {
         return;
     };
     let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
@@ -258,7 +268,7 @@ fn candidates(folder: &Path, found: &mut Vec<PathBuf>) {
 /// `folder` and every folder below it, without following symbolic links.
 fn walk_folders(folder: &Path, folders: &mut Vec<PathBuf>) {
     folders.push(folder.to_path_buf());
-    let Ok(entries) = std::fs::read_dir(folder) else {
+    let Ok(entries) = crate::project_access::path(folder).and_then(std::fs::read_dir) else {
         return;
     };
     for entry in entries.flatten() {
@@ -316,7 +326,7 @@ pub struct Planner {
 impl Planner {
     /// Whether the workflow was built by the engine for an inline call.
     pub fn is_inline_call(&self) -> bool {
-        self.workflow.source == INLINE_IMAGE_SOURCE
+        is_inline_call_source(&self.workflow.source)
     }
 }
 
@@ -337,7 +347,7 @@ impl LoadedTarget {
     /// The workflow's home project: the planning project for a builder, else the nearest
     /// fx.yaml above the workflow file.
     fn home(&self) -> Result<Project> {
-        if self.is_builder() || self.workflow.source == INLINE_IMAGE_SOURCE {
+        if self.is_builder() || is_inline_call_source(&self.workflow.source) {
             Ok(self.project.clone())
         } else {
             Project::find(&self.workflow.path)
@@ -457,6 +467,46 @@ pub(crate) fn read_lock_at(root: &Path) -> Result<LockFile> {
 
 /// Sets up a plan (module doc).
 pub fn make_planner(request: &PlanRequest, host: &mut dyn NodeHost) -> Result<Planner> {
+    make_planner_with_routes(request, host, None)
+}
+
+/// Resolve a run's workflow ID and source without requiring its original input options.
+pub fn workflow_record_target(
+    request: &PlanRequest,
+    host: &mut dyn NodeHost,
+) -> Result<(String, String)> {
+    let loaded = load(&request.target, &request.cwd, &request.arguments, host)?;
+    let source = if loaded.is_builder() {
+        loaded.workflow.source.clone()
+    } else {
+        workflow_source(&loaded.home()?, &loaded.workflow.path)
+    };
+    Ok((loaded.workflow.workflow.id.clone(), source))
+}
+
+/// The routes and optional defaults already admitted by a trusted application.
+#[derive(Clone, Copy)]
+pub struct BoundRoutes<'a> {
+    pub catalog: &'a RouteTable,
+    pub defaults: &'a BTreeMap<String, String>,
+}
+
+/// Plan an authored workflow using only the application's admitted routes. Project selectors
+/// and provider preferences still select candidates, but project provider definitions cannot
+/// supply a replacement for a host binding.
+pub fn make_bound_planner(
+    request: &PlanRequest,
+    host: &mut dyn NodeHost,
+    bound: BoundRoutes<'_>,
+) -> Result<Planner> {
+    make_planner_with_routes(request, host, Some(bound))
+}
+
+fn make_planner_with_routes(
+    request: &PlanRequest,
+    host: &mut dyn NodeHost,
+    bound: Option<BoundRoutes<'_>>,
+) -> Result<Planner> {
     let cwd = request.cwd.as_path();
     // 0. A builder takes no input flags; refuse before running it.
     if let Target::Builder { .. } = Target::parse(&request.target)
@@ -498,7 +548,7 @@ pub fn make_planner(request: &PlanRequest, host: &mut dyn NodeHost) -> Result<Pl
         .map(|file| (absolute(cwd, file), file.clone()))
         .collect();
     let inputs = crate::inputs::bind::load_inputs(&schema, &files, flags, cwd)?;
-    complete_planner(request, loaded, schema, inputs, host, true)
+    complete_planner(request, loaded, schema, inputs, host, true, bound)
 }
 
 /// Settings for one managed image generation. The prompt is literal text.
@@ -509,6 +559,58 @@ pub struct ImageCall<'a> {
     pub size: Option<&'a str>,
 }
 
+/// The text-based generation capabilities supported by engine-owned one-shot calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GenerationCapability {
+    Image,
+    Video,
+}
+
+impl GenerationCapability {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "image.generate" => Some(Self::Image),
+            "video.generate" => Some(Self::Video),
+            _ => None,
+        }
+    }
+
+    /// The standard capability name used to select a route.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Image => "image.generate",
+            Self::Video => "video.generate",
+        }
+    }
+
+    /// The primary named output of the one-shot workflow.
+    pub fn output(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+        }
+    }
+}
+
+/// A one-shot generation request. Inputs are standard capability settings and remain literal.
+pub struct GenerationCall<'a> {
+    pub capability: GenerationCapability,
+    pub route: Option<&'a str>,
+    pub inputs: &'a serde_json::Map<String, Value>,
+}
+
+impl ImageCall<'_> {
+    fn inputs(&self) -> serde_json::Map<String, Value> {
+        let mut inputs = serde_json::Map::from_iter([("prompt".into(), Value::from(self.prompt))]);
+        for (name, value) in [("background", self.background), ("size", self.size)] {
+            if let Some(value) = value {
+                inputs.insert(name.into(), Value::from(value));
+            }
+        }
+        inputs
+    }
+}
+
 /// Constructs the engine-owned workflow in memory and plans it in the working directory's
 /// project. Binding the prompt as data keeps its contents out of the expression grammar.
 pub fn make_image_call_planner(
@@ -516,7 +618,48 @@ pub fn make_image_call_planner(
     call: ImageCall<'_>,
     host: &mut dyn NodeHost,
 ) -> Result<Planner> {
-    image_call_planner(request, call, Project::find(&request.cwd)?, host, true)
+    make_call_planner(
+        request,
+        GenerationCall {
+            capability: GenerationCapability::Image,
+            route: call.route,
+            inputs: &call.inputs(),
+        },
+        host,
+    )
+}
+
+/// Plans an inline capability in the working directory's project.
+pub fn make_call_planner(
+    request: &PlanRequest,
+    call: GenerationCall<'_>,
+    host: &mut dyn NodeHost,
+) -> Result<Planner> {
+    call_planner(
+        request,
+        call,
+        Project::find(&request.cwd)?,
+        host,
+        true,
+        None,
+    )
+}
+
+/// Plan a one-shot CLI call using normal project selector defaults and admitted host routes.
+pub fn make_bound_call_planner(
+    request: &PlanRequest,
+    call: GenerationCall<'_>,
+    host: &mut dyn NodeHost,
+    bound: BoundRoutes<'_>,
+) -> Result<Planner> {
+    call_planner(
+        request,
+        call,
+        Project::find(&request.cwd)?,
+        host,
+        true,
+        Some(bound),
+    )
 }
 
 /// Plans a one-shot call in the trusted caller's private directory. Its configuration is
@@ -526,6 +669,25 @@ pub fn make_host_image_call_planner(
     routes: RouteTable,
     max_usd: Option<Usd>,
     call: ImageCall<'_>,
+) -> Result<Planner> {
+    make_host_call_planner(
+        cwd,
+        routes,
+        max_usd,
+        GenerationCall {
+            capability: GenerationCapability::Image,
+            route: call.route,
+            inputs: &call.inputs(),
+        },
+    )
+}
+
+/// Plans an inline capability using only the routes supplied by the trusted caller.
+pub fn make_host_call_planner(
+    cwd: &Path,
+    routes: RouteTable,
+    max_usd: Option<Usd>,
+    call: GenerationCall<'_>,
 ) -> Result<Planner> {
     let request = PlanRequest {
         cwd: cwd.to_owned(),
@@ -538,55 +700,167 @@ pub fn make_host_image_call_planner(
         document: Default::default(),
         has_file: false,
     };
-    image_call_planner(&request, call, project, &mut crate::host::NoHost, false)
+    call_planner(
+        &request,
+        call,
+        project,
+        &mut crate::host::NoHost,
+        false,
+        None,
+    )
 }
 
-fn image_call_planner(
+fn call_planner(
     request: &PlanRequest,
-    call: ImageCall<'_>,
+    call: GenerationCall<'_>,
     project: Project,
     host: &mut dyn NodeHost,
     read_project_lock: bool,
+    bound: Option<BoundRoutes<'_>>,
 ) -> Result<Planner> {
-    let mut step = json!({
-        "uses": "fx/image.generate@1",
-        "with": { "prompt": "${{ inputs.prompt }}" }
-    });
+    let (uses, source) = match call.capability {
+        GenerationCapability::Image
+            if call
+                .inputs
+                .get("output_format")
+                .is_some_and(|v| !v.is_null()) =>
+        {
+            ("fx/image.generate@2", INLINE_IMAGE_SOURCE)
+        }
+        GenerationCapability::Image => ("fx/image.generate@1", INLINE_IMAGE_SOURCE),
+        GenerationCapability::Video => ("fx/video.generate@1", INLINE_VIDEO_SOURCE),
+    };
+    let output = call.capability.output();
+    let mut step = json!({ "uses": uses, "with": {} });
     if let Some(route) = call.route {
         step["route"] = Value::from(route);
     }
-    for (name, value) in [("background", call.background), ("size", call.size)] {
-        if let Some(value) = value {
-            step["with"][name] = Value::from(value);
+    if call.capability == GenerationCapability::Video {
+        step["requires"] = json!(["text_to_video"]);
+    }
+    let mut input_schema = json!({ "prompt": { "type": "string" } });
+    let mut given = IndexMap::new();
+    let mut provider_options = None;
+    step["with"]["prompt"] = Value::from("${{ inputs.prompt }}");
+    for (name, value) in call.inputs {
+        let schema = match (call.capability, name.as_str()) {
+            (_, "prompt") => json!({ "type": "string" }),
+            // These settings have a constrained vocabulary. Store them inline to preserve
+            // the legacy image workflow identity.
+            (GenerationCapability::Image, "size" | "background" | "output_format") => {
+                if let Some(literal) = value.as_str().filter(|s| !s.contains("${{")) {
+                    step["with"][name] = Value::from(literal);
+                } else if !value.is_null() {
+                    return Err(Error::input(format!("{name} needs literal text")));
+                }
+                continue;
+            }
+            (GenerationCapability::Video, "duration") => {
+                json!({ "type": "number", "exclusive_minimum": 0 })
+            }
+            (GenerationCapability::Video, "aspect_ratio" | "resolution") => {
+                json!({ "type": "string" })
+            }
+            (_, "provider_options") => {
+                if value.is_object() {
+                    provider_options = Some(value);
+                    step["with"][name] = Value::from("${{ tables.provider_options }}");
+                } else if !value.is_null() {
+                    return Err(Error::input("provider_options needs an object"));
+                }
+                continue;
+            }
+            _ => {
+                return Err(Error::input(format!(
+                    "{} one-shot calls do not accept {name}",
+                    call.capability.name()
+                )));
+            }
+        };
+        if !value.is_null() {
+            input_schema[name] = schema;
+            given.insert(name.clone(), value.clone());
+            step["with"][name] = Value::from(format!("${{{{ inputs.{name} }}}}"));
         }
     }
-    let document = json!({
+    let mut document = json!({
         "fx": "workflow/v1",
-        "id": "fx-call-image-generate",
-        "title": "Generate image",
-        "inputs": { "prompt": { "type": "string" } },
+        "id": format!("fx-call-{output}-generate"),
+        "title": format!("Generate {output}"),
+        "inputs": input_schema,
         "steps": { "generate": step },
-        "outputs": { "image": "${{ steps.generate.outputs.image }}" }
+        "outputs": { output: format!("${{{{ steps.generate.outputs.{output} }}}}") }
     });
-    let workflow = parse_workflow(&document, INLINE_IMAGE_SOURCE)?;
+    if let Some(options) = provider_options {
+        // Table values are JSON data, so provider-specific options can contain nested
+        // objects, arrays and expression-like strings.
+        document["tables"] = json!({ "provider_options": options });
+    }
+    let workflow = parse_workflow(&document, source)?;
     let schema = crate::inputs::compile_inputs(&workflow.inputs, None)?;
-    let inputs = crate::inputs::bind::load_inputs(
-        &schema,
-        &[],
-        IndexMap::from([("prompt".into(), Value::from(call.prompt))]),
-        &request.cwd,
-    )?;
+    let inputs = crate::inputs::bind::load_inputs(&schema, &[], given, &request.cwd)?;
     let loaded = LoadedTarget {
         project,
         workflow: LoadedWorkflow {
             document,
             workflow: Rc::new(workflow),
-            source: INLINE_IMAGE_SOURCE.into(),
+            source: source.into(),
             path: PathBuf::new(),
         },
         builder_takes: None,
     };
-    complete_planner(request, loaded, schema, inputs, host, read_project_lock)
+    complete_planner(
+        request,
+        loaded,
+        schema,
+        inputs,
+        host,
+        read_project_lock,
+        bound,
+    )
+}
+
+fn bound_catalog(
+    catalog: &RouteTable,
+    builtins: &RouteTable,
+    planning: &Project,
+    home: &Project,
+    extra: &[(PathBuf, String)],
+) -> Result<RouteTable> {
+    let mut base = builtins.clone();
+    base.overlay(catalog.clone());
+    for (project, extra) in [(planning, extra), (home, &[][..])] {
+        for provider in &project.document.providers {
+            if catalog
+                .entries
+                .values()
+                .any(|route| route.provider == provider.name)
+            {
+                return Err(Error::route(format!(
+                    "the project cannot override attached host provider {}",
+                    provider.name
+                )));
+            }
+        }
+        if project.document.route_tables.is_empty() && extra.is_empty() {
+            continue;
+        }
+        let authored = crate::routes::load_catalog(project, &base, extra)?;
+        for (key, route) in &catalog.entries {
+            if authored
+                .entries
+                .get(key)
+                .is_some_and(|entry| entry != route)
+            {
+                return Err(Error::route(format!(
+                    "the project cannot override attached host route {} for {}",
+                    route.id(),
+                    route.capability
+                )));
+            }
+        }
+    }
+    Ok(catalog.clone())
 }
 
 fn complete_planner(
@@ -596,6 +870,7 @@ fn complete_planner(
     inputs: RootInputs,
     host: &mut dyn NodeHost,
     read_project_lock: bool,
+    bound: Option<BoundRoutes<'_>>,
 ) -> Result<Planner> {
     let cwd = request.cwd.as_path();
     // 5. The planning project's adapters; the home, its lock, the registry.
@@ -605,11 +880,13 @@ fn complete_planner(
         mut workflow,
         builder_takes,
     } = loaded;
-    let inline = workflow.source == INLINE_IMAGE_SOURCE;
+    let inline = is_inline_call_source(&workflow.source);
     if builder_takes.is_none() && !inline {
         workflow.source = workflow_source(&home, &workflow.path);
     }
-    crate::adapters::load_declared(&mut project, host)?;
+    if bound.is_none() {
+        crate::adapters::load_declared(&mut project, host)?;
+    }
     let locks = if read_project_lock {
         read_lock_at(&home.root)?
     } else {
@@ -622,6 +899,9 @@ fn complete_planner(
         IndexMap::new(),
     );
     registry.configure_routing(&home, &project);
+    if let Some(bound) = bound {
+        registry.add_route_defaults(bound.defaults);
+    }
     host.open_project(&home.root, &home.document.sources)
         .map_err(Error::from)?;
     // 6. The route catalog.
@@ -630,7 +910,17 @@ fn complete_planner(
         .iter()
         .map(|file| (absolute(cwd, file), file.clone()))
         .collect();
-    let routes = crate::routes::load_catalog(&project, &request.builtin_routes, &extra)?;
+    let routes = if let Some(bound) = bound {
+        bound_catalog(
+            bound.catalog,
+            &request.builtin_routes,
+            &project,
+            &home,
+            &extra,
+        )?
+    } else {
+        crate::routes::load_catalog(&project, &request.builtin_routes, &extra)?
+    };
     // 7. The takes file.
     let (takes_path, takes) = if inline {
         (PathBuf::new(), Takes::new())
@@ -764,5 +1054,56 @@ mod tests {
         assert!(!is_workflow_file("a.YAML"));
         assert!(!is_workflow_file(".yaml"));
         assert!(!is_workflow_file("case"));
+    }
+
+    #[test]
+    fn inline_video_plan_binds_literal_settings_and_uses_the_standard_port() {
+        let root = tempfile::tempdir().unwrap();
+        let routes = RouteTable::from_document(
+            &json!({
+                "fx": "routes/v1",
+                "routes": [{
+                    "capability": "video.generate", "route": "motion-b@acme",
+                    "features": ["text_to_video"], "price": {"usd": 0.2}
+                }]
+            }),
+            "routes.yaml",
+        )
+        .unwrap();
+        let inputs = json!({
+            "prompt": "./prompt.txt",
+            "duration": 1.25,
+            "resolution": "${{ inputs.unknown }}",
+            "provider_options": {"acme": {"labels": ["${{ inputs.unknown }}"]}}
+        });
+        let mut planner = make_host_call_planner(
+            root.path(),
+            routes,
+            None,
+            GenerationCall {
+                capability: GenerationCapability::Video,
+                route: Some("motion-b@acme"),
+                inputs: inputs.as_object().unwrap(),
+            },
+        )
+        .unwrap();
+        assert!(planner.is_inline_call());
+        assert_eq!(planner.workflow.source, INLINE_VIDEO_SOURCE);
+        assert_eq!(
+            planner.workflow.document["outputs"]["video"],
+            "${{ steps.generate.outputs.video }}"
+        );
+        let plan = crate::plan::make_plan(
+            &mut planner,
+            &mut crate::host::NoHost,
+            None,
+            &crate::host::NoCache,
+        )
+        .unwrap();
+        assert!(plan.ok(), "{:?}", plan.problems);
+        let step = plan.expansion.ordered().next().unwrap();
+        for (key, expected) in inputs.as_object().unwrap() {
+            assert_eq!(step.with[key].plain().as_ref(), Some(expected), "{key}");
+        }
     }
 }

@@ -1,0 +1,19 @@
+fx: workflow/v1
+id: parallel
+title: Parallel hosted video
+steps:
+  brass:
+    uses: fx/video.generate@1
+    route: motion@acme
+    with: { prompt: A brass lantern, duration: 1.001 }
+  copper:
+    uses: fx/video.generate@1
+    route: motion@acme
+    with: { prompt: A copper lantern, duration: 1.001 }
+  paper:
+    uses: fx/video.generate@1
+    route: motion@acme
+    with: { prompt: A paper lantern, duration: 1.001 }
+outputs:
+  brass: ${{ steps.brass.outputs.video }}
+  copper: ${{ steps.copper.outputs.video }}

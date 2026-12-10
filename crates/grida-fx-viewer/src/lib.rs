@@ -95,14 +95,41 @@ pub async fn bind(run: &Path, port: u16) -> io::Result<Server> {
 /// Binds a saved run using the caller's explicit project for current viewer configuration.
 /// The project is never inferred from portable records or their historical source paths.
 pub async fn bind_with_project(run: &Path, port: u16, project_root: &Path) -> io::Result<Server> {
+    bind_run(run, port, project_root, "").await
+}
+
+/// Binds an authorized run behind a short-lived URL capability provided by its launcher.
+/// The caller must verify access to the exact run and generate a fresh cryptographic grant.
+pub async fn bind_hosted_run(
+    run: &Path,
+    port: u16,
+    project_root: &Path,
+    grant: &str,
+) -> io::Result<Server> {
+    if !is_digest(grant) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid viewer grant",
+        ));
+    }
+    bind_run(run, port, project_root, &format!("/r/{grant}")).await
+}
+
+async fn bind_run(run: &Path, port: u16, project_root: &Path, prefix: &str) -> io::Result<Server> {
     let root = run.canonicalize()?;
+    if prefix.is_empty() && grida_fx_runtime::folder::is_hosted_run(&root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "a hosted run needs an authorized standalone viewer",
+        ));
+    }
     let checked = root.clone();
     // Initial hosting checks records only. Artifact hashing belongs to observers,
     // so large files cannot hold up a workflow before its first step.
     tokio::task::spawn_blocking(move || read::read_inventory(&checked))
         .await
         .map_err(io::Error::other)??;
-    bind_source(Source::Run(root), port, project_root).await
+    bind_source(Source::Run(root), port, project_root, prefix).await
 }
 
 /// Validates a materialized expanded graph and serves it unchanged from memory. Planning, if
@@ -119,7 +146,7 @@ pub async fn bind_plan_with_project(
     project_root: &Path,
 ) -> io::Result<Server> {
     let source = plan_source(graph)?;
-    bind_source(source, port, project_root).await
+    bind_source(source, port, project_root, "").await
 }
 
 fn current_project() -> io::Result<Project> {
@@ -143,20 +170,40 @@ fn plan_source(graph: Value) -> io::Result<Source> {
     Ok(Source::Plan(Arc::new(graph)))
 }
 
-async fn bind_source(source: Source, port: u16, project_root: &Path) -> io::Result<Server> {
+async fn bind_source(
+    source: Source,
+    port: u16,
+    project_root: &Path,
+    prefix: &str,
+) -> io::Result<Server> {
     let project_root = project_root.canonicalize()?;
     ViewerConfig::read(&project_root).map_err(|error| io::Error::other(error.message))?;
     let listener =
         tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await?;
     let authority = listener.local_addr()?.to_string();
-    let url = format!("http://{authority}/");
+    let url = format!("http://{authority}{prefix}/");
     let app = router(AppState {
         source,
         authority,
-        artifact_prefix: String::new(),
+        artifact_prefix: prefix.to_owned(),
         project_root,
     });
+    let app = if prefix.is_empty() {
+        app
+    } else {
+        Router::new().nest_service(
+            &format!("{prefix}/"),
+            app.layer(middleware::map_response(private_response)),
+        )
+    };
     Ok(Server { listener, app, url })
+}
+
+async fn private_response(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 fn router(state: AppState) -> Router {

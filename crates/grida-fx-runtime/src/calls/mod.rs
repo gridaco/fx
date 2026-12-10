@@ -747,6 +747,20 @@ impl Lead<'_> {
             ));
         }
 
+        // A host receipt authorizes this attempt's submitted calls. A matching job from
+        // another run can share the cache key without belonging to this attempt.
+        if services.recover
+            && services
+                .recovery_calls
+                .as_ref()
+                .is_some_and(|calls| !calls.contains(&key))
+        {
+            return Err(known.error(
+                ErrorCode::NotLive,
+                format!("{capability} on {route_id} has no retained provider task in this run"),
+            ));
+        }
+
         // 6. The adapter, with the engine's checks around it.
         let Some(adapter) = services
             .engine
@@ -848,6 +862,57 @@ impl Lead<'_> {
                 ErrorCode::NotLive,
                 format!("{capability} on {route_id} has no retained provider task to recover"),
             ));
+        }
+
+        if let Some(consent) = services
+            .engine
+            .provider_files
+            .as_ref()
+            .filter(|_| !named.is_empty())
+        {
+            let refused = |message| known.error(ErrorCode::CapabilityRefused, message);
+            let mut snapshots = Vec::with_capacity(named.len());
+            for file in named {
+                if !store.has(&file.digest, file.size)
+                    || !store
+                        .verify(&file.digest)
+                        .map_err(|error| CallError::Fault(error.to_string()))?
+                {
+                    return Err(refused(format!(
+                        "provider-bound file {} changed before approval",
+                        file.name
+                    )));
+                }
+                let path = store
+                    .file_path(&file.digest)
+                    .map_err(|error| CallError::Fault(error.to_string()))?;
+                snapshots.push(FileValue {
+                    location: Some(path),
+                    ..file.clone()
+                });
+            }
+            let decision = tokio::select! {
+                biased;
+                () = services.cancel.cancelled() => return Err(CallError::Cancelled),
+                decision = consent.authorize(capability, &route_id, &key, &snapshots) => decision,
+            };
+            if !decision.map_err(refused)? {
+                return Err(refused(format!(
+                    "the host declined files for {capability} on {route_id}"
+                )));
+            }
+            for file in &snapshots {
+                if !store.has(&file.digest, file.size)
+                    || !store
+                        .verify(&file.digest)
+                        .map_err(|error| CallError::Fault(error.to_string()))?
+                {
+                    return Err(refused(format!(
+                        "provider-bound file {} changed before transfer",
+                        file.name
+                    )));
+                }
+            }
         }
 
         // 8. The hold, and what every attempt shares.

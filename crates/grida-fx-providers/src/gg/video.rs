@@ -103,6 +103,11 @@ static PIXELS: LazyLock<Regex> = LazyLock::new(|| {
 static TIER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9]{1,16}$").expect("a valid pattern"));
 
+/// The GG video request accepts exact pixel dimensions and alphanumeric tier names.
+pub fn accepts_resolution(resolution: &str) -> bool {
+    PIXELS.is_match(resolution) || TIER.is_match(resolution)
+}
+
 static RATIO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9]{1,4}(?:\.[0-9]{1,4})?:[0-9]{1,4}(?:\.[0-9]{1,4})?$")
         .expect("a valid pattern")
@@ -143,10 +148,7 @@ fn clip(request: &Value) -> Result<Clip<'_>, String> {
     let duration = request.get("duration").and_then(Value::as_f64);
     let text = |name: &str| request.get(name).and_then(Value::as_str);
     let resolution = text("resolution");
-    if let Some(resolution) = resolution
-        && !PIXELS.is_match(resolution)
-        && !TIER.is_match(resolution)
-    {
+    if resolution.is_some_and(|resolution| !accepts_resolution(resolution)) {
         return Err("resolution is a tier name, such as 720p, or WIDTHxHEIGHT".into());
     }
     let aspect_ratio = text("aspect_ratio");

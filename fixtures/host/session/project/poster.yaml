@@ -1,0 +1,14 @@
+fx: workflow/v1
+id: poster
+title: A compass poster
+inputs:
+  prompt: { type: string, default: A copper compass }
+steps:
+  draw:
+    uses: fx/image.generate@1
+    with: { prompt: "${{ inputs.prompt }}" }
+  audit:
+    uses: ./nodes.mjs#audit
+outputs:
+  poster: ${{ steps.draw.outputs.image }}
+  audit: ${{ steps.audit.outputs.report }}

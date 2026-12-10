@@ -77,6 +77,7 @@ pub mod accept;
 pub mod capability_node;
 pub mod requests;
 pub mod stage;
+mod workspace;
 
 use crate::calls::{CallCounter, CallError};
 use crate::engine::{Cancel, RunFiles, Services};
@@ -480,15 +481,24 @@ async fn host_run(services: &Arc<Services>, job: &Arc<InstanceJob>, cancel: &Can
     }
     let run_id = services.next_run_id();
     services.claim_work();
-    let work_dir = store.work_root().join(&run_id);
-    if let Err(error) = fresh_dir(&work_dir) {
+    let caller = services.engine.node_workspace();
+    let work_dir = caller
+        .map_or_else(|| store.work_root(), |(_, root)| root.to_path_buf())
+        .join(&run_id);
+    let created = caller.map_or_else(
+        || fresh_dir(&work_dir),
+        |(_, root)| workspace::create_run(root, &run_id),
+    );
+    if let Err(error) = created {
         return Attempt::stopping(
             format!("the store's work/{run_id}: {}", io_reason(&error)),
             IndexMap::new(),
         );
     }
     let attempt = run_on_host(services, job, cancel, &run_id, &work_dir).await;
-    remove_dir(&work_dir);
+    if caller.is_none() {
+        remove_dir(&work_dir);
+    }
     attempt
 }
 
@@ -502,7 +512,15 @@ async fn run_on_host(
 ) -> Attempt {
     let store = &services.engine.store;
     let files = Arc::new(RunFiles::new());
-    let params = match stage::run_params(job, run_id, work_dir, store, &files) {
+    let caller = services.engine.node_workspace();
+    let params = match stage::run_params_for_node(
+        job,
+        run_id,
+        work_dir,
+        store,
+        &files,
+        caller.map(|(launcher, _)| launcher),
+    ) {
         Ok(params) => params,
         Err(message) => return Attempt::ran(failed(&message)),
     };
@@ -557,8 +575,14 @@ async fn run_on_host(
     let mut attempt = match reply {
         RunReply::Result(value) => match serde_json::from_value::<RunResult>(value.clone()) {
             Ok(result) => {
-                match accept::accept_or_stop(
-                    job, &result, &reported, &marks, work_dir, store, &files,
+                match accept::accept_with_workspace(
+                    job,
+                    &result,
+                    &reported,
+                    &marks,
+                    (work_dir, caller.is_some()),
+                    store,
+                    &files,
                 ) {
                     Ok(accepted) => finish(
                         store,

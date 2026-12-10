@@ -5,13 +5,21 @@ use grida_fx_runtime::observation;
 
 pub fn run(args: &ObserveArgs) -> Result<u8, Error> {
     let root = super::planning::working_directory()?.join(&args.run);
-    let result = if args.snapshot {
-        observation::snapshot(&root)
-            .map(|value| serde_json::to_value(value).expect("serializable snapshot"))
-    } else {
-        observation::batch(&root, args.after.as_deref(), args.limit)
-            .map(|value| serde_json::to_value(value).expect("serializable event batch"))
-    };
+    let result = super::check_run_access(&root)
+        .map_err(|_| observation::ObservationError {
+            kind: "fx-run-observation-error-v1",
+            code: "unavailable",
+            message: "The run record is unavailable.".into(),
+        })
+        .and_then(|()| {
+            if args.snapshot {
+                observation::snapshot(&root)
+                    .map(|value| serde_json::to_value(value).expect("serializable snapshot"))
+            } else {
+                observation::batch(&root, args.after.as_deref(), args.limit)
+                    .map(|value| serde_json::to_value(value).expect("serializable event batch"))
+            }
+        });
     match result {
         Ok(value) => {
             crate::print::print_json(&value);

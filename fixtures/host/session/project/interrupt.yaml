@@ -1,0 +1,6 @@
+fx: workflow/v1
+id: interrupt
+title: An authored node with an owned child
+steps:
+  wait:
+    uses: ./interrupt.mjs#wait

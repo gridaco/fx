@@ -148,6 +148,17 @@ jobs:
       - name: Pack @grida/fx
         working-directory: .
         run: node tools/build_npm.mjs --out "$RUNNER_TEMP/npm"
+      # Linux's seccomp fixture denies fresh connects and exercises a passed descriptor
+      # through the ordinary installed launcher. Use the source engine through GRIDA_FX_BIN.
+      - uses: astral-sh/setup-uv@v10.2.0
+        if: runner.os == 'Linux'
+      - name: Installed host session and confined launcher (Linux)
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          uv sync --locked --project python
+          uv run --locked --project python python tools/check_host_session.py \
+            --engine target/debug/grida-fx --sdk "$RUNNER_TEMP"/npm/grida-fx-*.tgz
 
   spec:
     runs-on: ubuntu-latest
