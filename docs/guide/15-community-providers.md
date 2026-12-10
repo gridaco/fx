@@ -558,7 +558,7 @@ and workflow above stay as they are.
 
 ```json
 // package.json
-{ "type": "module", "private": true, "dependencies": { "@grida/fx": "0.14.0" } }
+{ "type": "module", "private": true, "dependencies": { "@grida/fx": "0.15.0" } }
 ```
 
 ```yaml

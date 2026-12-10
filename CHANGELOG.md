@@ -12,6 +12,8 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
 ### Added
 
 - Node applications can attach a host session to ordinary `grida fx` commands and fund authored workflows under one approved ceiling. Recover accepted work by its original operation ID and publish its verified named outputs through the host. [#184](https://github.com/gridaco/fx/issues/184) · [#175](https://github.com/gridaco/fx/issues/175)
@@ -177,7 +179,8 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 - Preview tag for the first stable release.
 
-[Unreleased]: https://github.com/gridaco/fx/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/gridaco/fx/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/gridaco/fx/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/gridaco/fx/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/gridaco/fx/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/gridaco/fx/compare/v0.11.0...v0.12.0

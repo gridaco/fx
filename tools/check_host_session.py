@@ -1,7 +1,7 @@
 """Exercise ordinary attached commands with an installed grida CLI and Node SDK.
 
     python tools/check_host_session.py /path/to/node_modules/.bin/grida
-    python tools/check_host_session.py --engine target/debug/grida-fx --sdk /tmp/grida-fx-0.14.0.tgz
+    python tools/check_host_session.py --engine target/debug/grida-fx --sdk /tmp/grida-fx-0.15.0.tgz
 
 The second form uses an installed SDK/launcher with a local source build through
 GRIDA_FX_BIN. It does not need a release-shaped engine package.
