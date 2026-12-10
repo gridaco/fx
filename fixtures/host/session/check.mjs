@@ -184,16 +184,27 @@ function launch(grida, cwd, args, extraEnv = {}) {
   return start([grida, "fx", ...args], { cwd, extraEnv }).result;
 }
 
-async function startInConfinedCaller(grida, cwd, state, key, session, args, extraEnv = {}) {
-  const wrapper = confinedLauncher(grida, cwd, state, key);
+async function startWithBroker(session, args, { cwd, extraEnv = {}, releaseAfterSpawn = false }) {
   const connection = await session.connect();
   try {
-    return start([...wrapper, grida, "fx", ...args], {
+    assert.equal(connection.env.GRIDA_FX_HOST, "broker:3");
+    const { child, result } = start(args, {
       cwd, extraEnv: { ...extraEnv, ...connection.env }, stdio: ["ignore", "pipe", "pipe", connection.socket],
     });
-  } finally {
+    if (releaseAfterSpawn) {
+      connection.close();
+      return { child, result };
+    }
+    return { child, result: result.finally(() => connection.close()) };
+  } catch (error) {
     connection.close();
+    throw error;
   }
+}
+
+function startInConfinedCaller(grida, cwd, state, key, session, args, extraEnv = {}) {
+  const wrapper = confinedLauncher(grida, cwd, state, key);
+  return startWithBroker(session, [...wrapper, grida, "fx", ...args], { cwd, extraEnv });
 }
 
 async function launchInConfinedCaller(grida, cwd, state, key, session, args) {
@@ -937,12 +948,14 @@ async function interruptDuringSnapshot(grida, signal) {
       throw new Error(`CLI ended before the staging write was blocked (${signal ?? status})\n${stderr}`);
     });
     [socket] = await Promise.race([connected, exitedEarly]);
+    const [handoff] = await Promise.race([once(socket, "data"), exitedEarly]);
+    assert.deepEqual(handoff, Buffer.of(0), "the CLI must wait for handoff before staging");
+    socket.write(Buffer.alloc(5));
     const staged = Promise.withResolvers();
     const ended = once(socket, "end");
     let prefix = Buffer.alloc(0);
     let bytes = 0;
-    // The first byte accompanies the discarded ancillary descriptor.
-    let offset = 1;
+    let offset = 0;
     let payloadOffset;
     socket.on("data", (chunk) => {
       bytes += chunk.length;
@@ -1195,8 +1208,6 @@ async function confinement(grida) {
     const blocked = refused(await start([...wrapper, ...command], { cwd, extraEnv: session.env }).result);
     assert.match(blocked.stderr, /FX host attachment is unavailable/);
     assert.deepEqual(trace(state), []);
-    const connection = await session.connect();
-    assert.equal(connection.env.GRIDA_FX_HOST, "broker:3");
     const shell = `
 for target in "$FX_FIXTURE_STATE_FILE" "$FX_FIXTURE_KEY"; do
   if (IFS= read -r denied < "$target") 2>/dev/null; then exit 90; fi
@@ -1221,18 +1232,11 @@ wait "$third"
 wait "$fourth"
 "$FX_FIXTURE_GRIDA" fx run poster.yaml --live --no-view
 `;
-    const launched = start([...wrapper, "/bin/sh", "-eu", "-c", shell], {
-      cwd, extraEnv: { ...connection.env, FX_FIXTURE_GRIDA: grida, FX_FIXTURE_NODE: process.execPath,
+    const launched = await startWithBroker(session, [...wrapper, "/bin/sh", "-eu", "-c", shell], {
+      cwd, extraEnv: { FX_FIXTURE_GRIDA: grida, FX_FIXTURE_NODE: process.execPath,
         FX_FIXTURE_STATE_FILE: protectedFiles[0], FX_FIXTURE_KEY: protectedFiles[1] },
-      stdio: ["ignore", "pipe", "pipe", connection.socket],
     });
-    try {
-      connection.close();
-      const completed = succeeded(await launched.result);
-      assert.match(completed.stderr, /authored file-protection probe ran/);
-    } finally {
-      connection.close();
-    }
+    assert.match(succeeded(await launched.result).stderr, /authored file-protection probe ran/);
     const results = ["first", "second", "third", "fourth"].map((label) => (
       JSON.parse(readFileSync(join(cwd, label + ".json"), "utf8"))
     ));
@@ -1532,6 +1536,51 @@ async function callerPublication(grida) {
   }
 }
 
+async function overlappingBrokerSessions() {
+  // Run the installed engine directly so no CLI wrapper holds another copy of fd 3.
+  const { binary } = await import(new URL("./binary.js", import.meta.resolve("@grida/fx")));
+  const engine = binary({ env });
+  const pictures = adapter({
+    version: 1,
+    requests: ["image.generate"],
+    send: async () => assert.fail("a broker forecast cannot dispatch an adapter"),
+  });
+  const callers = Array.from({ length: 4 }, (_, index) => {
+    const route = `compass-${index}@acme`;
+    const cwd = directory("broker-project");
+    const client = new Fx({ host: {
+      directory: directory("broker-state"), authority: `broker-${index}`,
+      bindings: [{ route: { ...routeDeclarations[0], route }, adapter: pictures }],
+      defaults: { "image.generate": route },
+      env: { GRIDA_FX_BIN: process.env.GRIDA_FX_BIN, GRIDA_FX_NETWORK: "off" },
+    } });
+    return { cwd, client, route };
+  });
+  const command = [
+    engine, "call", "image.generate", "--prompt", "A copper compass", "--dry-run", "--json",
+  ];
+  for (let round = 0; round < 8; round += 1) {
+    const releaseAfterSpawn = round < 6;
+    const results = await Promise.allSettled(callers.map(async ({ cwd, client, route }) => {
+      const session = await client.listen({
+        authorize: () => assert.fail("a broker forecast cannot request approval"),
+        deliver: () => assert.fail("a broker forecast cannot publish"),
+      });
+      try {
+        const { result } = await startWithBroker(session, command, { cwd, releaseAfterSpawn });
+        const report = JSON.parse(succeeded(await result).stdout);
+        assert.equal(report.status, "planned");
+        assert.equal(report.route, route);
+      } finally {
+        await session.close();
+      }
+    }));
+    const errors = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+    if (errors.length) throw new AggregateError(errors, `Broker forecast round ${round + 1} failed`);
+  }
+  console.log("Broker lifetime → 32 offline CLI forecasts across overlapping independent sessions · 24 copies closed after spawn · 8 retained through exit · original host routes · zero approvals");
+}
+
 const [, , grida, mode, state, cwd, kind] = process.argv;
 if (mode === "--detached") {
   await detachedLauncher(grida, state, cwd, kind);
@@ -1560,5 +1609,6 @@ if (mode === "--detached") {
   await confinedPublication(grida);
   await nativeOutPreflight(grida);
   await callerPublication(grida);
+  await overlappingBrokerSessions();
   await confinement(grida);
 }

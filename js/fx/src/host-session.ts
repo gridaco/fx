@@ -112,15 +112,16 @@ export interface FxHostOperationResult {
 /** A shell attachment that forwards separate FX invocations over an inherited descriptor. */
 export interface FxHostConnection {
   readonly env: { readonly GRIDA_FX_HOST: "broker:3" };
-  /** Pass as descriptor 3 in the launched process's stdio array. */
+  /** Pass as descriptor 3 in the launched shell's stdio array. */
   readonly socket: Socket;
-  /** Close the launcher's copy once the launched shell has inherited it. */
+  /** Release the launcher copy after inheritance. With FX 0.15.0, retain it until the shell exits. */
   close(): void;
 }
 
 export interface FxHostSession {
   /** Overlay this on the environment of ordinary launched commands. */
   readonly env: { readonly GRIDA_FX_HOST: string };
+  /** Open a broker attachment. Keep the session open while the launched shell uses FX. */
   connect(): Promise<FxHostConnection>;
   /** Inspect durable acceptance and outcome by the operation ID saved during authorization. */
   status(id: string): Promise<FxHostOperationResult>;

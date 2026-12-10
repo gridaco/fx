@@ -23,6 +23,8 @@ const BROKER: &str = "broker:3";
 const RELAY: &str = "relay:";
 const MAX_REQUEST: usize = 256 * 1024;
 const MAX_WORKERS: usize = 32;
+const HANDOFF_READY: u8 = 0;
+const HANDOFF_TIMEOUT: Duration = Duration::from_secs(15);
 const STATE: &str = "GRIDA_FX_HOST_STATE";
 pub const PROJECT_CWD: &str = "GRIDA_FX_PROJECT_CWD";
 
@@ -139,10 +141,10 @@ fn relay_command(
         return Err(Error::usage("the hosted command exceeds its request limit"));
     }
     let (nodes, nodes_for_worker) = UnixStream::pair().map_err(transport)?;
-    let mut stream = if let Some(path) = path {
+    let (mut stream, broker_transfer) = if let Some(path) = path {
         let stream = UnixStream::connect(path).map_err(transport)?;
         rights::send(&stream, &[nodes_for_worker.as_raw_fd()]).map_err(transport)?;
-        stream
+        (stream, None)
     } else {
         let broker = fd_three()?;
         let (calls, calls_for_worker) = UnixStream::pair().map_err(transport)?;
@@ -151,10 +153,20 @@ fn relay_command(
             &[calls_for_worker.as_raw_fd(), nodes_for_worker.as_raw_fd()],
         )
         .map_err(transport)?;
-        calls
+        (calls, Some((broker, calls_for_worker)))
     };
-    drop(nodes_for_worker);
     signals.preparing(&stream).map_err(transport)?;
+    // Keep the sender's copies until the supervisor confirms receipt. On macOS
+    // a launcher may already have closed its copy of the broker connection.
+    stream
+        .set_read_timeout(Some(HANDOFF_TIMEOUT))
+        .map_err(transport)?;
+    if let Some(code) = receive_handoff(&mut stream)? {
+        return Ok(code);
+    }
+    stream.set_read_timeout(None).map_err(transport)?;
+    drop(broker_transfer);
+    drop(nodes_for_worker);
     let relay = std::thread::spawn(move || crate::node_relay::serve(nodes));
     write_frame(&mut stream, 0, &encoded).map_err(transport)?;
     if let Some(project) = &request.project {
@@ -177,6 +189,21 @@ fn relay_command(
     };
     let _ = relay.join();
     Ok(outcome)
+}
+
+fn receive_handoff(stream: &mut UnixStream) -> Result<Option<u8>, Error> {
+    let (tag, data) = read_frame(stream, MAX_REQUEST).map_err(transport)?;
+    match tag {
+        HANDOFF_READY if data.is_empty() => Ok(None),
+        2 => {
+            write_output(io::stderr().lock(), &data)?;
+            match read_frame(stream, 1).map_err(transport)? {
+                (3, data) if data.len() == 1 => Ok(Some(data[0])),
+                _ => Err(Error::usage("invalid FX host handoff refusal")),
+            }
+        }
+        _ => Err(Error::usage("invalid FX host handoff")),
+    }
 }
 
 fn write_output(mut output: impl Write, data: &[u8]) -> Result<(), Error> {
@@ -216,7 +243,7 @@ fn broker() -> Result<u8, Error> {
 
 fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error> {
     stream
-        .set_read_timeout(Some(Duration::from_secs(15)))
+        .set_read_timeout(Some(HANDOFF_TIMEOUT))
         .map_err(transport)?;
     let nodes = match nodes {
         Some(nodes) => nodes,
@@ -227,6 +254,7 @@ fn supervise(mut stream: UnixStream, nodes: Option<OwnedFd>) -> Result<u8, Error
             nodes
         }
     };
+    write_frame(&mut stream, HANDOFF_READY, &[]).map_err(transport)?;
     let (tag, bytes) = read_frame(&mut stream, MAX_REQUEST).map_err(transport)?;
     let request = match serde_json::from_slice::<Invocation>(&bytes) {
         Ok(request) if tag == 0 => request,

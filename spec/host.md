@@ -15,8 +15,15 @@ The launcher sets `GRIDA_FX_HOST` from the Node session. On Unix, the session
 offers `relay:PATH` for an ordinary local connection and `broker:3` for an
 inherited anonymous Unix stream. `@grida/fx/cli` forwards descriptor 3. A shell
 can reuse one broker descriptor for sequential and concurrent invocations.
-Each invocation passes a new connected command channel to the supervisor.
+Each invocation passes a new connected command channel to the supervisor and
+waits for receipt before staging project files.
 The launcher sets the shell's filesystem and network policy before executing it.
+
+For an inherited broker, the launcher passes its `session.connect()` socket
+to the shell as descriptor 3. Once the shell inherits the descriptor, the
+launcher may close its own socket copy or keep it open until the shell exits.
+Close the connection if launch fails. Keep the host session open until all
+commands that use its callbacks have finished.
 
 The supervisor starts a trusted engine worker for the command. It holds the
 private state, binding credentials and authenticated callback connection. The

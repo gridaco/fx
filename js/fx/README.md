@@ -197,10 +197,36 @@ try {
 ```
 
 The launcher and the host callbacks are application code. For a confined shell,
-call `session.connect()` and pass its `socket` as the fourth entry in `stdio` and
-its `env` to the child. Close the launcher's socket copy after spawning. One shell
-can run sequential and concurrent commands over that connection. The supervisor
-keeps provider credentials and the receipt store outside the shell. With the same retained host scope,
+replace the launch block above with this pattern. `confinedShell` and
+`shellArgs` apply your application's filesystem and network restrictions, and
+`shellEnv` is the environment you give the shell. One shell can run sequential
+and concurrent commands over the connection. Have the shell wait for its
+commands before exiting.
+
+```ts
+try {
+  const connection = await session.connect();
+  try {
+    const child = spawn(confinedShell, shellArgs, {
+      cwd: projectDirectory,
+      env: { ...shellEnv, ...connection.env },
+      stdio: ["inherit", "inherit", "inherit", connection.socket],
+    });
+    const [status] = await once(child, "close");
+    if (status !== 0) throw new Error("The confined shell did not complete");
+  } finally {
+    connection.close();
+  }
+} finally {
+  await session.close();
+}
+```
+
+After the shell inherits descriptor 3, the launcher can close its socket copy
+or keep it open until shell exit. This example keeps the copy open through shell
+exit for compatibility with FX 0.15.0. Keep the host session open until all
+commands using its callbacks have finished. The supervisor keeps provider
+credentials and the receipt store outside the shell. With the same retained host scope,
 `session.status(id)`, `session.collect(id)`, and `session.deliver(id)` reconcile
 the operation from the ID saved during authorization. For direct SDK workflow
 execution, call `fx.workflows.prepare(target)` and
