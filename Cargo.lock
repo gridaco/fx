@@ -718,6 +718,7 @@ dependencies = [
  "grida-fx-viewer",
  "indexmap",
  "jsonschema",
+ "libc",
  "rustix",
  "serde",
  "serde_json",

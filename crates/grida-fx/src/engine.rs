@@ -143,17 +143,31 @@ pub fn engine_with_env(
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Arc<Engine>, Error> {
     // The transport is built inside the runtime, whatever it needs from it.
+    #[cfg(unix)]
+    let attached = crate::attached::current();
     let adapters = {
         let _entered = runtime.enter();
+        #[cfg(unix)]
+        if let Some(session) = attached {
+            session.adapters(live)?
+        } else {
+            adapters_for(planner, live, settings, env)?
+        }
+        #[cfg(not(unix))]
         adapters_for(planner, live, settings, env)?
     };
     let store = match &stand_in {
         Some(_) => stand_in_store(planner),
         None => planner.project.cache_dir(),
     };
+    #[cfg(unix)]
+    let store = attached.map_or(store, |session| session.cache_dir());
     // Whatever this process writes to a store marks the planning project among its users
     // (spec/store.md §6).
-    grida_fx_runtime::store::lease::set_user(&planner.project.root, &planner.project.cache_dir());
+    let project_store = planner.project.cache_dir();
+    #[cfg(unix)]
+    let project_store = attached.map_or(project_store, |session| session.cache_dir());
+    grida_fx_runtime::store::lease::set_user(&planner.project.root, &project_store);
     let home = &planner.home;
     let typescript = home_spec(Language::TypeScript, planner, env);
     // Node's messages may name the files of a @grida/fx outside the home: the engine's host
@@ -183,6 +197,10 @@ pub fn engine_with_env(
     .with_private_roots(
         std::iter::once(planner.project.root.clone()).chain(private.iter().cloned()),
     );
+    #[cfg(unix)]
+    if let Some(session) = attached {
+        engine = engine.with_private_roots([session.cache_dir(), session.runs_dir()]);
+    }
     for package in packages {
         engine = engine.with_labelled_root(package, Language::TypeScript.sdk());
     }

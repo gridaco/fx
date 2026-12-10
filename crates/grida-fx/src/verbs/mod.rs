@@ -55,6 +55,15 @@ pub(crate) fn takes_file(planner: &Planner) -> String {
     })
 }
 
+/// The ordinary local readers use the original funding scope for hosted run evidence.
+pub(crate) fn check_run_access(path: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    crate::attached::check_run_access(path)?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 /// `<label>/<name>`, for messages about a file in a run folder.
 fn inside(label: &str, name: &str) -> String {
     let label = label.trim_end_matches('/');

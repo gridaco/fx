@@ -169,8 +169,37 @@ applies to each operation.
 See the [engine protocol](call.md#6-hosted-direct-calls) for result states,
 allowances and evidence of dispatch. Python applications use one-step
 workflows for this job with the regular run, recovery and file APIs. The
-root host binding for authored workflows is tracked in
-[#175](https://github.com/gridaco/fx/issues/175).
+same root host context also supports [authored workflows](#launcher-attached-cli-and-workflows).
+
+## Launcher-attached CLI and workflows
+
+`Fx.listen({ authorize, onAccepted?, deliver? })` opens a
+[launcher host session](host.md) for the same private state, funding authority
+and admitted bindings used by `Fx.calls`. Configure host route defaults in
+`host.defaults`. Pass `session.env` to ordinary FX commands and close the session
+when the launcher is finished. For a confined child, `await session.connect()`
+returns a connected socket and environment. Pass the socket as descriptor 3 in
+the child's `stdio` array.
+
+`authorize(operation)` receives a fresh operation ID, resolved plan identity,
+forecast, available ceiling and operation kind. The application journals the
+ID before returning `{ maxUsd }` or null. `onAccepted(receipt)` observes durable
+acceptance. `deliver({ id, outputs })` receives verified named local files and
+any requested destinations, and returns caller-visible paths by output name.
+
+A restarted application opens a session with the original funding authority.
+Use `session.status(id)` to read its receipt, `session.collect(id)` to continue a
+retained job with a compatible binding, and `session.deliver(id)` to repeat
+publication of a recorded result. Delivery uses the original verified output.
+
+For authored workflows, use `fx.workflows.prepare(target, options)` and
+`fx.workflows.run(plan, { live: true, name, maxUsd, onAuthorize? })`. The SDK compares the
+prepared host plan identity with the resolved plan before authorizing the run.
+Use `onAuthorize(operation)` to save `operation.id` before the SDK returns
+the approved ceiling to FX.
+Call `fx.workflows.collect(id)` to recover with the same host context. Python can
+launch the ordinary CLI with a host attachment supplied by the application.
+The listener and root hosted workflow convenience API are available in Node.
 
 ## One-shot image calls
 

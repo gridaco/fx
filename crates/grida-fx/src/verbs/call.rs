@@ -1,7 +1,11 @@
 //! Engine-owned one-step workflows for the one-shot command (spec/call.md).
 
 #[cfg(unix)]
+mod attached;
+#[cfg(unix)]
 pub mod host;
+#[cfg(unix)]
+pub(crate) use attached::recover as recover_attached;
 
 #[cfg(not(unix))]
 pub mod host {
@@ -69,6 +73,21 @@ fn execute(args: &CallArgs, report: &mut Report) -> Result<u8, Error> {
         .as_deref()
         .map(|s| amount("--max-usd", s))
         .transpose()?;
+    #[cfg(unix)]
+    if let Some(session) = crate::attached::current() {
+        return attached::execute(
+            session,
+            args,
+            capability,
+            &inputs,
+            PlanRequest {
+                cwd,
+                max_usd,
+                ..PlanRequest::default()
+            },
+            report,
+        );
+    }
     let stand_in = args
         .stand_in
         .as_deref()
@@ -193,7 +212,7 @@ fn call_inputs(
     Ok(inputs)
 }
 
-fn fresh_id() -> Result<String, Error> {
+pub(crate) fn fresh_id() -> Result<String, Error> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random)
         .map_err(|_| Error::internal("cannot create a fresh call identity"))?;
@@ -420,6 +439,7 @@ struct Report {
     invocation: Option<String>,
     artifact: Option<String>,
     output: Option<String>,
+    operation: Option<String>,
     media_kind: Option<String>,
     data: Option<Value>,
     charged: Option<Usd>,
@@ -481,6 +501,9 @@ impl Report {
             "stand_in": stand_in,
             "error": self.error,
         });
+        if let Some(operation) = &self.operation {
+            document["operation_id"] = Value::from(operation.as_str());
+        }
         if let Some(kind) = &self.media_kind {
             document["media_kind"] = Value::from(kind.as_str());
         }
@@ -491,6 +514,9 @@ impl Report {
     }
 
     fn print(&self) {
+        if let Some(operation) = &self.operation {
+            print_line(&labelled("operation", operation));
+        }
         if let Some(route) = &self.route {
             print_line(&labelled("route", route));
         }

@@ -3,14 +3,19 @@ use crate::cli::{FilesArgs, FilesVerb};
 use grida_fx_core::Error;
 use grida_fx_viewer::files::{self, FileError};
 use serde_json::Value;
+use std::path::Path;
 
 pub fn run(args: &FilesArgs) -> Result<u8, Error> {
     let cwd = super::planning::working_directory()?;
     let (result, json) = match &args.verb {
-        FilesVerb::List(args) => (
-            files::list(&cwd.join(&args.target), args.instance.as_deref()),
-            args.json,
-        ),
+        FilesVerb::List(args) => {
+            let target = cwd.join(&args.target);
+            (
+                checked_source(&target)
+                    .and_then(|()| files::list(&target, args.instance.as_deref())),
+                args.json,
+            )
+        }
         FilesVerb::Resolve(args) => {
             let project = args.project.as_ref().map(|path| cwd.join(path));
             let source_root = args.source_root.as_ref().map(|path| cwd.join(path));
@@ -27,12 +32,12 @@ pub fn run(args: &FilesArgs) -> Result<u8, Error> {
                         })
                     },
                     |reference| match (&args.target, project.as_deref()) {
-                        (Some(target), project) => files::resolve(
-                            &cwd.join(target),
-                            &reference,
-                            project,
-                            source_root.as_deref(),
-                        ),
+                        (Some(target), project) => {
+                            let target = cwd.join(target);
+                            checked_source(&target).and_then(|()| {
+                                files::resolve(&target, &reference, project, source_root.as_deref())
+                            })
+                        }
                         (None, Some(project)) => files::resolve_service_entry(
                             project,
                             &reference,
@@ -89,6 +94,14 @@ pub fn run(args: &FilesArgs) -> Result<u8, Error> {
             Ok(2)
         }
     }
+}
+
+fn checked_source(target: &Path) -> Result<(), FileError> {
+    super::check_run_access(target).map_err(|_| FileError {
+        kind: "fx-file-error-v1",
+        code: "invalid_source",
+        message: "The selected recorded source cannot be read.",
+    })
 }
 
 fn label(target: &Value) -> &str {

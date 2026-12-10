@@ -12,6 +12,7 @@ fn exact_run(run: &str) -> Result<PathBuf, Error> {
     let cwd = super::planning::working_directory()?;
     let folder = super::control::exact_folder(run, &cwd, None)
         .map_err(|(_, message)| Error::usage(message))?;
+    super::check_run_access(&folder)?;
     super::read_plan(&folder, run)?;
     Ok(folder)
 }

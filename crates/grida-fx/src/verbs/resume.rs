@@ -13,6 +13,10 @@ use grida_fx_viewer::service::{LaunchOperation, LaunchRequest};
 use std::path::{Path, PathBuf};
 
 pub fn run(args: &ResumeArgs) -> Result<u8, Error> {
+    #[cfg(unix)]
+    if crate::attached::current().is_some() {
+        return super::run::resume_attached(&args.run, args.options.live);
+    }
     let cwd = super::planning::working_directory()?;
     let folder = select(&args.run, &cwd)?;
     execute(
@@ -20,12 +24,20 @@ pub fn run(args: &ResumeArgs) -> Result<u8, Error> {
         folder,
         cwd,
         &args.options,
-        Operation::Resume,
+        Operation::Resume {
+            recover: args.recover,
+        },
         None,
     )
 }
 
 pub fn rerun(args: &RerunArgs) -> Result<u8, Error> {
+    #[cfg(unix)]
+    if crate::attached::current().is_some() {
+        return Err(Error::usage(
+            "start a new workflow with run to request fresh host approval",
+        ));
+    }
     let cwd = super::planning::working_directory()?;
     let label = args
         .run
@@ -65,7 +77,7 @@ pub(super) fn viewer_start(
     }
     let key = super::history::request_id(&request.request_id).map_err(Error::usage)?;
     let operation = match request.operation {
-        LaunchOperation::Resume => Operation::Resume,
+        LaunchOperation::Resume => Operation::Resume { recover: false },
         LaunchOperation::Rerun => Operation::Rerun {
             key: Some(&key),
             pinned: true,
@@ -96,8 +108,9 @@ fn select(label: &str, cwd: &Path) -> Result<PathBuf, Error> {
     super::control::exact_folder(label, cwd, None).map_err(|(_, message)| Error::usage(message))
 }
 
+#[derive(Clone, Copy)]
 enum Operation<'a> {
-    Resume,
+    Resume { recover: bool },
     Rerun { key: Option<&'a str>, pinned: bool },
 }
 
@@ -112,6 +125,12 @@ fn execute(
     let folder = folder
         .canonicalize()
         .map_err(|_| Error::usage(format!("{label} is not a run folder")))?;
+    #[cfg(unix)]
+    if crate::attached::is_managed_run(&folder) {
+        return Err(Error::usage(
+            "this run requires its original FX host attachment",
+        ));
+    }
     let plan_path = folder.join("plan.json");
     let original_plan = std::fs::File::open(&plan_path)
         .map_err(|_| Error::usage(format!("{label} is not a run folder")))?;
@@ -328,7 +347,7 @@ fn execute(
             run: Some(folder.to_owned()),
             name: None,
             resume: None,
-            recover: false,
+            recover: matches!(operation, Operation::Resume { recover: true }),
             stand_in: None,
             standalone: args.standalone,
             no_view: args.no_view,

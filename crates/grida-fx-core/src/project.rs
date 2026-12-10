@@ -48,7 +48,7 @@ use grida_fx_protocol::BuildParams;
 use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -465,6 +465,46 @@ pub(crate) fn read_lock_at(root: &Path) -> Result<LockFile> {
 
 /// Sets up a plan (module doc).
 pub fn make_planner(request: &PlanRequest, host: &mut dyn NodeHost) -> Result<Planner> {
+    make_planner_with_routes(request, host, None)
+}
+
+/// Resolve a run's workflow ID and source without requiring its original input options.
+pub fn workflow_record_target(
+    request: &PlanRequest,
+    host: &mut dyn NodeHost,
+) -> Result<(String, String)> {
+    let loaded = load(&request.target, &request.cwd, &request.arguments, host)?;
+    let source = if loaded.is_builder() {
+        loaded.workflow.source.clone()
+    } else {
+        workflow_source(&loaded.home()?, &loaded.workflow.path)
+    };
+    Ok((loaded.workflow.workflow.id.clone(), source))
+}
+
+/// The routes and optional defaults already admitted by a trusted application.
+#[derive(Clone, Copy)]
+pub struct BoundRoutes<'a> {
+    pub catalog: &'a RouteTable,
+    pub defaults: &'a BTreeMap<String, String>,
+}
+
+/// Plan an authored workflow using only the application's admitted routes. Project selectors
+/// and provider preferences still select candidates, but project provider definitions cannot
+/// supply a replacement for a host binding.
+pub fn make_bound_planner(
+    request: &PlanRequest,
+    host: &mut dyn NodeHost,
+    bound: BoundRoutes<'_>,
+) -> Result<Planner> {
+    make_planner_with_routes(request, host, Some(bound))
+}
+
+fn make_planner_with_routes(
+    request: &PlanRequest,
+    host: &mut dyn NodeHost,
+    bound: Option<BoundRoutes<'_>>,
+) -> Result<Planner> {
     let cwd = request.cwd.as_path();
     // 0. A builder takes no input flags; refuse before running it.
     if let Target::Builder { .. } = Target::parse(&request.target)
@@ -506,7 +546,7 @@ pub fn make_planner(request: &PlanRequest, host: &mut dyn NodeHost) -> Result<Pl
         .map(|file| (absolute(cwd, file), file.clone()))
         .collect();
     let inputs = crate::inputs::bind::load_inputs(&schema, &files, flags, cwd)?;
-    complete_planner(request, loaded, schema, inputs, host, true)
+    complete_planner(request, loaded, schema, inputs, host, true, bound)
 }
 
 /// Settings for one managed image generation. The prompt is literal text.
@@ -593,7 +633,31 @@ pub fn make_call_planner(
     call: GenerationCall<'_>,
     host: &mut dyn NodeHost,
 ) -> Result<Planner> {
-    call_planner(request, call, Project::find(&request.cwd)?, host, true)
+    call_planner(
+        request,
+        call,
+        Project::find(&request.cwd)?,
+        host,
+        true,
+        None,
+    )
+}
+
+/// Plan a one-shot CLI call using normal project selector defaults and admitted host routes.
+pub fn make_bound_call_planner(
+    request: &PlanRequest,
+    call: GenerationCall<'_>,
+    host: &mut dyn NodeHost,
+    bound: BoundRoutes<'_>,
+) -> Result<Planner> {
+    call_planner(
+        request,
+        call,
+        Project::find(&request.cwd)?,
+        host,
+        true,
+        Some(bound),
+    )
 }
 
 /// Plans a one-shot call in the trusted caller's private directory. Its configuration is
@@ -634,7 +698,14 @@ pub fn make_host_call_planner(
         document: Default::default(),
         has_file: false,
     };
-    call_planner(&request, call, project, &mut crate::host::NoHost, false)
+    call_planner(
+        &request,
+        call,
+        project,
+        &mut crate::host::NoHost,
+        false,
+        None,
+    )
 }
 
 fn call_planner(
@@ -643,6 +714,7 @@ fn call_planner(
     project: Project,
     host: &mut dyn NodeHost,
     read_project_lock: bool,
+    bound: Option<BoundRoutes<'_>>,
 ) -> Result<Planner> {
     let (uses, source) = match call.capability {
         GenerationCapability::Image
@@ -735,7 +807,58 @@ fn call_planner(
         },
         builder_takes: None,
     };
-    complete_planner(request, loaded, schema, inputs, host, read_project_lock)
+    complete_planner(
+        request,
+        loaded,
+        schema,
+        inputs,
+        host,
+        read_project_lock,
+        bound,
+    )
+}
+
+fn bound_catalog(
+    catalog: &RouteTable,
+    builtins: &RouteTable,
+    planning: &Project,
+    home: &Project,
+    extra: &[(PathBuf, String)],
+) -> Result<RouteTable> {
+    let mut base = builtins.clone();
+    base.overlay(catalog.clone());
+    for (project, extra) in [(planning, extra), (home, &[][..])] {
+        for provider in &project.document.providers {
+            if catalog
+                .entries
+                .values()
+                .any(|route| route.provider == provider.name)
+            {
+                return Err(Error::route(format!(
+                    "the project cannot override attached host provider {}",
+                    provider.name
+                )));
+            }
+        }
+        if project.document.route_tables.is_empty() && extra.is_empty() {
+            continue;
+        }
+        let authored = crate::routes::load_catalog(project, &base, extra)?;
+        for (key, route) in &catalog.entries {
+            if authored
+                .entries
+                .get(key)
+                .is_some_and(|entry| entry != route)
+            {
+                return Err(Error::route(format!(
+                    "the project cannot override attached host route {} for {}",
+                    route.id(),
+                    route.capability
+                )));
+            }
+        }
+    }
+    Ok(catalog.clone())
 }
 
 fn complete_planner(
@@ -745,6 +868,7 @@ fn complete_planner(
     inputs: RootInputs,
     host: &mut dyn NodeHost,
     read_project_lock: bool,
+    bound: Option<BoundRoutes<'_>>,
 ) -> Result<Planner> {
     let cwd = request.cwd.as_path();
     // 5. The planning project's adapters; the home, its lock, the registry.
@@ -758,7 +882,9 @@ fn complete_planner(
     if builder_takes.is_none() && !inline {
         workflow.source = workflow_source(&home, &workflow.path);
     }
-    crate::adapters::load_declared(&mut project, host)?;
+    if bound.is_none() {
+        crate::adapters::load_declared(&mut project, host)?;
+    }
     let locks = if read_project_lock {
         read_lock_at(&home.root)?
     } else {
@@ -771,6 +897,9 @@ fn complete_planner(
         IndexMap::new(),
     );
     registry.configure_routing(&home, &project);
+    if let Some(bound) = bound {
+        registry.add_route_defaults(bound.defaults);
+    }
     host.open_project(&home.root, &home.document.sources)
         .map_err(Error::from)?;
     // 6. The route catalog.
@@ -779,7 +908,17 @@ fn complete_planner(
         .iter()
         .map(|file| (absolute(cwd, file), file.clone()))
         .collect();
-    let routes = crate::routes::load_catalog(&project, &request.builtin_routes, &extra)?;
+    let routes = if let Some(bound) = bound {
+        bound_catalog(
+            bound.catalog,
+            &request.builtin_routes,
+            &project,
+            &home,
+            &extra,
+        )?
+    } else {
+        crate::routes::load_catalog(&project, &request.builtin_routes, &extra)?
+    };
     // 7. The takes file.
     let (takes_path, takes) = if inline {
         (PathBuf::new(), Takes::new())

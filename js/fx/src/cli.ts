@@ -18,7 +18,7 @@
  * input, so it does not need the terminal's foreground group.
  */
 
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, type StdioOptions } from "node:child_process";
 import { constants } from "node:os";
 import { binary } from "./binary.js";
 import { hostVariables } from "./engine.js";
@@ -74,7 +74,7 @@ export function launch(argv: readonly string[], options: LaunchOptions = {}): vo
     );
   }
   const command = COMMANDS[invoker];
-  const env = { ...process.env, ...hostVariables(), [INVOKER_VARIABLE]: invoker };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...hostVariables(), [INVOKER_VARIABLE]: invoker };
   let engine: string;
   try {
     engine = binary({ env });
@@ -83,7 +83,10 @@ export function launch(argv: readonly string[], options: LaunchOptions = {}): vo
     process.exit(FAILED);
   }
   const unix = process.platform !== "win32";
-  const child = spawn(engine, [...argv], { stdio: "inherit", detached: unix, env });
+  // The confined-launcher binding gives this wrapper one connected descriptor.
+  const stdio: StdioOptions = unix && env.GRIDA_FX_HOST === "fd:3"
+    ? ["inherit", "inherit", "inherit", 3] : "inherit";
+  const child = spawn(engine, [...argv], { stdio, detached: unix, env });
   const listeners = forwardSignals(child, unix);
   child.once("error", (error) => {
     listeners.remove();

@@ -1,6 +1,8 @@
 //! The `grida-fx` command.
 
 mod args;
+#[cfg(unix)]
+mod attached;
 mod cli;
 mod engine;
 mod interrupt;

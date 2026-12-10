@@ -277,6 +277,15 @@ impl Registry {
         }
     }
 
+    /// Supply an exact host selector when the workflow and planning projects leave it open.
+    pub(crate) fn add_route_defaults(&mut self, defaults: &BTreeMap<String, String>) {
+        for (capability, selector) in defaults {
+            self.route_defaults
+                .entry(capability.clone())
+                .or_insert_with(|| selector.clone());
+        }
+    }
+
     /// Chooses a step selector, else the capability default. A scalar override applies only
     /// to a type calling one distinct capability. Provider preference is a separate overlay.
     pub fn route_selection(

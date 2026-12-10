@@ -46,6 +46,7 @@ use grida_fx_core::money::Usd;
 use grida_fx_core::val::FileValue;
 use grida_fx_providers::Adapters;
 use indexmap::IndexMap;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -311,6 +312,8 @@ pub struct Services {
     pub fresh_id: Option<String>,
     /// Only cached calls and collection of already-submitted jobs are admitted.
     pub recover: bool,
+    /// Call keys for which a host-approved recovery may contact the provider.
+    pub recovery_calls: Option<BTreeSet<String>>,
     /// A failed attempt never starts new work in this invocation.
     pub single_attempt: bool,
     /// Booked charges in this run's earlier invocations, keyed by call key and provider task ID.
@@ -339,6 +342,7 @@ impl Services {
             invocation_id: format!("plan-{}", crate::events::new_invocation_id()),
             fresh_id: None,
             recover: false,
+            recovery_calls: None,
             single_attempt: false,
             prior_call_charges: Default::default(),
             runs: std::sync::atomic::AtomicU64::new(0),
@@ -366,6 +370,7 @@ impl Services {
             invocation_id,
             fresh_id: None,
             recover: false,
+            recovery_calls: None,
             single_attempt: false,
             prior_call_charges: Default::default(),
             runs: std::sync::atomic::AtomicU64::new(0),

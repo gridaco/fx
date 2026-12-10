@@ -22,6 +22,7 @@ an icon, check its transparency with local code, and deliver the accepted PNG.
 - **Work with a run.** See [run, inspect and recover](#running),
   [viewer and SDK access](#viewer-and-sdks) and [troubleshooting](#when-something-fails).
 - **Generate one image or clip from Node.js.** [Start an approved request and retrieve its output by request ID](https://github.com/gridaco/fx/blob/main/js/fx/README.md#hosted-direct-calls).
+- **Fund ordinary CLI commands from a Node.js application.** [Attach one host session for calls, workflows, and recovery](https://github.com/gridaco/fx/blob/main/spec/sdk.md#launcher-attached-cli-and-workflows).
 - **Look up details.** Use the [guide index](https://github.com/gridaco/fx/blob/main/docs/guide/README.md)
   for tasks and the [spec index](https://github.com/gridaco/fx/blob/main/spec/README.md) for contracts.
 

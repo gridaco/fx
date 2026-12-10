@@ -141,6 +141,7 @@ fn live_with(
         invocation_id: "inv".into(),
         fresh_id: None,
         recover: false,
+        recovery_calls: None,
         single_attempt: false,
         prior_call_charges: Default::default(),
         runs: AtomicU64::new(0),
@@ -2177,6 +2178,55 @@ async fn concurrent_invocations_share_one_long_job_submission() {
     ));
     assert_eq!(first.ledger.as_ref().unwrap().charged(), Usd(20_000));
     assert_eq!(second.ledger.as_ref().unwrap().charged(), Usd::ZERO);
+}
+
+#[tokio::test]
+async fn scoped_recovery_collects_only_jobs_recorded_by_the_original_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = json!({"request_id": "R1"});
+    let fake = FakeAdapter::long_job(
+        Vec::new(),
+        vec![Collected::Answered(answered(b"picture", Some(Usd(20_000))))],
+    );
+    let mut adapters = Adapters::new();
+    adapters.register("image.generate", "acme", fake.as_job());
+    let engine = engine(dir.path(), adapters, true);
+    let job = job_record(JobState::Submitted, Some(handle.clone()));
+    engine.store.save_job(&job).unwrap();
+    let site = site(vec![img_a()], &[("image.generate", 1)]);
+    let files = RunFiles::new();
+    let recover = |keys| {
+        let mut services = live(Arc::clone(&engine), Some(Usd::ZERO));
+        let options = Arc::get_mut(&mut services).unwrap();
+        options.recover = true;
+        options.recovery_calls = Some(keys);
+        let site = &site;
+        let files = &files;
+        async move {
+            call(
+                &services,
+                site,
+                &CallCounter::new(),
+                files,
+                "image.generate",
+                lantern_request(),
+            )
+            .await
+        }
+    };
+
+    let error = rpc(recover(Default::default()).await);
+    assert_eq!(error.code, ErrorCode::NotLive.code());
+    assert!(fake.log().is_empty());
+    assert_eq!(engine.store.load_job(LANTERN_KEY).unwrap(), Some(job));
+
+    let collected = recover([LANTERN_KEY.to_owned()].into()).await.unwrap();
+    assert!(!collected.cached);
+    assert!(matches!(&fake.log()[..], [FakeCall::Collect(_, h)] if *h == handle));
+
+    let cached = recover(Default::default()).await.unwrap();
+    assert!(cached.cached);
+    assert_eq!(fake.log().len(), 1);
 }
 
 #[tokio::test]

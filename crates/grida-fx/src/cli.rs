@@ -100,6 +100,13 @@ pub enum Verb {
     Call(CallArgs),
     #[command(hide = true)]
     CallHost,
+    #[cfg(unix)]
+    #[command(hide = true)]
+    HostOperation {
+        #[arg(value_parser = ["status", "deliver"])]
+        action: String,
+        id: String,
+    },
     /// draw the next take of one step of a run
     Reroll(RerollArgs),
     /// use one take of a step of a run from now on
@@ -387,6 +394,9 @@ pub struct ResumeArgs {
     /// a run ID, WORKFLOW_ID/NAME, or an exact run folder
     #[arg(value_name = "RUN")]
     pub run: String,
+    /// retrieve retained provider results without submitting new provider work
+    #[arg(long, requires = "live")]
+    pub recover: bool,
     #[command(flatten)]
     pub options: SavedRunOptions,
 }
@@ -833,6 +843,8 @@ pub struct ViewArgs {
 
 /// Parses `argv` (the program name first), runs the verb, and maps the outcome to an exit code.
 pub fn main(argv: Vec<OsString>) -> ExitCode {
+    #[cfg(unix)]
+    let attachment = crate::attached::startup_locator();
     let invoker = match Invoker::from_value(std::env::var_os(invoker::VARIABLE)) {
         Ok(invoker) => invoker,
         Err(message) => {
@@ -862,7 +874,13 @@ pub fn main(argv: Vec<OsString>) -> ExitCode {
     ) {
         crate::interrupt::expect_runner();
     }
-    let ran = on_big_stack(move || dispatch(cli.verb, rest));
+    let ran = on_big_stack(move || {
+        #[cfg(unix)]
+        if let Some(locator) = attachment {
+            crate::attached::attach(locator)?;
+        }
+        dispatch(cli.verb, rest)
+    });
     // A host the verb did not end (none should be left) goes with what it started, and what the
     // hosts wrote reaches stderr first.
     grida_fx_runtime::host::end_every_host();
@@ -963,6 +981,8 @@ fn dispatch(verb: Verb, rest: Vec<String>) -> Result<u8, Error> {
         Verb::ViewerRun => verbs::viewer_run::child(),
         Verb::Call(args) => verbs::call::run(&args),
         Verb::CallHost => verbs::call::host::run(),
+        #[cfg(unix)]
+        Verb::HostOperation { action, id } => crate::attached::operation(&action, &id),
         Verb::Reroll(args) => verbs::takes::reroll(&args),
         Verb::Pick(args) => verbs::takes::pick(&args),
         Verb::Takes(args) => verbs::takes::takes(&args),

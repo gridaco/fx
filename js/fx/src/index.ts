@@ -150,7 +150,12 @@ export { AdapterFile, InputFile, type Output } from "./files.js";
 export {
   Fx,
   type FxHost,
+  type FxHostCredentials,
+  type FxHostWorkflows,
   type FxOptions,
+  type FxWorkflowCollectOptions,
+  type FxWorkflowPlanOptions,
+  type FxWorkflowRunOptions,
   type HostedArtifactReference,
   type HostedCapability,
   type HostedCapabilityCalls,
@@ -170,6 +175,18 @@ export {
   type HostedVideoFacts,
   type HostedVideoInputs,
 } from "./fx.js";
+export type {
+  FxHostApproval,
+  FxHostConnection,
+  FxHostDelivery,
+  FxHostOperation,
+  FxHostOperationResult,
+  FxHostOperationStatus,
+  FxHostOutput,
+  FxHostReceipt,
+  FxHostSession,
+  FxHostSessionOptions,
+} from "./host-session.js";
 export {
   HostedCalls,
   type HostedCallsOptions,

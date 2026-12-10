@@ -437,7 +437,7 @@ fn route_facts(route: &Route) -> Value {
 }
 
 /// Reconstructible routes/v1 facts for the private receipt, free of connection details.
-fn route_entry(route: &Route) -> Value {
+pub(crate) fn route_entry(route: &Route) -> Value {
     let mut entry = json!({
         "capability": route.capability,
         "route": route.id(),
@@ -594,7 +594,7 @@ fn prepare(
         );
         return Ok(None);
     }
-    if !valid_inputs(call, selected.route()) {
+    if !valid_generation_inputs(&call.capability, &call.inputs, selected.route()) {
         reply.refuse(
             "invalid_input",
             "the selected route does not accept these inputs",
@@ -636,8 +636,8 @@ fn prepare(
     Ok(prepared)
 }
 
-fn valid_inputs(call: &Call, route: &Route) -> bool {
-    if !call.inputs["prompt"]
+pub(crate) fn valid_generation_inputs(capability: &str, inputs: &Value, route: &Route) -> bool {
+    if !inputs["prompt"]
         .as_str()
         .is_some_and(|prompt| !prompt.trim().is_empty() && prompt.len() <= 8192)
     {
@@ -645,7 +645,7 @@ fn valid_inputs(call: &Call, route: &Route) -> bool {
     }
     let request = CallRequest {
         route: RouteRef::of(route),
-        request: call.inputs.clone(),
+        request: inputs.clone(),
         files: Default::default(),
         take: Vec::new(),
         key: String::new(),
@@ -654,17 +654,17 @@ fn valid_inputs(call: &Call, route: &Route) -> bool {
     if grida_fx_providers::checks::request_on_route(&request).is_err() {
         return false;
     }
-    if call.capability == "video.generate" {
+    if capability == "video.generate" {
         let limits = &request.route.limits;
         limits.text_to_video
-            && call.inputs["duration"].as_f64().is_none_or(|seconds| {
+            && inputs["duration"].as_f64().is_none_or(|seconds| {
                 let duration = Units::from_f64(seconds);
                 seconds > 0.0
                     && limits
                         .max_seconds
                         .is_none_or(|max| duration.min(max) == duration)
             })
-            && call.inputs["resolution"].as_str().is_none_or(|resolution| {
+            && inputs["resolution"].as_str().is_none_or(|resolution| {
                 match route.contract["adapter"].as_str() {
                     Some(gg_video::ADAPTER) => gg_video::accepts_resolution(resolution),
                     Some(fal_video::CONTRACT_ADAPTER) => {
@@ -675,7 +675,7 @@ fn valid_inputs(call: &Call, route: &Route) -> bool {
                 }
             })
     } else {
-        grida_fx_providers::wire::parse_size(call.inputs.get("size")).is_ok()
+        grida_fx_providers::wire::parse_size(inputs.get("size")).is_ok()
     }
 }
 

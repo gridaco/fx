@@ -162,6 +162,50 @@ compatible binding and call `fx.calls.collect(requestId)`. Resolve the recorded
 output again whenever the application needs to retry delivery. See the
 [hosted SDK contract](../../spec/sdk.md#hosted-direct-calls).
 
+## Launcher-attached CLI and workflows
+
+Listen once to let ordinary commands use your application's host context.
+Give each command the session environment with its normal working directory.
+
+```ts
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { Fx } from "@grida/fx";
+
+const fx = new Fx({ host });
+const session = await fx.listen({
+  async authorize(operation) {
+    await journal.link(commandId, operation.id);
+    return spendingPolicy.decide(operation); // { maxUsd } or null
+  },
+  onAccepted: (receipt) => journal.recordAcceptance(receipt),
+  deliver: ({ id, outputs }) => publishNamedFiles(id, outputs),
+});
+
+try {
+  const child = spawn("grida", ["fx", "run", "poster.yaml", "--live"], {
+    cwd: projectDirectory,
+    env: { ...process.env, ...session.env },
+    stdio: "inherit",
+  });
+  const [status] = await once(child, "exit");
+  if (status !== 0) throw new Error("FX did not finish the workflow");
+} finally {
+  await session.close();
+}
+```
+
+The launcher and the host callbacks are application code. To pass authority
+to a confined process, create a fresh `session.connect()` and pass its
+`socket` as the fourth entry in `stdio` and its `env` to the child. Close the
+launcher's socket copy after spawning. With the same retained host scope,
+`session.status(id)`, `session.collect(id)`, and `session.deliver(id)` reconcile
+the operation from the ID saved during authorization. For direct SDK workflow
+execution, call `fx.workflows.prepare(target)` and
+`fx.workflows.run(plan, { live: true, name, maxUsd, onAuthorize })`. The optional
+`onAuthorize` callback can save the operation ID before the SDK approves spend.
+[Host protocol](../../spec/host.md) · [SDK contract](../../spec/sdk.md#launcher-attached-cli-and-workflows)
+
 ## One-shot image calls
 
 Use `HostedCalls` in a Node.js application to prepare an image generation

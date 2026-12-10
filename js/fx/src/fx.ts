@@ -1,9 +1,14 @@
 /** A trusted application's FX state, funding scope, and provider bindings. */
 import { isAbsolute, relative, resolve } from "node:path";
 import { type Adapter, type AdapterRecord, adapterRecordOf, type CallKind } from "./adapter.js";
+import { Plan, PlanRefused, plan, type RunResult, runAttachedPlan } from "./api.js";
 import type { Environment } from "./binary.js";
 import type { Exit } from "./engine.js";
 import { FxError } from "./errors.js";
+import {
+  type FxHostOperation, type FxHostOperationResult, type FxHostReceipt, type FxHostSession,
+  type FxHostSessionOptions, openHostSession,
+} from "./host-session.js";
 import { openCapabilityAdapter } from "./hosted-adapter.js";
 import type { HostedCallCredentials, HostedCallStartOptions } from "./hosted-calls.js";
 import {
@@ -12,11 +17,11 @@ import {
   privateDirectory, requestId, runPath, validateHostScope,
 } from "./hosted-command.js";
 import { encodeMessage, isPlainObject, parseMessage } from "./protocol.js";
-import { amountText } from "./request.js";
+import { amountText, type PlanOptions, type RunOptions } from "./request.js";
 import { ViewerProtocol } from "./viewer-protocol.js";
 import type { JsonInput, JsonValue } from "./workflow.js";
 
-const INSTALLED_PROVIDERS = ["openai", "openrouter", "gg", "fal"];
+const INSTALLED_PROVIDERS = ["openai", "openrouter", "gg", "fal", "tripo", "elevenlabs"];
 
 export type HostedCapability = "image.generate" | "video.generate";
 export type HostedRouteSelector = `${string}@${string}`;
@@ -61,8 +66,8 @@ export type HostedRoutePrice =
     };
 
 /** A routes/v1 entry. `extends` can use applicable facts from an installed route. */
-export interface HostedRouteEntry {
-  readonly capability: HostedCapability;
+export interface HostedRouteEntry<Capability extends string = HostedCapability> {
+  readonly capability: Capability;
   readonly route: HostedRouteSelector;
   readonly extends?: HostedRouteSelector;
   readonly price?: HostedRoutePrice | null;
@@ -74,15 +79,20 @@ export interface HostedRouteEntry {
   readonly model_id?: string;
 }
 
-export type HostedRouteBinding =
+export type FxHostCredentials = {
+  readonly provider: HostedCallCredentials["provider"] | "tripo" | "elevenlabs";
+  readonly apiKey: string;
+};
+
+export type HostedRouteBinding<Capability extends string = HostedCapability> =
   | {
-      readonly capability: HostedCapability;
+      readonly capability: Capability;
       readonly route: HostedRouteSelector;
       /** Execution needs an explicitly supplied key. Listing and estimation need none. */
-      readonly credentials?: HostedCallCredentials;
+      readonly credentials?: FxHostCredentials;
     }
   | {
-      readonly route: HostedRouteEntry;
+      readonly route: HostedRouteEntry<Capability>;
       /** An application adapter declared with `adapter()` and an explicit version. */
       readonly adapter: Adapter;
     };
@@ -92,7 +102,9 @@ export interface FxHost {
   readonly directory: string;
   /** The host's stable nonsecret funding identifier. The host authorizes access to it. */
   readonly authority: string;
-  readonly bindings?: readonly HostedRouteBinding[];
+  readonly bindings?: readonly HostedRouteBinding<string>[];
+  /** Defaults for attached operations without an explicit or project selector. */
+  readonly defaults?: Readonly<Record<string, HostedRouteSelector>>;
   readonly env?: HostedEnvironmentOptions;
 }
 
@@ -209,9 +221,31 @@ export interface HostedCapabilityCalls {
   resolveFile(requestId: string, reference: HostedArtifactReference, options?: OperationOptions): Promise<HostedFileResolution>;
 }
 
-type BoundRoute =
-  | { readonly capability: HostedCapability; readonly route: HostedRouteSelector; readonly key: string | undefined }
-  | { readonly route: HostedRouteEntry; readonly adapter: AdapterRecord & { readonly version: number }; readonly kind: CallKind };
+export type FxWorkflowPlanOptions = Omit<PlanOptions, "routes">;
+
+export interface FxWorkflowRunOptions extends Pick<RunOptions, "signal" | "name" | "waitForAnswers" | "deliver"> {
+  readonly live: true;
+  readonly maxUsd: number | string;
+  /** Persist the operation ID before the matching plan's allowance is sent to the engine. */
+  readonly onAuthorize?: ((operation: FxHostOperation) => void | Promise<void>) | undefined;
+  readonly onAccepted?: FxHostSessionOptions["onAccepted"];
+  readonly onDelivery?: FxHostSessionOptions["deliver"];
+}
+
+export interface FxWorkflowCollectOptions {
+  readonly onAccepted?: FxHostSessionOptions["onAccepted"];
+  readonly deliver?: FxHostSessionOptions["deliver"];
+}
+
+export interface FxHostWorkflows {
+  prepare(target: string, options?: FxWorkflowPlanOptions): Promise<Plan>;
+  run(prepared: Plan, options: FxWorkflowRunOptions): Promise<RunResult>;
+  collect(operationId: string, options?: FxWorkflowCollectOptions): Promise<FxHostOperationResult>;
+}
+
+export type BoundRoute =
+  | { readonly capability: string; readonly route: HostedRouteSelector; readonly key: string | undefined }
+  | { readonly route: HostedRouteEntry<string>; readonly adapter: AdapterRecord & { readonly version: number }; readonly kind: CallKind };
 
 type Command =
   | { readonly kind: "list"; readonly capability: HostedCapability }
@@ -225,7 +259,9 @@ export class Fx {
   readonly #directory: string;
   readonly #authority: string;
   readonly #bindings: readonly BoundRoute[];
+  readonly #defaults: FxHost["defaults"];
   readonly #env: Environment;
+  readonly #workflowPlans = new WeakSet<Plan>();
 
   readonly routes: HostedRoutes = Object.freeze({
     list: async (capability: HostedCapability, { signal }: OperationOptions = {}) => {
@@ -260,12 +296,80 @@ export class Fx {
     },
   });
 
+  /** Prepare, approve, and collect authored workflows under this host context. */
+  readonly workflows: FxHostWorkflows = Object.freeze({
+    prepare: async (target: string, options: FxWorkflowPlanOptions = {}) => {
+      const session = await this.listen({ authorize: () => null });
+      try {
+        const prepared = await plan(target, { ...options, env: { ...this.#env, ...options.env, ...session.env } });
+        const reusable = new Plan(prepared.graph, prepared.price, { ...prepared.request, env: options.env }, prepared.hostPlanId);
+        this.#workflowPlans.add(reusable);
+        return reusable;
+      } finally {
+        await session.close();
+      }
+    },
+    run: (prepared: Plan, options: FxWorkflowRunOptions) => this.#runWorkflow(prepared, options),
+    collect: async (operationId: string, options: FxWorkflowCollectOptions = {}) => {
+      const session = await this.listen({ authorize: () => null, ...options });
+      try { return await session.collect(operationId); }
+      finally { await session.close(); }
+    },
+  });
+
   constructor({ host }: FxOptions) {
     validateHostScope(host.directory, host.authority);
     this.#directory = resolve(host.directory);
     this.#authority = host.authority;
     this.#bindings = (host.bindings ?? []).map(bindRoute);
+    this.#defaults = host.defaults === undefined ? undefined : Object.freeze({ ...host.defaults });
     this.#env = hostedEnvironment(host.env);
+  }
+
+  /** Register an application host for ordinary CLI commands launched with its environment. */
+  listen(options: FxHostSessionOptions): Promise<FxHostSession> {
+    return openHostSession({
+      directory: this.#directory, authority: this.#authority, bindings: this.#bindings,
+      defaults: this.#defaults, environment: this.#env,
+    }, options);
+  }
+
+  async #runWorkflow(prepared: Plan, options: FxWorkflowRunOptions): Promise<RunResult> {
+    if (!this.#workflowPlans.has(prepared)) throw new TypeError("prepare this workflow with the same Fx host first");
+    if (!prepared.ok) throw new PlanRefused(prepared);
+    if (prepared.hostPlanId === null) throw new FxError("the engine did not supply a hosted plan identity");
+    const { onAuthorize, onAccepted, onDelivery, maxUsd, ...execution } = options;
+    if (execution.live !== true) throw new TypeError("a hosted workflow run needs live: true");
+    if (execution.deliver !== undefined && onDelivery === undefined) {
+      throw new TypeError("requested destinations need an onDelivery callback");
+    }
+    const ceiling = amountText("maxUsd", maxUsd);
+    let receipt: FxHostReceipt | undefined;
+    let changed = false;
+    const session = await this.listen({
+      authorize: async (operation) => {
+        changed = operation.kind !== "workflow" || operation.planId !== prepared.hostPlanId;
+        if (changed) return null;
+        await onAuthorize?.(operation);
+        return { maxUsd: ceiling };
+      },
+      onAccepted: async (accepted) => {
+        receipt = accepted;
+        await onAccepted?.(accepted);
+      },
+      deliver: onDelivery,
+    });
+    try {
+      const attached = new Plan(prepared.graph, prepared.price, {
+        ...prepared.request, maxUsd: ceiling, env: { ...this.#env, ...prepared.request.env, ...session.env },
+      }, prepared.hostPlanId);
+      return await runAttachedPlan(attached, execution, () => receipt?.run);
+    } catch (error) {
+      if (changed) throw new FxError("the hosted workflow plan changed; prepare and approve it again", { cause: error });
+      throw error;
+    } finally {
+      await session.close();
+    }
   }
 
   async #observe(kind: "status" | "collect", id: string, signal: AbortSignal | undefined): Promise<HostedCapabilityResult> {
@@ -318,7 +422,7 @@ export class Fx {
   }
 }
 
-function bindRoute(binding: HostedRouteBinding): BoundRoute {
+function bindRoute(binding: HostedRouteBinding<string>): BoundRoute {
   if ("capability" in binding) {
     if (typeof binding.route !== "string" || "adapter" in binding) throw new TypeError("an installed binding needs a capability and route");
     const { capability, route, credentials } = binding;
@@ -331,7 +435,7 @@ function bindRoute(binding: HostedRouteBinding): BoundRoute {
   }
   if (!isPlainObject(binding.route) || "credentials" in binding) throw new TypeError("an application binding needs a route entry");
   const record = adapterRecordOf(binding.adapter);
-  const route = parseMessage(encodeMessage(binding.route)) as unknown as HostedRouteEntry;
+  const route = parseMessage(encodeMessage(binding.route)) as unknown as HostedRouteEntry<string>;
   const kind = record?.capabilities[route.capability];
   if (record === undefined || record.version === null || (kind !== "request" && kind !== "job")) {
     throw new TypeError("an application binding needs a versioned adapter serving the route's capability");

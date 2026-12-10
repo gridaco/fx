@@ -7,15 +7,19 @@ use grida_fx_viewer::export::{ExportError, ExportOptions, run_export_with_viewer
 
 pub fn run(args: &ExportArgs) -> Result<u8, Error> {
     let cwd = super::planning::working_directory()?;
-    let viewer = Project::find(&cwd).map(|project| project.document.viewer);
-    let result = viewer.map_err(|_| ExportError {
+    let run = cwd.join(&args.run);
+    let result = super::check_run_access(&run).map_err(|_| ExportError {
         kind: "fx-run-export-error-v1",
-        code: "invalid_viewer_config",
-        message: "The publishing project's fx.yaml cannot be read or is invalid; check it with doctor.",
+        code: "unavailable",
+        message: "The run or its existing ownership lock is unavailable.",
+    }).and_then(|()| {
+        Project::find(&cwd).map(|project| project.document.viewer).map_err(|_| ExportError {
+            kind: "fx-run-export-error-v1",
+            code: "invalid_viewer_config",
+            message: "The publishing project's fx.yaml cannot be read or is invalid; check it with doctor.",
+        })
     }).and_then(|viewer| run_export_with_viewer(
-        &cwd.join(&args.run),
-        &cwd.join(&args.out),
-        &args.out,
+        &run, &cwd.join(&args.out), &args.out,
         ExportOptions {
             include_values: args.include_values,
             include_diagnostics: args.include_diagnostics,

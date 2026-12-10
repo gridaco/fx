@@ -22,6 +22,15 @@ use grida_fx_runtime::store::records::{JobRecord, JobState};
 
 /// Runs `grida-fx jobs`.
 pub fn run(args: &JobsArgs) -> Result<u8, Error> {
+    #[cfg(unix)]
+    if let Some(session) = crate::attached::current() {
+        if args.forget.is_some() {
+            return Err(Error::usage(
+                "the attached host owns retained provider jobs",
+            ));
+        }
+        return list(&Store::open(&session.cache_dir()));
+    }
     if let Some(key) = &args.forget {
         check_key(key)?;
     }
@@ -30,10 +39,7 @@ pub fn run(args: &JobsArgs) -> Result<u8, Error> {
     let store = Store::open(&project.cache_dir());
     grida_fx_runtime::store::lease::set_user(&project.root, &project.cache_dir());
     let Some(key) = &args.forget else {
-        for job in store.jobs()? {
-            print_line(&job_line(&job));
-        }
-        return Ok(0);
+        return list(&store);
     };
     if store.load_job(key)?.is_none() {
         return Err(Error::usage(format!("the cache holds no job {key}")));
@@ -49,6 +55,13 @@ pub fn run(args: &JobsArgs) -> Result<u8, Error> {
     print_line(&format!(
         "forgot job {key}. A later live run can submit and pay for new work"
     ));
+    Ok(0)
+}
+
+fn list(store: &Store) -> Result<u8, Error> {
+    for job in store.jobs()? {
+        print_line(&job_line(&job));
+    }
     Ok(0)
 }
 

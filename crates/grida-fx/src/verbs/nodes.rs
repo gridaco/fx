@@ -77,6 +77,10 @@ pub fn run(args: &NodesArgs) -> Result<u8, Error> {
 /// The route catalog of the working directory's project: the built-in table and fx.yaml's
 /// `route_tables`.
 fn project_catalog() -> Result<RouteTable, Error> {
+    #[cfg(unix)]
+    if let Some(session) = crate::attached::current() {
+        return Ok(session.routes().clone());
+    }
     let cwd = super::planning::working_directory()?;
     let project = Project::find(&cwd)?;
     load_catalog(&project, &crate::engine::builtin_routes()?, &[])

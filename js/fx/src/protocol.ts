@@ -144,6 +144,8 @@ export class FrameReader {
   /** Whether any byte of the current frame was read. */
   #started = false;
 
+  constructor(readonly maxBodyBytes = Infinity) {}
+
   /** Why the stream broke, once it did. */
   get broken(): ProtocolError | null {
     return this.#broken;
@@ -223,6 +225,9 @@ export class FrameReader {
       }
       if (this.#found === null) {
         throw new ProtocolError("a message header has no Content-Length");
+      }
+      if (this.#found > this.maxBodyBytes) {
+        throw new ProtocolError("a message body is too large");
       }
       this.#length = this.#found;
     }

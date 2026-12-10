@@ -1,0 +1,538 @@
+//! Authored workflows funded by the launcher's FX host. Ordinary planning, accounting and
+//! scheduling run against an admitted catalog and the funding scope's private store.
+
+use super::{Delivery, INTERRUPTED};
+use crate::attached::{Receipt, Session};
+use crate::cli::RunArgs;
+use crate::print::{labelled, print_line};
+use crate::verbs::{event_name, read_log, run_catalog};
+use grida_fx_core::Error;
+use grida_fx_core::money::Usd;
+use grida_fx_core::plan::{output, render};
+use grida_fx_core::project::{
+    BoundRoutes, PlanRequest, make_bound_planner, workflow_record_target,
+};
+use grida_fx_core::routes::RouteTable;
+use grida_fx_core::val::Val;
+use grida_fx_runtime::runner::{self, RunError, RunOptions};
+use grida_fx_runtime::store::Store;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+const KIND: &str = "workflow";
+
+/// Private reconstruction data. The run record itself continues to carry only portable labels.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedWorkflow {
+    target: String,
+    cwd: PathBuf,
+    project: PathBuf,
+    inputs: Value,
+    arguments: Vec<String>,
+    project_routes: Vec<String>,
+    graph_digest: String,
+    defaulted_inputs_digest: Option<String>,
+    workflow: String,
+    routes: Vec<Value>,
+    defaults: BTreeMap<String, String>,
+    bindings: BTreeMap<String, BTreeMap<String, String>>,
+    destinations: BTreeMap<String, PathBuf>,
+}
+
+pub(super) fn execute(args: &RunArgs, cwd: PathBuf, session: &Session) -> Result<u8, Error> {
+    if args.resolved_models.is_some() || args.stand_in.is_some() {
+        return Err(Error::usage(
+            "the attached host supplies model facts and provider bindings",
+        ));
+    }
+    if args.open || args.standalone {
+        return Err(Error::usage(
+            "an attached workflow's run stays in the host's private state",
+        ));
+    }
+    if args.recover {
+        let receipt = match (&args.run, &args.resume) {
+            (Some(label), None) => select(session, label, &cwd)?,
+            (None, Some(name)) => {
+                let request = request(args, &cwd, None)?;
+                let mut host = crate::print::planning_host(&request.target, &request.cwd);
+                let (workflow, source) = workflow_record_target(&request, &mut host)?;
+                let folder =
+                    run_catalog::resume_named(&session.runs_dir(), &workflow, &source, name)?;
+                session.receipt_for_run(&folder)?
+            }
+            _ => {
+                return Err(Error::usage(
+                    "--recover needs an existing --run or --resume",
+                ));
+            }
+        };
+        return run_saved(session, &receipt);
+    }
+    if args.run.is_some() || args.resume.is_some() {
+        return Err(Error::usage(
+            "use --live --recover to continue an existing attached workflow",
+        ));
+    }
+    if let Some(name) = &args.name {
+        run_catalog::validate_name(name)?;
+    }
+    let max = args
+        .max_usd
+        .as_deref()
+        .map(|amount| crate::verbs::planning::amount("--max-usd", amount))
+        .transpose()?;
+    let yes_up_to = args
+        .yes_up_to
+        .as_deref()
+        .map(|amount| crate::verbs::planning::amount("--yes-up-to", amount))
+        .transpose()?;
+    let request = request(args, &cwd, max)?;
+    let mut host = crate::print::planning_host(&request.target, &request.cwd);
+    let bound = BoundRoutes {
+        catalog: session.routes(),
+        defaults: session.defaults(),
+    };
+    let mut planner = make_bound_planner(&request, &mut host, bound)?;
+    let destinations = destinations(args, &cwd, &planner)?;
+    let runtime = crate::engine::runtime()?;
+    let engine = crate::engine::engine_for(
+        &runtime,
+        &planner,
+        args.live,
+        None,
+        std::slice::from_ref(&cwd),
+        None,
+    )?;
+    let completed = (|| {
+        let mut plan = crate::engine::plan(&engine, &mut planner, &mut host)?;
+        if args.require_estimates {
+            plan.require_estimates();
+        }
+        if !plan.ok() {
+            print_line(&render::render(&plan, &planner));
+            return Ok(1);
+        }
+        let graph_digest = output::plan_digest(&plan, &planner)
+            .ok_or_else(|| Error::plan("the workflow has no resolved plan identity"))?;
+        let plan_id = crate::verbs::planning::approval_plan_id(session, &plan, &planner)
+            .ok_or_else(|| Error::plan("the workflow has no resolved approval identity"))?;
+        let ceiling = if args.live {
+            plan.ceiling
+        } else {
+            Some(Usd::ZERO)
+        };
+        let workflow = &planner.workflow.workflow.id;
+        let Some(approval) = session.authorize(
+            KIND,
+            &plan_id,
+            plan.estimate(),
+            ceiling,
+            json!({
+                "workflow": workflow, "source": planner.workflow.source, "name": args.name,
+                "live": args.live,
+            }),
+        )?
+        else {
+            print_line("refused: the FX host declined the workflow plan");
+            return Ok(1);
+        };
+        plan.ceiling = Some(approval.ceiling);
+        planner.max_usd = plan.ceiling;
+        print_line(&render::render(&plan, &planner));
+        if let Some(message) =
+            runner::refused(&plan, engine.live, &engine.adapters.plan_providers())
+        {
+            print_line(&format!("refused: {message}"));
+            return Ok(1);
+        }
+        let saved = SavedWorkflow {
+            target: args.target.clone(),
+            cwd,
+            project: planner.project.root.clone(),
+            inputs: input_value(&Val::Object(planner.inputs.given.clone()))?,
+            arguments: args.arg.clone(),
+            project_routes: args.routes.clone(),
+            graph_digest,
+            defaulted_inputs_digest: crate::verbs::repeat::defaulted_file_inputs_digest(&planner),
+            workflow: workflow.clone(),
+            routes: bound
+                .catalog
+                .entries
+                .values()
+                .map(crate::verbs::call::host::route_entry)
+                .collect(),
+            defaults: bound.defaults.clone(),
+            bindings: admitted_bindings(session)?,
+            destinations,
+        };
+        let recovery = serde_json::to_value(&saved)
+            .map_err(|_| Error::internal("could not record workflow recovery context"))?;
+        session.prepare_scope()?;
+        let folder = match &args.name {
+            Some(name) => run_catalog::create_named(
+                &session.runs_dir(),
+                workflow,
+                &planner.workflow.source,
+                name,
+            )?,
+            None => session.runs_dir().join(&approval.id),
+        };
+        let label = args
+            .name
+            .as_ref()
+            .map_or_else(|| approval.id.clone(), |name| format!("{workflow}/{name}"));
+        let options = RunOptions {
+            folder: folder.clone(),
+            label: label.clone(),
+            name: args.name.clone(),
+            wait_for_answers: args.wait_for_answers,
+            require_estimates: args.require_estimates,
+            yes_up_to,
+            ..RunOptions::default()
+        };
+        let outcome = runner::run_with_fallible_ready(
+            engine.clone(),
+            &mut planner,
+            &mut host,
+            plan,
+            options,
+            |ready| {
+                session.accept(&approval, KIND, ready, recovery)?;
+                crate::interrupt::runner_started();
+                print_line(&labelled("operation", &approval.id));
+                print_line(&labelled("run", &label));
+                Ok(())
+            },
+        );
+        if outcome.is_err() {
+            // A pre-start refusal can leave an empty name claim.
+            let _ = std::fs::remove_dir(&folder);
+        }
+        finish(session, &approval.id, outcome, &saved.destinations)
+    })();
+    crate::engine::shutdown(&runtime, &engine);
+    completed
+}
+
+fn request(args: &RunArgs, cwd: &Path, max_usd: Option<Usd>) -> Result<PlanRequest, Error> {
+    Ok(PlanRequest {
+        target: args.target.clone(),
+        cwd: cwd.to_owned(),
+        input_files: args.inputs.clone(),
+        rest: args.rest.clone(),
+        arguments: crate::args::parse_arguments(&args.arg)?,
+        routes: args.routes.clone(),
+        max_usd,
+        builtin_routes: crate::engine::builtin_routes()?,
+    })
+}
+
+// Capture the values already admitted by the planner. In particular, an SDK may remove
+// its temporary argument file when its CLI invocation ends. File inputs still refer to
+// the original source files and must match the original plan's digests on recovery.
+fn input_value(value: &Val) -> Result<Value, Error> {
+    match value {
+        Val::File(file) => file
+            .location
+            .as_ref()
+            .and_then(|path| path.to_str())
+            .map(Value::from)
+            .ok_or_else(|| Error::input("a hosted input file has no recoverable source path")),
+        Val::Object(entries) => entries
+            .iter()
+            .map(|(key, value)| input_value(value).map(|value| (key.clone(), value)))
+            .collect::<Result<serde_json::Map<_, _>, _>>()
+            .map(Value::Object),
+        Val::List(items) => items
+            .iter()
+            .map(input_value)
+            .collect::<Result<_, _>>()
+            .map(Value::Array),
+        Val::Collection(items) => items
+            .items
+            .iter()
+            .map(|(_, value)| input_value(value))
+            .collect::<Result<_, _>>()
+            .map(Value::Array),
+        value => value
+            .plain()
+            .ok_or_else(|| Error::input("a hosted workflow input is unresolved")),
+    }
+}
+
+fn destinations(
+    args: &RunArgs,
+    cwd: &Path,
+    planner: &grida_fx_core::project::Planner,
+) -> Result<BTreeMap<String, PathBuf>, Error> {
+    let declared: Vec<_> = planner
+        .workflow
+        .workflow
+        .outputs
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut destinations = BTreeMap::new();
+    for pair in &args.deliver {
+        let delivery = Delivery::parse(pair)?;
+        delivery.check_name(&declared)?;
+        if destinations
+            .insert(delivery.name, cwd.join(delivery.pattern))
+            .is_some()
+        {
+            return Err(Error::usage(
+                "an attached output takes one delivery destination",
+            ));
+        }
+    }
+    Ok(destinations)
+}
+
+fn select(session: &Session, label: &str, cwd: &Path) -> Result<Receipt, Error> {
+    if grida_fx_core::value::is_fresh_id(label) {
+        return session.receipt(label);
+    }
+    if cwd.join(label).is_dir() {
+        return session.receipt_for_run(&cwd.join(label));
+    }
+    if let Some((workflow, name)) = label.split_once('/')
+        && let Some(run) = run_catalog::resolve(&session.runs_dir(), workflow, Some(name))?
+    {
+        return session.receipt_for_run(&run);
+    }
+    Err(Error::usage("the attached workflow run was not found"))
+}
+
+pub(crate) fn resume_attached(label: &str, live: bool) -> Result<u8, Error> {
+    let session = crate::attached::current()
+        .ok_or_else(|| Error::usage("the workflow needs its original FX host attachment"))?;
+    if !live {
+        return Err(Error::usage("attached workflow recovery needs --live"));
+    }
+    let receipt = select(
+        session,
+        label,
+        &crate::verbs::planning::working_directory()?,
+    )?;
+    if receipt.kind == "call" {
+        return crate::verbs::call::recover_attached(&receipt);
+    }
+    recover_attached(&receipt)
+}
+
+/// Recover the original invocation and deliver its named outputs through the reattached host.
+fn recover_attached(receipt: &Receipt) -> Result<u8, Error> {
+    let session = crate::attached::current()
+        .ok_or_else(|| Error::usage("the workflow needs its original FX host attachment"))?;
+    run_saved(session, receipt)
+}
+
+fn run_saved(session: &Session, receipt: &Receipt) -> Result<u8, Error> {
+    if receipt.kind != KIND {
+        return Err(Error::usage("this hosted operation is not a workflow run"));
+    }
+    let events = read_log(&receipt.run, &receipt.id, true)?;
+    if crate::attached::completed_run(&events) {
+        return crate::attached::operation("deliver", &receipt.id);
+    }
+    let saved: SavedWorkflow = serde_json::from_value(receipt.recovery.clone())
+        .map_err(|_| Error::usage("the hosted workflow lacks its original execution context"))?;
+    if saved.cwd.canonicalize().ok().as_ref() != Some(&saved.cwd) {
+        return Err(Error::usage(
+            "the hosted workflow's working directory is unavailable",
+        ));
+    }
+    let expected = events
+        .iter()
+        .rfind(|event| event_name(event) == Some("run_started"))
+        .and_then(|event| event["invocation_id"].as_str())
+        .ok_or_else(|| Error::usage("the hosted workflow has no retained invocation"))?;
+    let recovery_calls = crate::attached::retained_call_keys(&events);
+    verify_job_bindings(session, &recovery_calls, &saved.bindings)?;
+    let catalog = RouteTable::from_document(
+        &json!({ "fx": "routes/v1", "routes": saved.routes }),
+        "admitted host routes",
+    )?;
+    let mut inputs = tempfile::NamedTempFile::new_in(&receipt.run)
+        .map_err(|error| Error::io("hosted workflow inputs", &error))?;
+    serde_json::to_writer(inputs.as_file_mut(), &saved.inputs)
+        .map_err(|_| Error::internal("could not restore hosted workflow inputs"))?;
+    let request = PlanRequest {
+        target: saved.target,
+        cwd: saved.cwd,
+        input_files: vec![
+            inputs
+                .path()
+                .to_str()
+                .ok_or_else(|| {
+                    Error::usage("the hosted workflow's input directory needs a UTF-8 path")
+                })?
+                .into(),
+        ],
+        routes: saved.project_routes,
+        arguments: crate::args::parse_arguments(&saved.arguments)?,
+        max_usd: Some(receipt.ceiling),
+        builtin_routes: crate::engine::builtin_routes()?,
+        ..PlanRequest::default()
+    };
+    let mut host = crate::print::planning_host(&request.target, &request.cwd);
+    let mut planner = make_bound_planner(
+        &request,
+        &mut host,
+        BoundRoutes {
+            catalog: &catalog,
+            defaults: &saved.defaults,
+        },
+    )?;
+    if planner.project.root != saved.project || planner.workflow.workflow.id != saved.workflow {
+        return Err(Error::usage(
+            "the hosted workflow no longer selects its original project",
+        ));
+    }
+    let runtime = crate::engine::runtime()?;
+    let engine = crate::engine::engine_for(
+        &runtime,
+        &planner,
+        true,
+        None,
+        std::slice::from_ref(&request.cwd),
+        None,
+    )?;
+    let recovered = (|| {
+        let plan = crate::engine::plan(&engine, &mut planner, &mut host)?;
+        if !plan.ok()
+            || output::plan_digest(&plan, &planner).as_deref() != Some(&saved.graph_digest)
+            || crate::verbs::repeat::defaulted_file_inputs_digest(&planner)
+                != saved.defaulted_inputs_digest
+        {
+            return Err(Error::plan(
+                "the hosted workflow plan changed; restore the original workflow or start a new approved run",
+            ));
+        }
+        let options = RunOptions {
+            folder: receipt.run.clone(),
+            label: receipt.id.clone(),
+            recover: true,
+            recovery_calls: Some(recovery_calls),
+            existing: true,
+            ..RunOptions::default()
+        };
+        let outcome = runner::run_with_guarded_ready(
+            engine.clone(),
+            &mut planner,
+            &mut host,
+            plan,
+            options,
+            Some(expected),
+            |_| {
+                session.reannounce(receipt);
+                crate::interrupt::runner_started();
+                print_line(&labelled("operation", &receipt.id));
+                print_line(&labelled("mode", "recovery only"));
+                Ok(())
+            },
+        );
+        finish(session, &receipt.id, outcome, &saved.destinations)
+    })();
+    crate::engine::shutdown(&runtime, &engine);
+    recovered
+}
+
+fn admitted_bindings(
+    session: &Session,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>, Error> {
+    let mut bindings = BTreeMap::<_, BTreeMap<_, _>>::new();
+    for route in session.routes().entries.values() {
+        let identity = session
+            .binding_facts(route)
+            .ok_or_else(|| Error::internal("an admitted route has no host binding"))?;
+        bindings
+            .entry(route.capability.clone())
+            .or_default()
+            .insert(route.id(), identity);
+    }
+    Ok(bindings)
+}
+
+fn verify_job_bindings(
+    session: &Session,
+    keys: &BTreeSet<String>,
+    bindings: &BTreeMap<String, BTreeMap<String, String>>,
+) -> Result<(), Error> {
+    let store = Store::open(&session.cache_dir());
+    for key in keys {
+        let Some(job) = store.load_job(key)?.filter(|job| job.handle.is_some()) else {
+            continue;
+        };
+        let saved = bindings
+            .get(&job.capability)
+            .and_then(|routes| routes.get(&job.route.id));
+        let current = session
+            .routes()
+            .resolve(&job.capability, &job.route.id)
+            .ok()
+            .filter(|route| route.fingerprint() == job.route.fingerprint)
+            .and_then(|route| session.binding_facts(route));
+        if saved.is_none() || saved != current.as_ref() {
+            return Err(Error::route(format!(
+                "collection needs the original host binding for {}",
+                job.route.id,
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn finish(
+    session: &Session,
+    id: &str,
+    outcome: Result<runner::RunOutcome, RunError>,
+    destinations: &BTreeMap<String, PathBuf>,
+) -> Result<u8, Error> {
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(RunError::Refused(message)) => {
+            print_line(&format!("refused: {message}"));
+            return Ok(1);
+        }
+        Err(RunError::Fatal(error)) => return Err(error),
+    };
+    if outcome.cancelled {
+        return Ok(INTERRUPTED);
+    }
+    let status = if outcome.ok {
+        "ok"
+    } else if outcome.incomplete {
+        "incomplete"
+    } else {
+        "failed"
+    };
+    print_line(&labelled(
+        "result",
+        &format!("{status}   booked {}", outcome.charged.dollars_2()),
+    ));
+    for (step, reason) in &outcome.failed {
+        print_line(&labelled(
+            "failed",
+            &format!(
+                "{step}: {}",
+                reason.as_deref().unwrap_or("no reason recorded")
+            ),
+        ));
+    }
+    if let Some(reason) = &outcome.stopped {
+        print_line(&labelled("stopped", reason));
+    }
+    if !outcome.ok {
+        return Ok(1);
+    }
+    let delivered = session.deliver(id, &outcome.folder, &outcome.outputs, destinations)?;
+    for (name, path) in delivered {
+        print_line(&labelled("delivered", &format!("{name} {path}")));
+    }
+    Ok(0)
+}

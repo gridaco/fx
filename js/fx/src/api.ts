@@ -67,11 +67,14 @@ export class Plan {
   readonly price: Price;
   /** The target and options it was planned with; `run(plan)` uses them. */
   readonly request: PlanRequest;
+  /** The engine's approval identity for a prepared host-bound workflow. */
+  readonly hostPlanId: string | null;
 
-  constructor(graph: Graph, price: Price, request: PlanRequest) {
+  constructor(graph: Graph, price: Price, request: PlanRequest, hostPlanId: string | null = null) {
     this.graph = graph;
     this.price = price;
     this.request = request;
+    this.hostPlanId = hostPlanId;
   }
 
   /** Whether the plan has no problems, so it may run. */
@@ -178,6 +181,9 @@ async function planRequest(
       && typeof value.unpriced_calls === "number" && Number.isSafeInteger(value.unpriced_calls) && value.unpriced_calls > 0
   );
   const ceiling = (value: unknown): boolean => value === null || amount(value);
+  const attached = hasHostAttachment(request);
+  const modelFacts = prepared.resolved_models;
+  const hostPlanId = prepared.plan_id;
   if (
     prepared.kind !== "fx-prepared-plan-v1" ||
     !object(prepared.graph) || (prepared.graph.kind !== "fx-graph-v1" && prepared.graph.kind !== "fx-graph-v2") ||
@@ -192,8 +198,9 @@ async function planRequest(
     !object(prepared.price) || !range(prepared.price.estimate) ||
     object(prepared.price.estimate) && prepared.price.estimate.low_usd === null && prepared.price.kind !== "fx-price-v2" ||
     !ceiling(prepared.price.ceiling_usd) || !Array.isArray(prepared.price.phases) ||
-    !prepared.price.phases.every(range) || !object(prepared.resolved_models) ||
-    prepared.resolved_models.fx !== "routes/v1" || !Array.isArray(prepared.resolved_models.routes)
+    !prepared.price.phases.every(range) ||
+    !(attached && modelFacts === null || object(modelFacts) && modelFacts.fx === "routes/v1" && Array.isArray(modelFacts.routes)) ||
+    !(hostPlanId === undefined || hostPlanId === null || typeof hostPlanId === "string" && /^[0-9a-f]{64}$/.test(hostPlanId))
   ) {
     throw new FxError("grida-fx plan returned an invalid prepared plan");
   }
@@ -201,9 +208,15 @@ async function planRequest(
     prepared.graph as unknown as Graph,
     prepared.price as unknown as Price,
     request,
+    typeof hostPlanId === "string" ? hostPlanId : null,
   );
-  resolvedModels.set(planned, JSON.stringify(prepared.resolved_models));
+  if (object(modelFacts)) resolvedModels.set(planned, JSON.stringify(modelFacts));
   return planned;
+}
+
+function hasHostAttachment(request: PlanRequest): boolean {
+  return (request.env && Object.hasOwn(request.env, "GRIDA_FX_HOST")
+    ? request.env.GRIDA_FX_HOST : process.env.GRIDA_FX_HOST) !== undefined;
 }
 
 async function mayExist(path: string): Promise<boolean> {
@@ -471,6 +484,19 @@ const RUN_ONLY: readonly string[] = [
  * `TypeError` for what it returned) once the engine has ended.
  */
 export async function run(target: string | Plan, options: RunOptions = {}): Promise<RunResult> {
+  return executeRun(target, options);
+}
+
+/** An attached execution takes its private run path from the host's acceptance receipt. */
+export async function runAttachedPlan(
+  target: Plan, options: RunOptions, accepted: () => string | undefined,
+): Promise<RunResult> {
+  return executeRun(target, options, accepted);
+}
+
+async function executeRun(
+  target: string | Plan, options: RunOptions, accepted?: () => string | undefined,
+): Promise<RunResult> {
   let request: PlanRequest;
   if (target instanceof Plan) {
     const given = Object.entries(options)
@@ -497,7 +523,7 @@ export async function run(target: string | Plan, options: RunOptions = {}): Prom
   if (planned !== null && !planned.ok) {
     throw new PlanRefused(planned);
   }
-  const models = planned === null ? undefined
+  const models = planned === null || hasHostAttachment(request) ? undefined
     : resolvedModels.get(planned) ?? '{"fx":"routes/v1","routes":[]}';
   const done = await withResolvedModels(models, (modelsFile) =>
     withInputsFile(request, (inputsFile) => {
@@ -516,7 +542,11 @@ export async function run(target: string | Plan, options: RunOptions = {}): Prom
   if (fault !== null && fault !== undefined) {
     throw fault.error;
   }
-  const folder = startedRunFolder("run", done);
+  const folder = accepted === undefined ? startedRunFolder("run", done)
+    : done.status === 0 || done.status === 1 ? accepted() : undefined;
+  if (accepted !== undefined && folder === undefined && done.status === 0) {
+    throw new FxError("the engine completed without a host acceptance receipt");
+  }
   if (folder === undefined) {
     if (resuming) throw failure("run", done);
     const replanned = await planRequest(request, signal, models);

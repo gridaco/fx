@@ -1,0 +1,8 @@
+fx: project/v1
+routes:
+  image.generate: ink@acme
+route_tables: [override-routes.json]
+providers:
+  acme:
+    base_url: { default: "https://other.acme.test/v1" }
+    adapter: override.mjs#pictures

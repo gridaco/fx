@@ -14,6 +14,7 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 ### Added
 
+- Node applications can attach a host session to ordinary `grida fx` commands and fund authored workflows under one approved ceiling. Recover accepted work by its original operation ID and publish its verified named outputs through the host. [#184](https://github.com/gridaco/fx/issues/184) · [#175](https://github.com/gridaco/fx/issues/175)
 - Generate a video or animated GIF directly with `grida fx call` or the Node SDK’s `Fx` client. Hosted calls can start with an authorized ceiling in one operation, recover a retained video job under its admitted route by request ID, and resolve its original output offline. Video settings follow the selected adapter's supported resolutions. [#182](https://github.com/gridaco/fx/issues/182)
 - Generate SVG or animated GIF files through format-capable project routes with `fx/image.generate@2`, and split a raster image into ordered PNG layers with `fx/image.decompose@1`. [#179](https://github.com/gridaco/fx/issues/179)
 

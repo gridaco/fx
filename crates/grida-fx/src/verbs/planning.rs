@@ -22,8 +22,12 @@ use grida_fx_core::Error;
 use grida_fx_core::docs::project::Project;
 use grida_fx_core::money::Usd;
 use grida_fx_core::plan::{Plan, output, render};
+#[cfg(unix)]
+use grida_fx_core::project::{BoundRoutes, make_bound_planner};
 use grida_fx_core::project::{PlanRequest, Planner, make_planner};
 use serde_json::Value;
+#[cfg(unix)]
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Which planning verb.
@@ -57,10 +61,16 @@ pub fn run(verb: PlanVerb, args: &PlanArgs) -> Result<u8, Error> {
             } else if args.json {
                 let graph = output::graph_document(&plan, &planner);
                 if args.prepared {
-                    print_json(
-                        &serde_json::json!({"kind":"fx-prepared-plan-v1", "graph":graph,
-                        "price":output::price_document(&plan), "resolved_models":resolved_models}),
-                    );
+                    let prepared = serde_json::json!({"kind":"fx-prepared-plan-v1", "graph":graph,
+                        "price":output::price_document(&plan), "resolved_models":resolved_models});
+                    #[cfg(unix)]
+                    let mut prepared = prepared;
+                    #[cfg(unix)]
+                    if let Some(session) = crate::attached::current() {
+                        prepared["plan_id"] =
+                            serde_json::json!(approval_plan_id(session, &plan, &planner));
+                    }
+                    print_json(&prepared);
                 } else {
                     print_json(&graph);
                 }
@@ -145,6 +155,36 @@ fn materialized(plan: &Plan, planner: &Planner) -> Value {
 fn planned(args: &PlanArgs) -> Result<(Plan, Planner, Value), Error> {
     let request = request(args)?;
     let mut host = crate::print::planning_host(&request.target, &request.cwd);
+    #[cfg(unix)]
+    if let Some(session) = crate::attached::current() {
+        if args.resolved_models.is_some() {
+            return Err(Error::usage("the attached host supplies all model facts"));
+        }
+        let mut planner = make_bound_planner(
+            &request,
+            &mut host,
+            BoundRoutes {
+                catalog: session.routes(),
+                defaults: session.defaults(),
+            },
+        )?;
+        let runtime = crate::engine::runtime()?;
+        let engine = crate::engine::engine_for(
+            &runtime,
+            &planner,
+            false,
+            None,
+            std::slice::from_ref(&request.cwd),
+            None,
+        )?;
+        let plan = crate::engine::plan(&engine, &mut planner, &mut host);
+        crate::engine::shutdown(&runtime, &engine);
+        let mut plan = plan?;
+        if args.require_estimates {
+            plan.require_estimates();
+        }
+        return Ok((plan, planner, Value::Null));
+    }
     let mut planner = make_planner(&request, &mut host)?;
     let snapshot = args
         .resolved_models
@@ -174,6 +214,59 @@ fn planned(args: &PlanArgs) -> Result<(Plan, Planner, Value), Error> {
         plan.require_estimates();
     }
     Ok((plan, planner, prepared.facts))
+}
+
+/// Approval covers the execution graph and the route facts the host presented with its forecast.
+/// A pending repeat may resolve more host routes while running, so bind its entire admitted
+/// catalog and defaults. For a concrete graph, unused host bindings do not affect approval.
+#[cfg(unix)]
+pub(crate) fn approval_plan_id(
+    session: &crate::attached::Session,
+    plan: &Plan,
+    planner: &Planner,
+) -> Option<String> {
+    let graph = output::plan_digest(plan, planner)?;
+    let deferred = !plan.expansion.pending.is_empty();
+    let mut routes = BTreeMap::new();
+    if deferred {
+        routes.extend(
+            session
+                .routes()
+                .entries
+                .iter()
+                .map(|(key, route)| (key.clone(), route)),
+        );
+    } else {
+        for route in plan
+            .expansion
+            .ordered()
+            .flat_map(|instance| instance.routes.values())
+        {
+            let key = (route.capability.clone(), route.id());
+            routes.insert(
+                key.clone(),
+                session.routes().entries.get(&key).unwrap_or(route),
+            );
+        }
+    }
+    let facts: Vec<_> = routes
+        .values()
+        .map(|route| {
+            serde_json::json!({
+                "route": crate::verbs::call::host::route_entry(route),
+                "binding": session.binding_facts(route),
+            })
+        })
+        .collect();
+    let estimate = plan.estimate();
+    Some(grida_fx_core::value::digest(&serde_json::json!({
+        "kind": "fx-host-workflow-approval-v1",
+        "graph": graph,
+        "routes": facts,
+        "defaults": deferred.then(|| session.defaults()),
+        "defaulted_file_inputs": crate::verbs::repeat::defaulted_file_inputs_digest(planner),
+        "forecast": [estimate.low.0, estimate.high.0, estimate.unpriced_calls],
+    })))
 }
 
 /// The request of a planning verb's arguments.

@@ -239,6 +239,10 @@ impl RunSet {
         // (folder, its parts below the root)
         let mut pending: Vec<(PathBuf, Vec<String>)> = vec![(root.to_path_buf(), Vec::new())];
         while let Some((folder, parts)) = pending.pop() {
+            #[cfg(unix)]
+            if crate::attached::is_managed_run(&folder) {
+                continue;
+            }
             let mut is_run = false;
             if !parts.is_empty() {
                 let name = parts.last().map(String::as_str).unwrap_or_default();
@@ -387,6 +391,10 @@ impl RunSet {
             ),
         }
         for folder in outside {
+            #[cfg(unix)]
+            if crate::attached::is_managed_run(&folder) {
+                continue;
+            }
             if folder.starts_with(tree) {
                 // The walk is authoritative inside the tree.
                 continue;
@@ -765,6 +773,35 @@ pub(crate) fn last_pick_holders(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn project_run_catalog_excludes_managed_records_under_its_configured_root() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let runs = project_dir.path().join("configured-runs");
+        let mut project = Project::find(project_dir.path()).unwrap();
+        project.document.runs = "configured-runs".into();
+        for name in ["standalone", "managed"] {
+            let folder = runs.join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("plan.json"),
+                r#"{"kind":"fx-graph-v1","workflow":{"id":"case"}}"#,
+            )
+            .unwrap();
+            fs::write(folder.join("events.jsonl"), "").unwrap();
+        }
+        let managed = runs.join("managed");
+        fs::write(managed.join("host-bound.json"), r#""operation""#).unwrap();
+
+        let catalog = RunSet::collect(&project);
+        assert!(catalog.problems.is_empty());
+        assert_eq!(catalog.found.len(), 1);
+        assert_eq!(
+            catalog.found[0].folder,
+            runs.join("standalone").canonicalize().unwrap()
+        );
+    }
 
     #[test]
     fn date_folders_and_tombstones_are_told_apart() {

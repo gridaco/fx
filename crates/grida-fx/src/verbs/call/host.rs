@@ -1,7 +1,8 @@
 //! Versioned one-shot calls in a private application scope (spec/call.md).
 
 mod capability;
-mod native;
+pub(crate) mod native;
+pub(crate) use capability::{route_entry, valid_generation_inputs};
 
 use super::{Report, runner};
 use crate::engine;
@@ -461,7 +462,7 @@ impl Binding {
     }
 }
 
-struct RouteRefusal(&'static str, &'static str);
+pub(crate) struct RouteRefusal(pub(crate) &'static str, pub(crate) &'static str);
 
 const UNSUPPORTED_ROUTE: RouteRefusal =
     RouteRefusal("unsupported_route", "choose a qualified hosted image route");
@@ -539,7 +540,7 @@ fn route_and_adapter(
     Ok((route.to_owned(), routes, host))
 }
 
-fn declared_routes(
+pub(crate) fn declared_routes(
     row: &serde_json::Map<String, Value>,
     capability: &str,
     version: u64,
@@ -596,6 +597,22 @@ fn socket_adapter(
     kind: CallKind,
     socket: &Socket,
 ) -> AdapterHost {
+    application_adapter(
+        capability,
+        provider,
+        version,
+        kind,
+        Arc::new(socket.clone()),
+    )
+}
+
+pub(crate) fn application_adapter(
+    capability: &str,
+    provider: &str,
+    version: u64,
+    kind: CallKind,
+    launch: Arc<dyn Launch>,
+) -> AdapterHost {
     let loaded = LoadedAdapter {
         version: Some(version),
         capabilities: indexmap::IndexMap::from([(capability.to_owned(), kind)]),
@@ -629,7 +646,7 @@ fn socket_adapter(
         loaded,
         setup.declared_client(&declaration),
         Vec::new(),
-        Arc::new(socket.clone()),
+        launch,
     )
     .with_setup_timeout(Duration::from_secs(5))
     .with_file_size_limit(IMAGE_LIMIT)
@@ -711,7 +728,7 @@ fn authority_digest(authority: &str) -> Result<String, Error> {
     Ok(digest(&json!(["fx-host-call-authority-v1", authority])))
 }
 
-fn validate_id(id: &str) -> Result<(), Error> {
+pub(crate) fn validate_id(id: &str) -> Result<(), Error> {
     if !is_fresh_id(id) {
         return Err(Error::usage("invalid hosted request ID"));
     }
@@ -958,7 +975,7 @@ fn claim(
     }
 }
 
-fn check_private_directory(path: &Path) -> Result<(), Error> {
+pub(crate) fn check_private_directory(path: &Path) -> Result<(), Error> {
     let metadata =
         fs::symlink_metadata(path).map_err(|error| Error::io("hosted directory", &error))?;
     if !metadata.is_dir()
@@ -1009,7 +1026,7 @@ fn publish(path: &Path, value: &impl Serialize) -> Result<(), Error> {
     sync_directory(path.parent().expect("record has a parent"))
 }
 
-fn sync_directory(path: &Path) -> Result<(), Error> {
+pub(crate) fn sync_directory(path: &Path) -> Result<(), Error> {
     File::open(path)
         .and_then(|folder| folder.sync_all())
         .map_err(|error| Error::io("hosted call records", &error))

@@ -12,6 +12,7 @@ reduced to its `fx` verb), installs the three into a fresh npm prefix, and runs 
 - the launcher checks: `--version` names the engine, usage and usage errors name `grida fx`, and
   any other verb of the stand-in is refused;
 - direct video and GIF calls through both installed entry points (tools/check_host_calls.py);
+- launcher-attached calls and authored workflows (tools/check_host_session.py);
 - the whole conformance suite, strict, as the `grida` invoker (conformance/run.py --invoker);
 - the embedded-viewer check (tools/check_viewer.py).
 
@@ -55,7 +56,14 @@ class HostError(Exception):
 def environment() -> dict[str, str]:
     """This process's environment without provider keys, engine overrides or an invoker."""
     env = dict(os.environ)
-    for name in (*PROVIDER_KEYS, "GRIDA_FX_BIN", "GRIDA_FX_INVOKER", "PYTHONPATH", "PYTHONHOME"):
+    for name in (
+        *PROVIDER_KEYS,
+        "GRIDA_FX_BIN",
+        "GRIDA_FX_HOST",
+        "GRIDA_FX_INVOKER",
+        "PYTHONPATH",
+        "PYTHONHOME",
+    ):
         env.pop(name, None)
     env.update(
         GRIDA_FX_DISABLE_DOTENV="1", GRIDA_FX_DISABLE_GRIDA_STORE="1", GRIDA_FX_NETWORK="off"
@@ -138,6 +146,12 @@ def check(grida: Path, version: str, cwd: Path, env: dict[str, str]) -> None:
     print(f"check_host: {shown}: version, usage, errors and dispatch", flush=True)
     subprocess.run(
         [sys.executable, str(ROOT / "tools" / "check_host_calls.py"), str(grida)],
+        cwd=cwd,
+        env=env,
+        check=True,
+    )
+    subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "check_host_session.py"), str(grida)],
         cwd=cwd,
         env=env,
         check=True,

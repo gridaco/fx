@@ -30,6 +30,7 @@ pub fn run(args: &ViewArgs) -> Result<u8, Error> {
         })?;
         (Some(graph), project)
     } else if let Some(path) = &args.plan {
+        super::check_run_access(Path::new(path))?;
         let json =
             std::fs::read_to_string(path).map_err(|error| Error::io("saved plan", &error))?;
         let graph = grida_fx_core::value::parse_json(&json)
@@ -65,6 +66,9 @@ pub(crate) fn serve(
     declarations: &Declarations,
     project_root: &Path,
 ) -> Result<u8, Error> {
+    if let Some(run) = run {
+        super::check_run_access(run)?;
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

@@ -747,6 +747,20 @@ impl Lead<'_> {
             ));
         }
 
+        // A host receipt authorizes this attempt's submitted calls. A matching job from
+        // another run can share the cache key without belonging to this attempt.
+        if services.recover
+            && services
+                .recovery_calls
+                .as_ref()
+                .is_some_and(|calls| !calls.contains(&key))
+        {
+            return Err(known.error(
+                ErrorCode::NotLive,
+                format!("{capability} on {route_id} has no retained provider task in this run"),
+            ));
+        }
+
         // 6. The adapter, with the engine's checks around it.
         let Some(adapter) = services
             .engine

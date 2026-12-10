@@ -97,6 +97,7 @@ pub fn run(args: &InspectArgs) -> Result<u8, Error> {
         return super::control::inspect(args);
     }
     let (folder, label) = find_folder(&args.run, &cwd)?;
+    super::check_run_access(&folder)?;
     if args.history {
         return super::history::print(&folder, &cwd, args.json);
     }

@@ -715,6 +715,7 @@ pub(crate) fn register_run(
     folder: &Path,
     follow_latest: bool,
 ) -> Result<Option<String>, Error> {
+    refuse_hosted_registration(folder)?;
     let catalog = catalog(project)?;
     let entry = catalog
         .register_run(folder)
@@ -745,6 +746,7 @@ pub(crate) fn register_run_receipt(
     plan: &Value,
     events: &[Value],
 ) -> Result<Value, Error> {
+    refuse_hosted_registration(folder)?;
     let first = events
         .first()
         .ok_or_else(|| Error::usage("The run has no complete initial event."))?;
@@ -753,6 +755,19 @@ pub(crate) fn register_run_receipt(
         .register_inspected_run(folder, plan, first)
         .map_err(|error| Error::io("service run registration", &error))?;
     Ok(registration_receipt(&catalog, entry))
+}
+
+/// A background project catalog does not carry the host's attachment for later requests.
+fn refuse_hosted_registration(folder: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    if crate::attached::is_managed_run(folder) {
+        return Err(Error::usage(
+            "a hosted run cannot be registered in a project service",
+        ));
+    }
+    #[cfg(not(unix))]
+    let _ = folder;
+    Ok(())
 }
 
 /// Persists a plan and reports its stable catalog address without probing service readiness.

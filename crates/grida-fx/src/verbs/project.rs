@@ -31,7 +31,9 @@ use std::collections::HashMap;
 /// Runs `grida-fx project`.
 pub fn run(args: &ProjectArgs) -> Result<u8, Error> {
     let cwd = super::planning::working_directory()?;
-    let events = read_log(&cwd.join(&args.run), &args.run, true)?;
+    let folder = cwd.join(&args.run);
+    super::check_run_access(&folder)?;
+    let events = read_log(&folder, &args.run, true)?;
     print_json(&projection(&events));
     Ok(0)
 }

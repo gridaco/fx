@@ -223,6 +223,25 @@ impl AdapterHost {
         }
     }
 
+    /// Registers one explicitly bound route through this adapter's connection.
+    pub fn register_exact(
+        self: &Arc<Self>,
+        adapters: &mut Adapters,
+        capability: &str,
+        selector: &str,
+        kind: CallKind,
+    ) {
+        adapters.keep_runtime(Arc::clone(self) as Arc<dyn Runtime>);
+        let served = Arc::new(ProjectAdapter {
+            host: Arc::clone(self),
+        });
+        let adapter = match kind {
+            CallKind::Request => Adapter::Request(served),
+            CallKind::Job => Adapter::Job(served),
+        };
+        adapters.register_exact(capability, selector, adapter);
+    }
+
     /// Connects and verifies the adapter declaration without dispatching a call.
     pub async fn verify(&self) -> Result<(), String> {
         self.running().await.map(|_| ())
@@ -242,6 +261,7 @@ pub struct AdapterHost {
     loaded: LoadedAdapter,
     launch: Arc<dyn Launch>,
     setup_timeout: Option<Duration>,
+    shared_connection: bool,
     file_size_limit: Option<usize>,
     /// The declaration's client: the transport, its credential and key, base URL and download
     /// hosts, and the redactor over every key of the invocation.
@@ -305,6 +325,7 @@ impl AdapterHost {
             loaded,
             launch,
             setup_timeout: None,
+            shared_connection: false,
             file_size_limit: None,
             client,
             secrets: secrets.into_iter().filter(|s| !s.is_empty()).collect(),
@@ -324,6 +345,13 @@ impl AdapterHost {
     /// Bounds launch and declaration verification for an externally managed peer.
     pub fn with_setup_timeout(mut self, timeout: Duration) -> Self {
         self.setup_timeout = Some(timeout);
+        self
+    }
+
+    /// Uses a separate RPC target without replacing the contract identity or closing the peer.
+    pub fn with_shared_connection(mut self, attribute: String) -> Self {
+        self.target.attribute = attribute;
+        self.shared_connection = true;
         self
     }
 
@@ -379,7 +407,7 @@ impl AdapterHost {
         // From here, a caller dropped before the host is kept or refused leaves it ended apart.
         let starting = Starting {
             host: self,
-            running: Some(Running::watch(launched)),
+            running: Some(Running::watch(launched, self.shared_connection)),
         };
         let loaded = self.load(starting.running()).await;
         let running = starting.take();
@@ -903,6 +931,7 @@ impl Drop for Starting<'_> {
 /// A started host, watched from the moment it starts (module doc).
 struct Running {
     connection: Connection,
+    shared_connection: bool,
     /// The process, when the engine started one; the watcher holds it while it waits.
     process: Arc<tokio::sync::Mutex<Option<HostProcess>>>,
     /// Set once the host is gone: its exit status when it was seen to exit.
@@ -913,9 +942,10 @@ struct Running {
 
 impl Running {
     /// `launched`, watched until it is gone or ended.
-    fn watch(launched: Launched) -> Arc<Running> {
+    fn watch(launched: Launched, shared_connection: bool) -> Arc<Running> {
         let running = Arc::new(Running {
             connection: launched.connection,
+            shared_connection,
             process: Arc::new(tokio::sync::Mutex::new(launched.process)),
             gone: Arc::new(watch::channel(None).0),
             ending: Cancel::new(),
@@ -981,6 +1011,7 @@ impl Running {
         let process = self.process.lock().await.take();
         let (status, verified) = match process {
             Some(process) => process.shutdown_seen().await,
+            None if self.shared_connection => (None, true),
             None => {
                 if self.connection.is_open() {
                     let connection = self.connection.clone();

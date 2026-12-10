@@ -16,6 +16,7 @@ use std::sync::Arc;
 #[derive(Clone, Default)]
 pub struct Adapters {
     by_route: IndexMap<(String, String), Served>,
+    exact: IndexMap<(String, String), Adapter>,
     runtimes: Vec<Arc<dyn Runtime>>,
 }
 
@@ -43,6 +44,7 @@ impl std::fmt::Debug for Adapters {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Adapters")
             .field("by_route", &self.by_route)
+            .field("exact", &self.exact.keys().collect::<Vec<_>>())
             .field("runtimes", &self.runtimes.len())
             .finish()
     }
@@ -65,6 +67,12 @@ impl Adapters {
         served.default = Some(adapter);
     }
 
+    /// Registers an explicitly authorized selector without supplying a provider-wide fallback.
+    pub fn register_exact(&mut self, capability: &str, selector: &str, adapter: Adapter) {
+        self.exact
+            .insert((capability.into(), selector.into()), adapter);
+    }
+
     /// Registers `adapter` for `capability` on `provider` under the contract `adapter` its
     /// identity names, for a route whose contract names it only: the pair's default is unchanged.
     /// Panics on an adapter that names no identity, which no route could name.
@@ -85,7 +93,9 @@ impl Adapters {
 
     /// The adapter serving `route`, if any (module doc).
     pub fn serving(&self, route: &RouteRef) -> Option<&Adapter> {
-        self.serving_contract(&route.capability, &route.provider, &route.contract)
+        self.exact
+            .get(&(route.capability.clone(), route.id()))
+            .or_else(|| self.serving_contract(&route.capability, &route.provider, &route.contract))
     }
 
     /// The adapter serving a route of `capability` on `provider` whose contract is `contract`:
@@ -162,13 +172,18 @@ impl Adapters {
             .collect();
         Adapters {
             by_route,
+            exact: self
+                .exact
+                .iter()
+                .map(|(key, adapter)| (key.clone(), wrap(adapter)))
+                .collect(),
             runtimes: self.runtimes.clone(),
         }
     }
 
     /// Whether no adapter is registered.
     pub fn is_empty(&self) -> bool {
-        self.by_route.is_empty()
+        self.by_route.is_empty() && self.exact.is_empty()
     }
 
     /// Keeps a runtime the registered adapters share, to shut it down with the invocation.
