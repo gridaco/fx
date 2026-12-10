@@ -12,8 +12,11 @@ A build system for generated assets.
 
 - **Priced before it spends.** The whole run is priced up front, and a live run reserves each call
   against its ceiling before making it.
-- **Generate one image from Node.js.** Use [`HostedCalls`](js/fx/README.md#one-shot-image-calls)
-  to preview the cost, start with an approved ceiling, and retrieve the result by request ID.
+- **Generate one image or video.** Use `grida fx call` for still images, animated GIFs on
+  compatible routes, or text-to-video clips. The Node.js [`Fx` client](js/fx/README.md#hosted-direct-calls)
+  also starts direct calls and recovers retained jobs by request ID.
+- **Fund workflows from your app.** [Attach a Node.js host session](js/fx/README.md#launcher-attached-cli-and-workflows)
+  to supply routes, approve spending, and deliver verified files for ordinary CLI commands.
 - **Reuse and review completed work.** FX caches results and paid calls by content. Pause and
   resume a run, review its outputs in the viewer, or open an earlier attempt from its history.
 - **Any model, or your own subscription.** Switch providers per step, or draw on your Codex or
@@ -25,11 +28,26 @@ A build system for generated assets.
 ```sh
 npm install -g grida     # FX as `grida fx` (Node.js 24+; macOS, Linux, Windows through WSL 2)
 pip install grida        # the Python SDK, for nodes in Python
-npm install @grida/fx    # the TypeScript SDK, for workflows and hosted image calls
+npm install @grida/fx    # the TypeScript SDK, for workflows and hosted media generation
 ```
 
-For a pinned executable in CI, see [Standalone downloads](docs/guide/17-standalone-downloads.md).
+`grida fx` runs the FX version pinned by the installed `grida` package. To install a
+specific FX release independently, see [Standalone downloads](docs/guide/17-standalone-downloads.md).
 For other installation options, see [Ways to run FX](CONTRIBUTING.md#ways-to-run-fx).
+
+## Preview a video
+
+With FX 0.15.0 or later, forecast a five-second text-to-video clip. The dry run works
+before you configure a provider key and spends nothing.
+
+```sh
+grida fx call video.generate --route alibaba/wan-3.0@gg \
+  --prompt "A brass compass needle swings once and settles on north. Overhead shot." \
+  --duration 5 --resolution 720p --dry-run
+```
+
+See [Generate video, music, 3D models and images](docs/guide/call.md) for saving the clip
+after you approve the spend.
 
 ## AI providers
 

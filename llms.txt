@@ -3,7 +3,7 @@
 > Grida FX is a workflow engine for generating and processing assets. It combines model calls
 > for images, video, audio, 3D and structured text with local code. The command is `grida fx`.
 
-Version: 0.14.0
+Version: 0.15.0
 
 An FX project keeps its settings in `fx.yaml`. A workflow wires inputs, steps and outputs in YAML
 or through a Python or TypeScript builder. Planning resolves the steps and model routes and
@@ -256,6 +256,11 @@ before using `grida fx jobs --forget KEY`. See
   `resolveFile(requestId, reference)` to locate its verified output. See the
   [Node.js example](https://github.com/gridaco/fx/blob/main/js/fx/README.md#hosted-direct-calls)
   and [SDK contract](https://github.com/gridaco/fx/blob/main/spec/sdk.md#hosted-direct-calls).
+- A Node.js launcher can attach funding and provider bindings to ordinary CLI calls and
+  workflows with `fx.listen(...)`. The launcher approves the resolved work and publishes named
+  outputs. Save the operation ID during authorization so the host can recover or deliver accepted
+  work again under the same funding scope.
+  [Launcher-attached CLI and workflows](https://github.com/gridaco/fx/blob/main/spec/sdk.md#launcher-attached-cli-and-workflows).
 
 ## Recipes
 
@@ -345,7 +350,7 @@ export.
 
 ```json
 // package.json
-{ "type": "module", "private": true, "dependencies": { "@grida/fx": "0.14.0" } }
+{ "type": "module", "private": true, "dependencies": { "@grida/fx": "0.15.0" } }
 ```
 
 ```ts
