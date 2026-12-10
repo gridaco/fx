@@ -12,6 +12,10 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix intermittent EOF and broken-pipe errors when a Node launcher closes its broker socket copy after the shell inherits it.
+
 ## [0.15.0] - 2026-12-11
 
 ### Added

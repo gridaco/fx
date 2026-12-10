@@ -176,12 +176,15 @@ same root host context also supports [authored workflows](#launcher-attached-cli
 `Fx.listen({ authorize, authorizeFiles?, onAccepted?, deliver? })` opens a
 [launcher host session](host.md) for the same private state, funding authority
 and admitted bindings used by `Fx.calls`. Configure host route defaults in
-`host.defaults`. Pass `session.env` to ordinary FX commands and close the session
-when the launcher is finished. For a confined shell, `await session.connect()`
-returns an anonymous broker socket and environment. Pass the socket as descriptor
-3 in the shell's `stdio` array. Close the application's copy after launch. The
-shell can run ordinary FX commands sequentially or concurrently with that one
-descriptor. The trusted worker keeps binding credentials and receipts private.
+`host.defaults`. Pass `session.env` to ordinary FX commands. For a confined
+shell, `await session.connect()` returns an anonymous broker socket and
+environment. Pass the socket as descriptor 3 in the shell's `stdio` array.
+After the shell inherits it, `connection.close()` releases the launcher's
+copy. You can also keep that copy open until the shell exits. Close it if
+launch fails. Keep the host session open until the commands using its callbacks
+have finished. The shell can run ordinary FX commands sequentially or
+concurrently with one descriptor. The trusted worker keeps binding credentials
+and receipts private.
 
 `authorize(operation)` receives a fresh operation ID, resolved plan identity,
 forecast, available ceiling and operation kind. The application journals the
