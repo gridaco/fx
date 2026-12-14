@@ -58,7 +58,7 @@ step, and mix them freely:
 |---|---|---|
 | **No provider** | nothing | your own code, cached and recorded |
 | **BYOA** (bring your own agent) | Codex or Grok Build, signed in | images on your ChatGPT or Grok subscription, $0 to FX |
-| **Provider keys** | `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `FAL_KEY`, `TRIPO_API_KEY`, `ELEVENLABS_API_KEY` | each provider's models, on its own account |
+| **Provider keys** | `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `FAL_KEY`, `TRIPO_API_KEY`, `MESHY_API_KEY`, `ELEVENLABS_API_KEY` | each provider's models, on its own account |
 | **Grida Gateway** | `GG_API_KEY` | text, images, video and 3D with one key and one bill |
 
 [AI providers](docs/guide/13-providers.md) says what each one serves and where to get each key.

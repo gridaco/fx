@@ -15,6 +15,7 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 ### Added
 
 - Save a plain-text response as a UTF-8 file with `fx/text.generate@1` in a workflow or `grida fx call text.generate` from the terminal. Both accept a project adapter or a stand-in.
+- Generate 3D meshes from an image or multiple views and rig GLB characters using Meshy.
 
 ## [0.15.0] - 2026-12-11
 

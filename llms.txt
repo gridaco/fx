@@ -159,6 +159,8 @@ and
   Explicit `--routes` turns off discovery. Use
   [model selection](https://github.com/gridaco/fx/blob/main/spec/model-selection.md) for precedence
   and offline behavior.
+- Use `latest@meshy` for image or multiview mesh generation, or `rig@meshy` for rigging a GLB.
+  Both routes use `MESHY_API_KEY`. They are opt-in; they do not change a workflow's default route.
 - FX checks a nonblank process environment value, then project `.env`, then eligible saved Grida
   keys. The [provider guide](https://github.com/gridaco/fx/blob/main/docs/guide/13-providers.md)
   lists key names and route features. `imagegen@codex` and `imagine@grok` use installed, signed-in

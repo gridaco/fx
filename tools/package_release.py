@@ -62,6 +62,7 @@ def clean_environment() -> dict[str, str]:
         "OPENROUTER_API_KEY",
         "FAL_KEY",
         "TRIPO_API_KEY",
+        "MESHY_API_KEY",
         "ELEVENLABS_API_KEY",
         "GRIDA_FX_BIN",
         "GRIDA_FX_INVOKER",

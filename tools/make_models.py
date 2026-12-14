@@ -85,6 +85,8 @@ CARDS: dict[str, tuple[str, str] | None] = {
     "tripo/p2@gg": ("three_d.model_generation.models", "tripo/p2"),
     "tripo/rig-v1.0@gg": ("three_d.rigging.models", "tripo/rig-v1.0"),
     "v1.0-20240301@tripo": ("three_d.rigging.models", "tripo/rig-v1.0"),
+    "latest@meshy": None,
+    "rig@meshy": None,
     "google/lyria-3-pro-preview@openrouter": ("audio.music.models", "google/lyria-3-pro"),
     "eleven_text_to_sound_v2@elevenlabs": (
         "audio.sound_effects.models",

@@ -528,6 +528,7 @@ def test_real_engine_lists_previews_removes_and_lists_again(
         "OPENROUTER_API_KEY",
         "FAL_KEY",
         "TRIPO_API_KEY",
+        "MESHY_API_KEY",
         "ELEVENLABS_API_KEY",
     ):
         monkeypatch.delenv(key, raising=False)

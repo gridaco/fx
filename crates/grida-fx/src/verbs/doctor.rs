@@ -953,6 +953,7 @@ mod tests {
                 "key       OPENROUTER_API_KEY missing",
                 "key       FAL_KEY present (environment)",
                 "key       TRIPO_API_KEY missing",
+                "key       MESHY_API_KEY missing",
                 "key       ELEVENLABS_API_KEY missing",
             ]
         );
@@ -1074,7 +1075,7 @@ mod tests {
             ]
         );
         // The built-in `key` lines are unchanged by a declaration.
-        assert_eq!(key_lines(&keys).len(), 6);
+        assert_eq!(key_lines(&keys).len(), 7);
         assert!(provider_lines(&Keys::none(), &Endpoints::default()).is_empty());
 
         let value = "fx-test-store-label";

@@ -12,7 +12,7 @@ const KEY = "made-up-native-key-28f3";
 const env: Record<string, string | undefined> = {
   GRIDA_FX_BIN: engine ?? "", GRIDA_FX_NETWORK: "off", GRIDA_FX_DISABLE_DOTENV: "1", ACME_NATIVE_KEY: KEY,
   GG_API_KEY: undefined, OPENAI_API_KEY: undefined, OPENROUTER_API_KEY: undefined,
-  FAL_KEY: undefined, TRIPO_API_KEY: undefined, ELEVENLABS_API_KEY: undefined,
+  FAL_KEY: undefined, TRIPO_API_KEY: undefined, MESHY_API_KEY: undefined, ELEVENLABS_API_KEY: undefined,
 };
 function project(): string {
   const fixture = join(repoRoot, "fixtures/native/typescript");

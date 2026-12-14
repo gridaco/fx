@@ -226,7 +226,7 @@ amount held for it ([providers.md §3](../../spec/providers.md#3-the-built-in-ro
 | `structured.generate` | `openai/gpt-5.6-sol@gg` ($0.02 – $0.60), `openai/gpt-6-astra@gg` ($0.05 – $1.50); also `openai/gpt-5.6-sol@openrouter` ($0.02 – $0.60), `openai/gpt-6-astra@openrouter` ($0.05 – $1.50) | `GG_API_KEY`, else `OPENROUTER_API_KEY` |
 | `agent.turn` | `openai/gpt-5.6-sol@gg` ($0.003 – $0.10), `openai/gpt-6-astra@gg` ($0.01 – $1.50); also `openai/gpt-5.6-sol@openrouter` ($0.003 – $0.10), `openai/gpt-6-astra@openrouter` ($0.01 – $1.50) | `GG_API_KEY`, else `OPENROUTER_API_KEY` |
 | `video.generate` | `alibaba/wan-3.0@gg` (per second, by `resolution`, at most 30 s: $0.05 – $0.20; from the prompt or a first frame, no last frame); also `google/gemini-omni-flash/v1.1/image-to-video@fal` (at most 10 s: $0.03 – $0.375) | `GG_API_KEY`, else `FAL_KEY` |
-| `mesh.generate`, `mesh.rig` | `tripo/p2@gg` ($1.20 – $2.50), `tripo/rig-v1.0@gg` ($0.25 – $0.50); also `P2-20260801@tripo` ($1.20 – $2.50), `v1.0-20240301@tripo` ($0.25 – $0.50) | `GG_API_KEY`, else `TRIPO_API_KEY` |
+| `mesh.generate`, `mesh.rig` | `tripo/p2@gg` ($1.20 – $2.50), `tripo/rig-v1.0@gg` ($0.25 – $0.50); also `P2-20260801@tripo` ($1.20 – $2.50), `v1.0-20240301@tripo` ($0.25 – $0.50), `latest@meshy` ($0.40 – $2.50), `rig@meshy` ($0.10 – $0.25) | `GG_API_KEY`, `TRIPO_API_KEY` or `MESHY_API_KEY` |
 | `music.generate` | `google/lyria-3-pro-preview@openrouter` ($0.05 – $0.50) | `OPENROUTER_API_KEY` |
 | `sound.generate`, `speech.generate` | `eleven_text_to_sound_v2@elevenlabs` ($0.001 – $0.10), `eleven_v3@elevenlabs` ($0.001 – $0.05) | `ELEVENLABS_API_KEY` |
 
@@ -282,7 +282,7 @@ for it, read back once GG has settled it; a charge that has not settled within a
 booked at the call's whole hold ([GG's adapter reference](../../crates/grida-fx-providers/src/gg/README.md)).
 
 **Your own provider keys.** Every other route takes its provider's key under its usual name:
-`OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `FAL_KEY`, `TRIPO_API_KEY` and `ELEVENLABS_API_KEY`. Sound,
+`OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `FAL_KEY`, `TRIPO_API_KEY`, `MESHY_API_KEY` and `ELEVENLABS_API_KEY`. Sound,
 speech and music have no GG route yet. `GG_BASE_URL`, `OPENAI_BASE_URL`,
 `OPENROUTER_BASE_URL`, `FAL_BASE_URL` and `ELEVENLABS_BASE_URL` point a provider at another
 address, such as a proxy. A key that is missing refuses only the calls that need it, before
@@ -355,6 +355,7 @@ key       OPENAI_API_KEY missing
 key       OPENROUTER_API_KEY missing
 key       FAL_KEY present (environment)
 key       TRIPO_API_KEY missing
+key       MESHY_API_KEY missing
 key       ELEVENLABS_API_KEY missing
 program   codex /usr/local/bin/codex (PATH, 0.160.1)
 program   grok not installed

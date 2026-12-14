@@ -38,6 +38,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "OPENROUTER_API_KEY",
         "FAL_KEY",
         "TRIPO_API_KEY",
+        "MESHY_API_KEY",
         "ELEVENLABS_API_KEY",
     ):
         monkeypatch.delenv(variable, raising=False)

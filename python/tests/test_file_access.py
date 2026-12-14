@@ -327,6 +327,7 @@ def test_real_engine_resolves_bytes_and_changed_source_without_import(
         "OPENROUTER_API_KEY",
         "FAL_KEY",
         "TRIPO_API_KEY",
+        "MESHY_API_KEY",
         "ELEVENLABS_API_KEY",
     ):
         monkeypatch.delenv(key, raising=False)
