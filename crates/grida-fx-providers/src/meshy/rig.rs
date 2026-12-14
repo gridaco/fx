@@ -12,6 +12,18 @@ const IDENTITY: Identity = Identity {
     behavior: "1",
 };
 const GLB: &str = "model/gltf-binary";
+const DEFAULT_SKELETON: &str = "mixamo";
+const BIPED_SKELETONS: &[&str] = &[
+    "meshyrig",
+    DEFAULT_SKELETON,
+    "ue5_mannequin",
+    "max_biped",
+    "unity_humanoid",
+    "maya_human_ik",
+    "blender_rigify_basic_human",
+    "cc5_hd_neutral_base",
+    "daz_genesis9",
+];
 
 pub(super) struct MeshyRig(pub(super) MeshyApi);
 
@@ -29,12 +41,13 @@ fn body(call: &CallRequest) -> Result<Value, String> {
     let skeleton = call.request["skeleton"].as_str();
     match rig_type {
         "biped" => {
-            params.insert(
-                "skeleton_template".into(),
-                json!(skeleton.unwrap_or("mixamo")),
-            );
+            let skeleton = skeleton.unwrap_or(DEFAULT_SKELETON);
+            if !BIPED_SKELETONS.contains(&skeleton) {
+                return Err("Unsupported Meshy skeleton".into());
+            }
+            params.insert("skeleton_template".into(), json!(skeleton));
         }
-        "quadruped" if skeleton.is_none() => {}
+        "quadruped" if skeleton.is_none() || skeleton == Some(DEFAULT_SKELETON) => {}
         "quadruped" => return Err("Meshy takes a skeleton only for biped rigs".into()),
         _ => return Err("Meshy rig_type must be biped or quadruped".into()),
     }

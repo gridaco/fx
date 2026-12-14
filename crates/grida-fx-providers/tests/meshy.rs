@@ -180,6 +180,45 @@ fn a_glb_is_rigged_without_a_separate_paid_check() {
 }
 
 #[test]
+fn a_quadruped_omits_the_schema_default_skeleton() {
+    let mut call = CallBuilder::new("mesh.rig", "rig@meshy");
+    let model = call.file("model/gltf-binary", GLB);
+    let call = call
+        .request(json!({"model": model, "rig_type": "quadruped", "skeleton": "mixamo"}))
+        .build();
+    let (adapter, transport) = adapter(
+        &call,
+        vec![post(
+            "rigging",
+            json!({"model_url": "data:model/gltf-binary;base64,Z2xURgIAAAA=",
+                "animation_type": "quadruped"}),
+            202,
+            json!({"id": "task-1"}),
+        )],
+        keys(),
+    );
+    let _ = accepted(block_on(adapter.submit(&call)));
+    transport.assert_done();
+}
+
+#[test]
+fn invalid_rig_skeletons_are_refused_before_submit() {
+    for (rig_type, skeleton) in [("biped", "not-a-skeleton"), ("quadruped", "meshyrig")] {
+        let mut call = CallBuilder::new("mesh.rig", "rig@meshy");
+        let model = call.file("model/gltf-binary", GLB);
+        let call = call
+            .request(json!({"model": model, "rig_type": rig_type, "skeleton": skeleton}))
+            .build();
+        let (adapter, transport) = adapter(&call, vec![], keys());
+        assert!(matches!(
+            block_on(adapter.submit(&call)).into_report().0,
+            Submitted::Refused { .. }
+        ));
+        transport.assert_done();
+    }
+}
+
+#[test]
 fn a_refunded_failure_does_not_download_or_resubmit() {
     let call = single_image();
     let (adapter, transport) = adapter(
