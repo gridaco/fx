@@ -111,7 +111,7 @@ describe.skipIf(binary === null || HOST_SKIP !== null)("file access against the 
       const options = { cwd: project, env: {
         GRIDA_FX_BIN: binary!, GRIDA_FX_NETWORK: "off", GRIDA_FX_DISABLE_DOTENV: "1",
         GG_API_KEY: undefined, OPENAI_API_KEY: undefined, OPENROUTER_API_KEY: undefined,
-        FAL_KEY: undefined, TRIPO_API_KEY: undefined, ELEVENLABS_API_KEY: undefined,
+        FAL_KEY: undefined, TRIPO_API_KEY: undefined, MESHY_API_KEY: undefined, ELEVENLABS_API_KEY: undefined,
       } };
       const result = await run("workflow.yaml", { ...options, maxUsd: 0 });
       expect(result.ok).toBe(true);

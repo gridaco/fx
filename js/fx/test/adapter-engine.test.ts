@@ -18,7 +18,7 @@ import { SLOW, testEngine } from "./support.js";
 const engine = testEngine();
 
 /** The keys of FX's built-in providers (spec/providers.md §1), kept out of the runs. */
-const KEYS = ["GG_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "FAL_KEY", "TRIPO_API_KEY", "ELEVENLABS_API_KEY"];
+const KEYS = ["GG_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "FAL_KEY", "TRIPO_API_KEY", "MESHY_API_KEY", "ELEVENLABS_API_KEY"];
 /** A made-up key for `acme`, which the run's records must never show. */
 const MADE_UP_KEY = "acme-made-up-key-3b9e";
 

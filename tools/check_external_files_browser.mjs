@@ -14,7 +14,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const engine = process.env.GRIDA_FX_BIN ?? resolve(root, "target/debug/grida-fx");
 if (!await Bun.file(engine).exists()) throw new Error("Build the native engine first: cargo build --bin grida-fx");
 const environment = { ...process.env, GRIDA_FX_NETWORK: "off", GRIDA_FX_DISABLE_DOTENV: "1" };
-for (const name of ["GG_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "FAL_KEY", "TRIPO_API_KEY", "ELEVENLABS_API_KEY"]) delete environment[name];
+for (const name of ["GG_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "FAL_KEY", "TRIPO_API_KEY", "MESHY_API_KEY", "ELEVENLABS_API_KEY"]) delete environment[name];
 const directory = mkdtempSync(resolve(tmpdir(), "fx-external-files-"));
 const fixture = externalFilesFixture(directory);
 const command = (args, target = fixture.run) => {

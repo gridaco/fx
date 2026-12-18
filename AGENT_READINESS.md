@@ -623,6 +623,11 @@ settlement, offline replay, provider diagnostics and uncertain-job retention.
 Existing multiview wire requests, adapter identity and omitted-port serialization
 remain compatible; no identity formula changes.
 
+Meshy also serves single-image and multiview `mesh.generate` and GLB `mesh.rig`
+through the same workflow capabilities in the CLI and both SDKs. Mocked exchanges in
+`crates/grida-fx-providers/tests/meshy.rs` cover submission, polling, downloads,
+missing credentials, and ambiguous submissions without a second create request.
+
 For AR-12 and AR-20, built-in Tripo mesh/rig and fal image/background-removal adapters accept
 provider-returned HTTPS result URLs with a DNS hostname, port 443, no userinfo and no fragment,
 without a vendor CDN catalog. The provider owns the result host; FX owns credential isolation,

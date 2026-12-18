@@ -82,6 +82,7 @@ grida fx run theme.yaml --live --max-usd "$APPROVED_USD" --deliver theme=theme.m
 
 Save this as `prop.yaml` and put your reference image beside it as `compass.png`.
 This Tripo route accepts a single image and needs `TRIPO_API_KEY` for a live run.
+To use Meshy instead, change the route to `latest@meshy` and set `MESHY_API_KEY`.
 
 ```yaml
 fx: workflow/v1

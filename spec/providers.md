@@ -13,9 +13,10 @@ Every provider FX sends requests to is **declared**: its credential (the variabl
 | `openrouter` | `OPENROUTER_API_KEY` | `authorization: Bearer <key>` | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | |
 | `fal` | `FAL_KEY` | `authorization: Key <key>` | `FAL_BASE_URL` (the run host) | `https://fal.run`; queue `https://queue.fal.run` | |
 | `tripo` | `TRIPO_API_KEY` | `authorization: Bearer <key>` | none | `https://openapi.tripo3d.ai/v3` | |
+| `meshy` | `MESHY_API_KEY` | `authorization: Bearer <key>` | none | `https://api.meshy.ai/openapi/v2` | |
 | `elevenlabs` | `ELEVENLABS_API_KEY` | `xi-api-key: <key>` | `ELEVENLABS_BASE_URL` | `https://api.elevenlabs.io/v1` | |
 
-- **Codex and Grok Build are runtimes, not declarations.** The `codex` and `grok` adapters work through a program the user installed, which brings its own sign-in and network (§2): FX reads no key or base URL for them. Their names and the six above are FX's providers.
+- **Codex and Grok Build are runtimes, not declarations.** The `codex` and `grok` adapters work through a program the user installed, which brings its own sign-in and network (§2): FX reads no key or base URL for them. Their names and the providers above are FX's providers.
 - **A project declares a provider** under `providers:` in the planning project's `fx.yaml` ([store.md](store.md)), by its name, the provider part of its routes (`<model>@acme`):
 
   ```yaml
@@ -64,7 +65,7 @@ Every provider FX sends requests to is **declared**: its credential (the variabl
   `.env`, or `GRIDA_FX_DISABLE_GRIDA_STORE=1` to skip the store. Set both to use only process
   environment keys. Each opt-out leaves the remaining sources in the same order. The same
   process settings apply through the CLI and SDKs.
-- **Only the declared variables are read:** the eleven of the built-in declarations, then each
+- **Only the declared variables are read:** the built-in declarations' variables, then each
   project declaration's key and base-URL variable. Base URLs use the process environment and
   `.env` in the same order.
 - **The `.env` file is optional**, and it is read for the declared names only. Lines that name other variables are skipped without reading their values. It is refused when it is a symlink or not a regular file (`.env must be a regular file`), cannot be read (`.env could not be read`), or is not UTF-8 (`.env must be valid UTF-8`). Blank lines and `#` comments are skipped.
@@ -142,6 +143,8 @@ FX registers the adapters below by capability, provider and contract `adapter` (
 | `fal` | `background.remove` | `fal-run-birefnet` | `1` | [fal](../crates/grida-fx-providers/src/fal/README.md) |
 | `tripo` | `mesh.generate` | `tripo-multiview` | `1` | [Tripo](../crates/grida-fx-providers/src/tripo/README.md) |
 | `tripo` | `mesh.rig` | `tripo-rig` | `1` | [Tripo](../crates/grida-fx-providers/src/tripo/README.md) |
+| `meshy` | `mesh.generate` | `meshy-mesh` | `1` | [Meshy](../crates/grida-fx-providers/src/meshy/README.md) |
+| `meshy` | `mesh.rig` | `meshy-rig` | `1` | [Meshy](../crates/grida-fx-providers/src/meshy/README.md) |
 | `elevenlabs` | `sound.generate` | `elevenlabs-sound-effect` | `1` | [ElevenLabs](../crates/grida-fx-providers/src/elevenlabs/README.md) |
 | `elevenlabs` | `speech.generate` | `elevenlabs-speech` | `1` | [ElevenLabs](../crates/grida-fx-providers/src/elevenlabs/README.md) |
 | `codex` | `image.generate` | `fx-codex-image-v1` | `"2"` | [Codex](../crates/grida-fx-providers/src/codex/README.md) |
@@ -195,7 +198,7 @@ estimate endpoint is required. Other providers and capabilities retain the proje
 
 FX ships a default route table, embedded in `grida-fx`. It is the first table of the catalog ([identity.md](identity.md) §7): a project's `route_tables` override its entries, and any `--routes` file leaves it out.
 
-- It holds 29 routes over 10 capabilities. Every route MUST be served by an adapter of §2, and every capability is defined in [capabilities.md](capabilities.md).
+- It holds 31 routes over 10 capabilities. Every route MUST be served by an adapter of §2, and every capability is defined in [capabilities.md](capabilities.md).
 - **Prices are planning allowances** in US dollars, not provider quotes. What a call costs is settled from what the provider reports, or else from the whole hold ([adapters.md](adapters.md) §5). The video routes are priced per second, in tiers by `resolution`.
 - **The Codex routes, `imagegen@codex` for `image.generate` and for `image.edit`, are free:** $0 to $0, untiered. They run on the user's own Codex plan, which FX neither sees nor bills ([Codex](../crates/grida-fx-providers/src/codex/README.md)). Their adapter bills the user's plan ([adapters.md](adapters.md) §5), so a live run whose calls are all on them needs no ceiling. They declare `image_input`, `flexible_size`, `alpha`, `auto_background`, `opaque_background` and `png_output`, and the `image.generate` route also `text_to_image`: the controls their adapter honours, so no exact size and no mask. Both take at most 5 input pictures.
 - **The Grok Build routes, `imagine@grok` for `image.generate` and for `image.edit`, are free:** $0 to $0, untiered. They run on the user's own Grok subscription, which FX neither sees nor bills ([Grok Build](../crates/grida-fx-providers/src/grok/README.md)). Their adapter bills the user's plan ([adapters.md](adapters.md) §5), so a live run whose calls are all on them, or on them and the Codex routes, needs no ceiling. They declare `image_input`, `flexible_size`, `auto_background`, `opaque_background` and `png_output` (Grok Build draws JPEG; the answer is the same pixels as a PNG), and the `image.generate` route also `text_to_image`: so no transparency, no exact size and no mask. Both take at most 3 input pictures.

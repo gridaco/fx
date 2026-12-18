@@ -394,6 +394,31 @@ steps:
 ";
 
 #[test]
+fn a_quadruped_rig_workflow_inherits_the_builtin_skeleton_default() {
+    let mut project = Project::new();
+    project
+        .routes
+        .push_str("  - { capability: mesh.rig, route: rig@acme, price: { usd: 0.01 } }\n");
+    project.file("model.glb", b"glTF\x02\0\0\0");
+    let expansion = project.expand(
+        "\
+fx: workflow/v1
+id: case
+title: Quadruped rig
+steps:
+  rig:
+    uses: fx/mesh.rig@1
+    route: rig@acme
+    with: { model: ./model.glb, rig_type: quadruped }
+",
+    );
+    assert!(expansion.problems.is_empty(), "{:?}", problems(&expansion));
+    let rig = get(&expansion, "rig#1");
+    assert_eq!(rig.with["rig_type"], Val::Str("quadruped".into()));
+    assert_eq!(rig.with["skeleton"], Val::Str("mixamo".into()));
+}
+
+#[test]
 fn identity_of_a_builtin_step() {
     let project = Project::new();
     let expansion = project.expand(BUILTIN_STEP);

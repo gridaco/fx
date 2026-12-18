@@ -218,6 +218,18 @@ fn expected_routes() -> Vec<Expected> {
             ("0.25", "0.5"),
         ),
         expected(
+            "mesh.generate",
+            "latest@meshy",
+            json!({"adapter": "meshy-mesh", "adapter_behavior": 1}),
+            ("0.4", "2.5"),
+        ),
+        expected(
+            "mesh.rig",
+            "rig@meshy",
+            json!({"adapter": "meshy-rig", "adapter_behavior": 1}),
+            ("0.1", "0.25"),
+        ),
+        expected(
             "music.generate",
             "google/lyria-3-pro-preview@openrouter",
             json!({"adapter": "openrouter-music", "adapter_behavior": 1}),
@@ -360,13 +372,13 @@ fn written_rows(families: bool) -> Vec<Written> {
 }
 
 #[test]
-fn the_table_holds_29_routes_over_10_capabilities() {
+fn the_table_holds_31_routes_over_10_capabilities() {
     let table = table();
-    assert_eq!(table.entries.len(), 29);
+    assert_eq!(table.entries.len(), 31);
     let capabilities: BTreeSet<&str> = table.entries.keys().map(|(c, _)| c.as_str()).collect();
     assert_eq!(capabilities.len(), 10);
     assert!(
-        read_spec("providers.md").contains("It holds 29 routes over 10 capabilities."),
+        read_spec("providers.md").contains("It holds 31 routes over 10 capabilities."),
         "spec/providers.md §3 states the table's size"
     );
 }
@@ -421,7 +433,7 @@ fn every_fingerprint_input_is_as_written_down() {
 /// Every built-in route's fingerprint, as literal digests, in the table's order: what every cache
 /// key a built-in route serves is made from. Filling in a contract (spec/identity.md §7) moved
 /// none of them, and nothing else may.
-const FINGERPRINTS: [(&str, &str, &str); 29] = [
+const FINGERPRINTS: [(&str, &str, &str); 31] = [
     (
         "agent.turn",
         "openai/gpt-5.6-sol@gg",
@@ -521,6 +533,16 @@ const FINGERPRINTS: [(&str, &str, &str); 29] = [
         "mesh.rig",
         "v1.0-20240301@tripo",
         "4d81220039a7c3b2a13514b85643763d5c5b951258a98fe46e4f80d62fb8f602",
+    ),
+    (
+        "mesh.generate",
+        "latest@meshy",
+        "401947e9dfc0535e56af2dacaf6a19bb27bcf297b0b8766c90e38c238fba064e",
+    ),
+    (
+        "mesh.rig",
+        "rig@meshy",
+        "9f665010ab8b5f93dc9004810841616a937a328af054f46f40ff6ec6c406e8ef",
     ),
     (
         "music.generate",

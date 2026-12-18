@@ -658,6 +658,7 @@ def test_real_engine_named_collision_resume_and_pinned_loading(
         "OPENROUTER_API_KEY",
         "FAL_KEY",
         "TRIPO_API_KEY",
+        "MESHY_API_KEY",
         "ELEVENLABS_API_KEY",
     ):
         monkeypatch.delenv(key, raising=False)
@@ -703,6 +704,7 @@ def test_real_engine_observation_cancellation_leaves_workflow_running_and_follow
         "OPENROUTER_API_KEY",
         "FAL_KEY",
         "TRIPO_API_KEY",
+        "MESHY_API_KEY",
         "ELEVENLABS_API_KEY",
     ):
         monkeypatch.delenv(key, raising=False)

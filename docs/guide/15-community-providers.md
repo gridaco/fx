@@ -1,7 +1,7 @@
 # Community providers
 
 A **community provider** is a provider your project declares in `fx.yaml`, not one FX ships. FX
-ships Grida Gateway, OpenAI, OpenRouter, fal, Tripo and ElevenLabs, and the Codex and Grok Build
+ships Grida Gateway, OpenAI, OpenRouter, fal, Tripo, Meshy and ElevenLabs, and the Codex and Grok Build
 runtimes ([AI providers](13-providers.md)). Any other provider (a vendor FX does not know, a
 company's own gateway, a model server on your machine) becomes one of yours: you declare it, give
 it routes, and either name the wire it speaks or write its adapter in Python or TypeScript. FX

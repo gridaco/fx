@@ -59,6 +59,7 @@ def main() -> None:
         "OPENROUTER_API_KEY",
         "FAL_KEY",
         "TRIPO_API_KEY",
+        "MESHY_API_KEY",
         "ELEVENLABS_API_KEY",
         "OPENAI_BASE_URL",
         "OPENROUTER_BASE_URL",

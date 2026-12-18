@@ -173,8 +173,8 @@ def test_contracts_are_completed_from_the_built_in_adapters() -> None:
     }
     assert complete("image.edit", "fal", {"adapter": ["fal-image"]}) == {"adapter": ["fal-image"]}
     # Every built-in route already names both, so its fingerprint does not move.
-    assert len(digest.BUILT_IN_ADAPTERS) == 32
-    assert sum(default for _, default in digest.BUILT_IN_ADAPTERS.values()) == 26
+    assert len(digest.BUILT_IN_ADAPTERS) == 34
+    assert sum(default for _, default in digest.BUILT_IN_ADAPTERS.values()) == 28
     filled = digest.route_fingerprint("image.generate", "img-a@gg", gg_image)
     assert filled == "7f6238d4aa013ab3e87587914c9ee915b141d33a2432a8ff1f3a361874901b95"
 
@@ -1463,7 +1463,7 @@ def test_check_spec_routes_agree_with_the_built_in_adapters(
 ) -> None:
     check_spec, _ = adapters
     assert _check_routes(check_spec) == 0, capsys.readouterr().out
-    assert "32 built-in adapters, 2 family adapters and their references" in (
+    assert "34 built-in adapters, 2 family adapters and their references" in (
         capsys.readouterr().out
     )
 

@@ -35,6 +35,7 @@ KEYS = (
     "OPENROUTER_API_KEY",
     "FAL_KEY",
     "TRIPO_API_KEY",
+    "MESHY_API_KEY",
     "ELEVENLABS_API_KEY",
 )
 #: A made-up key for ``acme``, which the run's reasons must never show.

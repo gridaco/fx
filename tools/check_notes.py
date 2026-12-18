@@ -48,6 +48,7 @@ def prepare(output: Path, command: Path) -> dict:
         "OPENROUTER_API_KEY",
         "FAL_KEY",
         "TRIPO_API_KEY",
+        "MESHY_API_KEY",
         "ELEVENLABS_API_KEY",
     ):
         environment.pop(name, None)

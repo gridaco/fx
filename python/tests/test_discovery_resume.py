@@ -71,6 +71,7 @@ def test_sdk_resumes_discovered_model_after_metadata_cache_removal(
             "OPENROUTER_API_KEY",
             "FAL_KEY",
             "TRIPO_API_KEY",
+            "MESHY_API_KEY",
             "ELEVENLABS_API_KEY",
             "HTTP_PROXY",
             "HTTPS_PROXY",
