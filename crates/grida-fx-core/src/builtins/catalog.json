@@ -172,6 +172,43 @@
    "body": "capability"
   },
   {
+   "uses": "fx/text.generate@1",
+   "name": "text.generate",
+   "major": 1,
+   "version": 1,
+   "description": "Generate one plain-text response from a prompt.",
+   "inputs": {},
+   "params": {
+    "prompt": {
+     "type": "string",
+     "x-fx-template": true
+    },
+    "system": {
+     "type": "string",
+     "x-fx-template": true,
+     "x-fx-optional": true
+    },
+    "vars": {
+     "type": "object",
+     "default": {}
+    },
+    "provider_options": {
+     "type": "object",
+     "x-fx-optional": true
+    }
+   },
+   "outputs": {
+    "text": "text/plain"
+   },
+   "judge": false,
+   "capability": "text.generate",
+   "calls": {},
+   "resources": [],
+   "tools": [],
+   "retry": "service",
+   "body": "capability"
+  },
+  {
    "uses": "fx/structured.generate@1",
    "name": "structured.generate",
    "major": 1,

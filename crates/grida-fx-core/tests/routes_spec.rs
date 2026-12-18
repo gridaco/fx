@@ -573,10 +573,10 @@ fn a_declared_family_completes_its_provider_s_contracts_in_every_table() {
 #[test]
 fn the_built_in_catalog() {
     let all = builtins();
-    assert_eq!(all.len(), 40);
+    assert_eq!(all.len(), 41);
     let count = |word: &str| all.iter().filter(|b| b.spec.kind_word() == word).count();
-    assert_eq!((count("paid"), count("judge"), count("free")), (13, 5, 22));
-    assert_eq!(all.iter().filter(|b| b.spec.paid()).count(), 15);
+    assert_eq!((count("paid"), count("judge"), count("free")), (14, 5, 22));
+    assert_eq!(all.iter().filter(|b| b.spec.paid()).count(), 16);
     for b in all {
         assert_eq!(b.uses, format!("fx/{}@{}", b.name, b.major));
         assert_eq!(b.identity(), format!("{}.1", b.uses));

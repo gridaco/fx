@@ -22,8 +22,8 @@
 //!   object`).
 //!
 //! Standard request constraints include the source choice for mesh generation and the
-//! generation format for images. The adapter checks provider-specific values and the contents of
-//! `provider_options` ([`crate::wire::provider_options`]; spec/adapters.md §8).
+//! generation format for images and the prompt for text. The adapter checks provider-specific
+//! values and the contents of `provider_options` ([`crate::wire::provider_options`]; spec/adapters.md §8).
 
 use grida_fx_core::image_format::ImageFormat;
 use serde_json::Value;
@@ -342,6 +342,17 @@ pub const CAPABILITIES: &[Capability] = &[
         files: &[],
     },
     Capability {
+        name: "text.generate",
+        shape: Shape::Request,
+        members: &[
+            req("prompt", Text),
+            opt("system", Text),
+            opt("provider_options", Object),
+        ],
+        features: &[],
+        files: &[("text", "text/plain")],
+    },
+    Capability {
         name: "video.generate",
         shape: Shape::LongJob,
         members: &[
@@ -405,6 +416,11 @@ pub fn check_request(capability_name: &str, request: &Value) -> Result<(), Strin
             return Err("mesh.generate needs exactly one of image or views".into());
         }
     }
+    if capability_name == "text.generate"
+        && members["prompt"].as_str().unwrap_or("").trim().is_empty()
+    {
+        return Err("text.generate needs a nonblank prompt".into());
+    }
     if capability_name == "image.generate" && image_output_format(request)? != ImageFormat::Png {
         for name in ["size", "background"] {
             if members
@@ -424,6 +440,21 @@ pub fn check_request(capability_name: &str, request: &Value) -> Result<(), Strin
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn text_generation_needs_a_nonblank_prompt() {
+        assert_eq!(
+            check_request("text.generate", &json!({"prompt": " \t\n"})),
+            Err("text.generate needs a nonblank prompt".into())
+        );
+        assert_eq!(
+            check_request(
+                "text.generate",
+                &json!({"prompt": " Write a caption. ", "system": " "})
+            ),
+            Ok(())
+        );
+    }
 
     #[test]
     fn the_table_is_sorted_and_unique() {

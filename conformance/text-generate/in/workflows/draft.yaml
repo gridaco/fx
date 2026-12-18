@@ -1,0 +1,13 @@
+fx: workflow/v1
+id: draft
+title: Draft one sentence
+inputs:
+  subject: { type: string, default: lantern }
+steps:
+  draft:
+    uses: fx/text.generate@1
+    with:
+      prompt: "Write one sentence about a ${{ inputs.subject }}."
+      system: Use plain text.
+outputs:
+  draft: ${{ steps.draft.outputs.text }}

@@ -12,6 +12,10 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 ## [Unreleased]
 
+### Added
+
+- Use `fx/text.generate@1` with a project adapter or a stand-in to save a plain-text response as a named UTF-8 workflow output.
+
 ## [0.15.0] - 2026-12-11
 
 ### Added

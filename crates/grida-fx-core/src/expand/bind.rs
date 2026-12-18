@@ -812,7 +812,7 @@ mod tests {
     #[test]
     fn the_vocabulary_is_spec_capabilities_md() {
         let spec = spec_features();
-        assert_eq!(spec.len(), 12, "{spec:?}");
+        assert_eq!(spec.len(), 13, "{spec:?}");
         assert_eq!(vocabulary().capabilities, spec);
         assert_eq!(capability_features("vision.review"), None);
         assert_eq!(capability_features("music.generate"), Some(&[][..]));

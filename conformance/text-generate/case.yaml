@@ -1,0 +1,23 @@
+# Plan the same text workflow and deliver verified UTF-8 from both a stand-in and a local adapter.
+steps:
+- argv: [plan, draft, --check]
+  mentions:
+  - "1 steps   1 provider calls   $0.00"
+  - "estimate  $0.00"
+- argv: [doctor, draft]
+  mentions:
+  - "uses      text.generate text-a@acme servable (1 step)"
+- argv: [run, draft, --run, runs/draft, --no-view, --stand-in, "stand_in.py#answer", --deliver, draft=draft.txt]
+  mentions:
+  - "result    ok   booked $0.00"
+  - "delivered draft.txt"
+  absent:
+  - .fx/cache/calls
+- read: draft.txt
+  save: draft.txt
+- argv: [run, draft, --run, runs/acme, --no-view, --live, --max-usd, "0", --deliver, draft=acme.txt]
+  mentions:
+  - "result    ok   booked $0.00"
+  - "delivered acme.txt"
+- read: acme.txt
+  save: acme.txt

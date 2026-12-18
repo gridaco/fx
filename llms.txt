@@ -124,10 +124,13 @@ the [workflow reference](https://github.com/gridaco/fx/blob/main/docs/guide/02-w
 `grida fx nodes TYPE` gives the built-in type's settings, output ports and shipped routes. For
 example, `fx/image.generate@1` takes `prompt` and can take `size`, `background` and `references` on
 compatible routes. Its output is `image`. Use `fx/image.edit@1` for edits,
-`fx/structured.generate@1` for a JSON Schema answer, and local nodes such as `fx/image.resize@1`,
+`fx/text.generate@1` for a UTF-8 text file, `fx/structured.generate@1` for a JSON Schema answer,
+and local nodes such as `fx/image.resize@1`,
 `fx/image.check_alpha@1` and `fx/package@1` for processing, judging and packaging. The catalog
 includes planned types. Check the
 [node guide](https://github.com/gridaco/fx/blob/main/docs/guide/03-nodes.md) for execution support.
+The [text workflow](https://github.com/gridaco/fx/blob/main/docs/guide/03-nodes.md#generate-a-text-file)
+shows how to generate and deliver a text file with a stand-in.
 
 Use `fx/image.generate@2` with `output_format: svg` or `output_format: gif` on a route that
 supports the format. Read the requested file at `steps.draw.outputs.image`. SVG generation

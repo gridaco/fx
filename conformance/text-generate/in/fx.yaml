@@ -1,0 +1,8 @@
+fx: project/v1
+route_tables: [routes.yaml]
+routes:
+  text.generate: text-a@acme
+providers:
+  acme:
+    base_url: { default: "https://api.acme.test/v1" }
+    adapter: adapters/acme.py#acme
