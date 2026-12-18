@@ -37,6 +37,7 @@ def test_the_sdk_imports() -> None:
         "NotReceived",
         "Output",
         "Plan",
+        "PlanProblem",
         "PlanRefused",
         "PortSpec",
         "Refused",

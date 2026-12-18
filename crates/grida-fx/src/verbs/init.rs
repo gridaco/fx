@@ -12,7 +12,7 @@ use grida_fx_core::docs::project::Project;
 use grida_fx_core::docs::workflow::load_workflow;
 use grida_fx_core::{ENGINE_VERSION, Error, ErrorKind};
 use grida_fx_providers::transport::http::{HttpConfig, HttpTransport};
-use grida_fx_providers::transport::{Body, HttpRequest, Lane, Method, Transport};
+use grida_fx_providers::transport::{HttpRequest, Lane, Method, Transport};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
@@ -1223,16 +1223,10 @@ fn ensure_download_allowed() -> Result<(), Error> {
 fn download(url: &str, github: bool) -> Result<Vec<u8>, Error> {
     ensure_download_allowed()?;
     let transport = HttpTransport::new(HttpConfig::default()).map_err(Error::internal)?;
-    let request = HttpRequest {
-        method: Method::Get,
-        url: url.to_string(),
-        headers: vec![("accept".into(), "application/gzip, */*".into())],
-        credential: None,
-        body: Body::Empty,
-        timeout: DOWNLOAD_TIMEOUT,
-        max_response_bytes: MAX_DOWNLOAD,
-        lane: Lane::Download,
-    };
+    let request = HttpRequest::new(Method::Get, url, Lane::Download)
+        .header("accept", "application/gzip, */*")
+        .timeout(DOWNLOAD_TIMEOUT)
+        .max_response_bytes(MAX_DOWNLOAD);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

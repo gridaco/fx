@@ -10,6 +10,7 @@ The reference for FX's adapters on `openrouter`, under the adapter contract, [sp
 | `structured.generate` | `openrouter-structured` | `1` |
 | `agent.turn` | `openrouter-tool-loop` | `1` |
 | `music.generate` | `openrouter-music` | `1` |
+| `video.generate` | `openrouter-video` | `1` |
 
 - **Capabilities:**
   - `image.generate` and `image.edit` on any model (`POST {base}/images`). Contract `adapter`: `openrouter-image`, behaviour `"1"`, the string: the default of both capabilities, which serves a route whose contract names no adapter ([providers.md](../../../../spec/providers.md) §2).
@@ -18,6 +19,7 @@ The reference for FX's adapters on `openrouter`, under the adapter contract, [sp
   - `structured.generate` (`POST {base}/chat/completions`, a strict `json_schema` response format). Contract `adapter`: `openrouter-structured`, behaviour `1`.
   - `agent.turn` (`POST {base}/chat/completions`, strict function tools). Contract `adapter`: `openrouter-tool-loop`, behaviour `1`.
   - `music.generate` (`POST {base}/chat/completions`, `stream: true`, audio `mp3`). Contract `adapter`: `openrouter-music`, behaviour `1`.
+  - `video.generate` on a route naming the text-to-video contract `openrouter-video`, behaviour `1`.
 - **Credential:** `authorization: Bearer <OPENROUTER_API_KEY>`.
 - **Request bodies:** pictures go inline as data URLs. A request body over 200 MiB is refused before sending.
 - **Limits:**
@@ -28,6 +30,7 @@ The reference for FX's adapters on `openrouter`, under the adapter contract, [sp
   | Structured | 900 s for `openai/gpt-6-astra`, else 1800 s | 16 MiB |
   | Agent turns | 600 s | 16 MiB |
   | Music | 900 s | 128 MiB |
+  | Video | 60 s per exchange, 300 s per collection | 1 MiB JSON, 512 MiB MP4 |
 
 - **Provider options** ([adapters.md](../../../../spec/adapters.md) §8): the parameters of `provider_options.openrouter` are added at the end of each body, after FX's members, and are refused, as the first of the values below, when they set a member FX owns:
   - images on any model: `model`, `prompt`, `input_references`, `n`, `response_format` and `stream`;
@@ -37,7 +40,7 @@ The reference for FX's adapters on `openrouter`, under the adapter contract, [sp
   - agent turns: `model`, `messages`, `tools`, `tool_choice`, `provider`, `reasoning`, `max_tokens`, `stream`, `n` and `response_format`; the engine's agent loop sends a turn none, so an agent run's turns take only the route's;
   - music: `model`, `messages`, `modalities`, `audio`, `stream` and `n`.
 
-  OpenRouter's own routing is `provider`, which FX sets for structured output and agent turns from the contract's `request_policy` (below), and for GPT Image itself: provider options cannot add to it there. Images on any model and music send no `provider`, so their options may give one.
+  OpenRouter's own routing is `provider`, which FX sets for structured output and agent turns from the contract's `request_policy` (below), and for GPT Image itself: provider options cannot add to it there. Images on any model and music send no `provider`, so their options may give one. The text-to-video contract accepts no provider options.
 - **Route contract policy.** The structured and agent contracts take only `adapter`, `adapter_behavior`, `request_policy`, `provider_options` and (structured only) `pictures`; another member is refused as `<route> is not a <capability> route this adapter serves: the contract takes no member <m>`, and so is a bad value, with its sentence after the colon. `request_policy` (optional) gives:
   - `provider`: `require_parameters` must be true, and is the default (`request_policy.provider.require_parameters must be true`); `only` is a non-empty list of distinct provider slugs (`request_policy.provider.only is a non-empty list of distinct provider slugs`); `allow_fallbacks` is a boolean (`request_policy.provider.allow_fallbacks is true or false`);
   - `reasoning.effort`: `request_policy.reasoning.effort is one of none, minimal, low, medium, high, xhigh, max`;
@@ -96,3 +99,30 @@ The reference for FX's adapters on `openrouter`, under the adapter contract, [sp
   - **4xx other than 408 and 429, with an OpenRouter error envelope (`{"error": {...}}`):** `Failed { cost: Some(0), retryable: false }`. OpenRouter documents that an error status generates nothing and is not charged. Without an envelope, the cost is `None`.
   - **503 with an error envelope:** `NotReceived`. No provider meets the routing requirements yet. Without an envelope, a 503 follows [adapters.md](../../../../spec/adapters.md) §3.3.
 - **Reasons:** the labels are `OpenRouter image generation`, `OpenRouter structured generation`, `OpenRouter tool loop` and `OpenRouter music generation`. HTTP errors report a structured diagnostic with the observed status and eligible request ID, a selected code or field from the error envelope, and a fixed summary when its message can be safely categorized. The common extractor reads a nested error in `error.metadata.raw` and recognizes a typed error in `error.metadata.error_type`. The diagnostic also says when detail is unavailable, unreadable or withheld. Transport failures report a transport kind. These fields supplement the original receipt and billing classification.
+
+## Text-to-video
+
+The `openrouter-video` contract sends one `POST {base}/videos` with the exact route model, nonblank
+prompt of at most 8192 UTF-8 bytes, whole-second duration, resolution and aspect ratio. Its `video_defaults` fill omitted or null
+settings. These routes accept text prompts and the documented standard controls. FX refuses
+reference frames and `provider_options.openrouter` for this contract. The pinned Models facts
+cover the binding rates and the duration envelopes. [OpenRouter's Veo 3.1 reference](https://openrouter.ai/google/veo-3.1?view=api)
+specifies its discrete durations of 4, 6 and 8 seconds.
+
+The adapter retains only the returned job ID. A successful submission without a valid ID, a
+transport failure after sending, and HTTP 3xx, 408 and 5xx are uncertain. An HTTP 429 is
+`NotReceived` and carries a valid retry delay. Other 4xx replies fail without retry and report
+zero cost only with an OpenRouter error envelope, as above. FX owns all submission retries.
+Video HTTP diagnostics report the status and exchange phase. The worker does not quote provider
+headers or error text, which may contain values held only by the host.
+
+Collection reads `GET {base}/videos/<id>` and checks the returned job ID. Pending or in-progress
+jobs and transient status reads poll the same job. A failed or cancelled job is `Ended`, an
+expired job is `Unavailable`. A completed job's `usage` supplies the charge. FX reads the video
+once from `GET {base}/videos/<id>/content?index=0` with the API credential, as this is the provider's
+proxied content endpoint. Both URLs are constructed from the admitted API base and a checked ID.
+FX verifies the MP4's duration, short-side resolution and portrait, landscape or square geometry
+against the effective request and derives clip facts from its
+bytes. A failed content fetch or verification keeps the accepted job collectible at its known
+charge. [Submit API](https://openrouter.ai/docs/api/api-reference/video-generation/create-videos) ·
+[Content API](https://openrouter.ai/docs/api/api-reference/video-generation/list-videos-content)

@@ -611,6 +611,21 @@
           },
           "message": {
             "type": "string"
+          },
+          "diagnostic": {
+            "description": "The member refused by binding-specific validation.",
+            "type": "object",
+            "required": ["source", "phase", "code", "field"],
+            "additionalProperties": false,
+            "properties": {
+              "source": { "const": "engine" },
+              "phase": { "const": "validate" },
+              "code": { "const": "invalid_input" },
+              "field": { "enum": ["prompt", "duration", "resolution", "aspect_ratio", "first_frame", "last_frame", "provider_options"] },
+              "detail": { "const": "unavailable" },
+              "redacted": { "const": false },
+              "truncated": { "const": false }
+            }
           }
         }
       }

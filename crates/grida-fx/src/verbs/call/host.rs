@@ -716,7 +716,7 @@ fn checked_socket_path(cwd: &Path, path: &Path) -> Result<PathBuf, Error> {
     Ok(path.to_owned())
 }
 
-fn authority_digest(authority: &str) -> Result<String, Error> {
+pub(crate) fn authority_digest(authority: &str) -> Result<String, Error> {
     if authority.is_empty()
         || authority.len() > 128
         || !authority

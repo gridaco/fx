@@ -53,6 +53,19 @@ grida fx call video.generate --route alibaba/wan-3.0@gg \
 
 To animate an existing illustration, see the [image-to-video example](../../examples/movie-sprite/README.md).
 
+For OpenRouter text-to-video, choose an exact route and preview its cost. This
+three-second Gemini Omni 1.2 Flash request uses the route's default resolution
+and aspect ratio.
+
+```sh
+grida fx call video.generate --route google/gemini-omni-1.2-flash@openrouter \
+  --prompt 'A brass compass needle settles on north' --duration 3 --dry-run
+```
+
+FX checks declared video options before showing a forecast. A one-second request
+on this route reports the supported range of 3 to 15 seconds. List installed
+video routes with `grida fx nodes video.generate`.
+
 ## Generate music for a scene
 
 Save this as `theme.yaml`. Here the provider is OpenRouter and the output is audio.

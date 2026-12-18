@@ -27,6 +27,7 @@ use grida_fx_core::plan::{Estimate, output::forecast_document};
 use grida_fx_core::project::{
     GenerationCall, GenerationCapability, PlanRequest, Planner, make_call_planner,
 };
+use grida_fx_core::routes::VideoInputError;
 use grida_fx_core::val::Val;
 use grida_fx_runtime::engine::Engine;
 use grida_fx_runtime::folder::{new_folder, output_files, same_file};
@@ -242,6 +243,14 @@ fn run_prepared(
         .ordered()
         .find_map(|instance| instance.routes.get(&args.capability))
         .map(|route| route.id());
+    if let Some(error) = plan
+        .problems
+        .iter()
+        .find_map(|problem| problem.video_input.as_ref())
+    {
+        report.invalid_video_input(error);
+        return Ok(1);
+    }
     report.forecast = Some(plan.estimate());
     report.ceiling = plan.ceiling;
     if let Some(message) = runner::refused(&plan, engine.live, &engine.adapters.plan_providers()) {
@@ -465,6 +474,16 @@ struct Report {
 }
 
 impl Report {
+    fn invalid_video_input(&mut self, error: &VideoInputError) {
+        let message = error.to_string();
+        self.failure(
+            "refused",
+            Some("invalid_input"),
+            &message,
+            json!(error.diagnostic()),
+        );
+    }
+
     fn failure(
         &mut self,
         status: &'static str,

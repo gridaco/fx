@@ -203,6 +203,7 @@ fn every_event() -> Vec<Event> {
         Event::Problem {
             where_: "steps.a".into(),
             message: "never ran: it waits on b#1".into(),
+            diagnostic: None,
         },
         Event::RunFinished {
             ok: false,
@@ -287,6 +288,7 @@ fn a_line_is_the_canonical_event_and_a_line_feed() {
     log.emit(&Event::Problem {
         where_: "steps.é".into(),
         message: "line\nbreak \"quoted\"".into(),
+        diagnostic: None,
     })
     .unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
@@ -636,6 +638,7 @@ fn a_resumed_log_appends() {
     let problem = Event::Problem {
         where_: "w".into(),
         message: "m".into(),
+        diagnostic: None,
     };
     EventLog::open(&path, "1111111111111111", PLAN)
         .unwrap()
@@ -761,6 +764,7 @@ fn a_torn_tail_is_cut_from_the_file() {
         .emit(&Event::Problem {
             where_: "w".into(),
             message: "m".into(),
+            diagnostic: None,
         })
         .unwrap();
     let events = read_events(&path).unwrap();

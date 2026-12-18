@@ -1,12 +1,12 @@
-//! OpenRouter: images (on any model, and on GPT Image), structured output, agent turns and music,
-//! all synchronous (src/openrouter/README.md; spec/capabilities.md).
+//! OpenRouter: images, structured output, agent turns, music, and video jobs
+//! (src/openrouter/README.md; spec/capabilities.md).
 //!
 //! Credential `authorization: Bearer <OPENROUTER_API_KEY>`; base `OPENROUTER_BASE_URL`, default
-//! `https://openrouter.ai/api/v1`. Every request is one JSON body (pictures as data URLs); no
-//! downloads, no multipart, no long jobs. Costs come from `usage` ([`usage_cost`]: `usage.cost`,
-//! plus the upstream inference on the user's own provider key), the last SSE `usage` for music.
-//! Status classes, shared by the five adapters, are src/openrouter/README.md's table, implemented
-//! once in [`classify`]; so are the contract check
+//! `https://openrouter.ai/api/v1`. Requests with a body use JSON (pictures as data URLs).
+//! Costs come from `usage` ([`usage_cost`]: `usage.cost`, plus the upstream inference on the
+//! user's own provider key), the last SSE `usage` for music and the completed status for video.
+//! Synchronous status classes are src/openrouter/README.md's table, implemented once in
+//! [`classify`]; shared helpers also cover the contract check
 //! (`serves`, `not_served`: the engine's, [`crate::checks`], made again for a direct caller), the
 //! request-body cap ([`crate::wire::body_exceeds`]) and request ids
 //! in reasons (`with_request_id`).
@@ -16,6 +16,7 @@ pub mod generic_image;
 pub mod image;
 pub mod music;
 pub mod structured;
+pub mod video;
 
 use crate::adapter::{Adapter, CallRequest, Sent};
 use crate::keys::KeyName;
@@ -182,8 +183,7 @@ pub(crate) use crate::checks::serves;
 /// The reason with ` (request <id>)` when the response carries a safe request id.
 pub(crate) use crate::wire::with_request_id;
 
-/// Registers the five adapters on provider `openrouter`: for images, the generic one as the
-/// default and GPT Image's for a route that names it (spec/providers.md §2).
+/// Registers the OpenRouter adapters (spec/providers.md §2).
 pub fn register(adapters: &mut Adapters, setup: &Setup) {
     let client = client(setup);
     let generic = Arc::new(generic_image::OpenRouterGenericImages::new(client.clone()));
@@ -215,7 +215,15 @@ pub fn register(adapters: &mut Adapters, setup: &Setup) {
     adapters.register(
         "music.generate",
         "openrouter",
-        Adapter::Request(Arc::new(music::OpenRouterMusic::new(client))),
+        Adapter::Request(Arc::new(music::OpenRouterMusic::new(client.clone()))),
+    );
+    adapters.register_named(
+        "video.generate",
+        "openrouter",
+        Adapter::Job(Arc::new(video::OpenRouterVideo::new(
+            client,
+            Arc::clone(&setup.clock),
+        ))),
     );
 }
 

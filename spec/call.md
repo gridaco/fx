@@ -265,16 +265,23 @@ A `call` is `{capability, route, inputs}`. The selector is an exact
 text-initiated [image](capabilities.md#2-imagegenerate) and
 [video](capabilities.md#6-videogenerate) generation. File inputs use authored
 workflows. Provider-specific inputs use the standard `provider_options` object.
-The adapter defines supported video resolutions. A resolution outside the
-named price tiers uses the route's overall price range.
+The concrete route's `video_limits`, when declared, define allowed durations,
+resolutions and aspect ratios independently of the price tiers. Known invalid
+inputs return `refused` with `invalid_input` and a validation diagnostic before
+forecast or dispatch. The installed OpenRouter video routes accept nonblank
+prompts up to 8192 UTF-8 bytes. Routes with no declared resolution constraint can use
+their overall price range for a resolution outside the named price tiers.
 
 The `bindings` array admits one entry per capability and selector. Listing
 resolves the bindings for the requested capability. Estimation, start and
 collection resolve the exact binding for the call. Duplicate matching bindings
 are refused before selecting a route. An installed binding is
-`{capability, route, credential?}`. For live work it needs an explicit
-key for the API-key adapter that serves the route in FX's installed table. The
-engine uses that adapter's installed endpoint and mapping. An application binding
+`{capability, route, credential?}`. Live work can use an explicit key for the
+API-key adapter that serves the route in FX's installed table. An installed
+`{capability, route, transport: "host"}` binding uses the same mapping and
+the [private supervised exchange](host.md#installed-provider-exchanges).
+Direct calls keep their version 2 request IDs, results and receipts and bind
+the exchange to the admitted direct operation. An application binding
 is `{route, adapter_version, adapter_kind, adapter_socket?}`. Its `route` is a
 [routes/v1 entry](schemas/fx-routes-v1.schema.json). It can extend an installed
 entry in the same capability and provider. The adapter declares one capability,

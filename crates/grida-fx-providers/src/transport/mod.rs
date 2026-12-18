@@ -32,6 +32,7 @@ pub mod multipart;
 pub mod replay;
 
 use crate::BoxFuture;
+use crate::adapter::CallRequest;
 use crate::keys::Secret;
 use serde_json::Value;
 use std::fmt;
@@ -71,6 +72,30 @@ pub enum Lane {
     Upload,
     /// A result file at a URL the provider returned: never a credential, no client defaults.
     Download,
+}
+
+/// The adapter operation that owns a host-mediated exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExchangeStage {
+    Submit,
+    Collect,
+}
+
+impl ExchangeStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Submit => "submit",
+            Self::Collect => "collect",
+        }
+    }
+}
+
+/// Per-call evidence required by a transport that crosses the host boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExchangeCall {
+    pub key: String,
+    pub attempt: u32,
+    pub stage: ExchangeStage,
 }
 
 impl Lane {
@@ -169,6 +194,9 @@ pub struct HttpRequest {
     /// `accept: */*` unless the request sets `accept`, and `user-agent` off the download lane.
     pub headers: Vec<(String, String)>,
     pub credential: Option<Credential>,
+    /// Attach the host's authorized credential without giving it to FX.
+    pub host_credential: bool,
+    pub exchange_call: Option<ExchangeCall>,
     pub body: Body,
     /// The whole exchange's deadline.
     pub timeout: Duration,
@@ -215,6 +243,8 @@ impl HttpRequest {
             url: url.into(),
             headers: Vec::new(),
             credential: None,
+            host_credential: false,
+            exchange_call: None,
             body: Body::Empty,
             timeout: Duration::from_secs(300),
             max_response_bytes: 64 * 1024 * 1024,
@@ -230,6 +260,15 @@ impl HttpRequest {
 
     pub fn credential(mut self, credential: Credential) -> HttpRequest {
         self.credential = Some(credential);
+        self
+    }
+
+    pub fn with_call(mut self, call: &CallRequest, stage: ExchangeStage) -> HttpRequest {
+        self.exchange_call = Some(ExchangeCall {
+            key: call.key.clone(),
+            attempt: call.attempt,
+            stage,
+        });
         self
     }
 
@@ -441,13 +480,23 @@ pub fn check_request(request: &HttpRequest) -> Result<(), TransportError> {
         return Err(refused("a request's URL carries no credentials"));
     }
     if request.lane == Lane::Download
-        && (request.credential.is_some()
+        && (request.host_credential
+            || request.credential.is_some()
             || request
                 .headers
                 .iter()
                 .any(|(name, _)| names_a_credential(name)))
     {
         return Err(refused("a download never carries a credential"));
+    }
+    if request.host_credential
+        && (request.credential.is_some()
+            || request
+                .headers
+                .iter()
+                .any(|(name, _)| names_a_credential(name)))
+    {
+        return Err(refused("only the host may attach the provider credential"));
     }
     if request.headers.iter().any(|(name, _)| {
         request

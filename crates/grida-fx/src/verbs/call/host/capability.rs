@@ -3,8 +3,9 @@
 use super::{
     EVENTS_LIMIT, Report, RouteRefusal, Socket, StoredReservation, accept, authority_digest,
     check_private_directory, checked_socket_path, claim, confirmed_refusal, declared_routes, emit,
-    native::Native, read_json, read_regular_file, record_path, reservation, route_component,
-    run_path, socket_adapter, sync_directory, validate_id,
+    native::{AttachedTransport, Native},
+    read_json, read_regular_file, record_path, reservation, route_component, run_path,
+    socket_adapter, sync_directory, validate_id,
 };
 use crate::engine;
 use grida_fx_core::Error;
@@ -85,6 +86,7 @@ enum Binding {
         capability: String,
         route: String,
         credential: Option<String>,
+        transport: Option<AttachedTransport>,
     },
     Application {
         route: Map<String, Value>,
@@ -365,11 +367,13 @@ impl Binding {
                 capability,
                 route,
                 credential,
+                transport,
             } => {
                 if hosted_direct_capability(&capability).is_none() {
                     return Ok(Err(UNSUPPORTED));
                 }
-                let Some(native) = Native::select(&capability, &route, &|_| credential.clone())?
+                let Some(native) =
+                    Native::select_bound(&capability, &route, credential, transport)?
                 else {
                     return Ok(Err(UNSUPPORTED));
                 };
@@ -439,6 +443,7 @@ fn route_facts(route: &Route) -> Value {
         "capability": route.capability, "route": route.id(), "model_id": route.model_id,
         "features": route.features, "max_input_pictures": route.max_input_pictures,
         "concurrency": route.concurrency, "requests_per_minute": route.requests_per_minute,
+        "video_limits": route.video_limits,
         "max_duration_seconds": limits.max_seconds.map(|units| units.mantissa as f64 / 10_f64.powi(units.scale as i32)),
         "resolutions": limits.tiers_by("resolution"),
         "contract": route.contract,
@@ -459,6 +464,7 @@ pub(crate) fn route_entry(route: &Route) -> Value {
         ("max_input_pictures", json!(route.max_input_pictures)),
         ("concurrency", json!(route.concurrency)),
         ("requests_per_minute", json!(route.requests_per_minute)),
+        ("video_limits", json!(route.video_limits)),
     ] {
         if !value.is_null() {
             entry[member] = value;
@@ -593,6 +599,10 @@ fn prepare(
         reply.refuse("invalid_input", "call inputs must be an object");
         return Ok(None);
     };
+    if let Err(error) = selected.route().validate_video_inputs(inputs) {
+        reply.report.invalid_video_input(&error);
+        return Ok(None);
+    }
     if capability == GenerationCapability::Image
         && let Ok(format) = grida_fx_providers::capabilities::image_output_format(&call.inputs)
         && !format.is_supported(&RouteLimits::of(selected.route()).image_output_features)
@@ -797,10 +807,20 @@ fn adapters(
                     )));
                 }
             }
-            Ok(native
-                .adapters(live)?
-                .map(|adapters| (adapters, None))
-                .ok_or(UNSUPPORTED))
+            let adapters = if live && native.is_host_mediated() {
+                let Some(transport) = crate::attached::current()
+                    .and_then(|host| host.provider_transport(selected.route()))
+                else {
+                    return Ok(Err(RouteRefusal(
+                        "setup_required",
+                        "the selected provider needs its authorized FX host transport",
+                    )));
+                };
+                native.bind(transport)
+            } else {
+                native.adapters(live)?
+            };
+            Ok(adapters.map(|adapters| (adapters, None)).ok_or(UNSUPPORTED))
         }
         Connection::Application {
             version,
@@ -905,7 +925,13 @@ fn start(
                 single_attempt: true,
                 ..RunOptions::default()
             },
-            |ready| accept(&path, id, &run, ready, ACCEPTED),
+            |ready| {
+                accept(&path, id, &run, ready, ACCEPTED)?;
+                if let Some(host) = crate::attached::current() {
+                    host.ready_direct(cwd, authority, id, false);
+                }
+                Ok(())
+            },
         );
         crate::interrupt::runner_ended();
         if matches!(outcome, Err(runner::RunError::Refused(_))) {
@@ -1231,7 +1257,12 @@ fn collect(
             ..RunOptions::default()
         },
         Some(expected),
-        |_| crate::interrupt::runner_started(),
+        |_| {
+            if let Some(host) = crate::attached::current() {
+                host.ready_direct(cwd, &record.authority, id, true);
+            }
+            crate::interrupt::runner_started();
+        },
     );
     crate::interrupt::runner_ended();
     if let Err(runner::RunError::Fatal(error)) = outcome {

@@ -5,6 +5,8 @@ mod args;
 mod attached;
 mod cli;
 mod engine;
+#[cfg(unix)]
+mod host_exchange;
 mod interrupt;
 mod invoker;
 mod models;

@@ -1,6 +1,7 @@
 //! Launcher-owned execution authority for the ordinary CLI.
 
 use crate::engine;
+use crate::host_exchange;
 use crate::verbs::call::{fresh_id, host};
 use grida_fx_core::Error;
 use grida_fx_core::money::Usd;
@@ -10,6 +11,8 @@ use grida_fx_core::val::Val;
 use grida_fx_core::value::digest;
 use grida_fx_protocol::CallKind;
 use grida_fx_providers::adapter::RouteRef;
+use grida_fx_providers::live::Network;
+use grida_fx_providers::transport::Transport;
 use grida_fx_providers::{Adapters, BoxFuture};
 use grida_fx_runtime::adapter_host::{Launch, Launched};
 use grida_fx_runtime::host::connection::{Connection, Incoming, NoIncoming};
@@ -43,6 +46,9 @@ pub struct Session {
     routes: RouteTable,
     defaults: BTreeMap<String, String>,
     bindings: BTreeMap<(String, String), Binding>,
+    exchange: Option<Arc<host_exchange::Peer>>,
+    direct_authority: String,
+    recovery_operation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +62,8 @@ struct Attachment {
     defaults: BTreeMap<String, String>,
     #[serde(default)]
     delivery_available: bool,
+    exchange_directory: Option<PathBuf>,
+    recovery_operation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +73,7 @@ enum Declaration {
         capability: String,
         route: String,
         credential: Option<String>,
+        transport: Option<host::native::AttachedTransport>,
     },
     Application {
         route: Map<String, Value>,
@@ -208,13 +217,30 @@ pub fn attach(locator: OsString, token: Option<String>) -> Result<(), Error> {
     if attachment.version != 1 || !valid_authority(&attachment.authority) {
         return Err(unavailable());
     }
+    if let Some(id) = &attachment.recovery_operation {
+        host::validate_id(id).map_err(|_| unavailable())?;
+    }
     host::check_private_directory(&attachment.directory).map_err(|_| unavailable())?;
+    let direct_authority = host::authority_digest(&attachment.authority)?;
     let authority = digest(&json!(["fx-launcher-authority-v1", attachment.authority]));
     let scope = attachment
         .directory
         .join(".fx")
         .join("launcher")
         .join(&authority);
+    let exchange = attachment
+        .exchange_directory
+        .as_deref()
+        .map(|path| {
+            host_exchange::Peer::new(
+                connection.clone(),
+                runtime.handle().clone(),
+                &attachment.directory,
+                path,
+            )
+            .map(Arc::new)
+        })
+        .transpose()?;
     let mut session = Session {
         runtime,
         connection,
@@ -225,6 +251,9 @@ pub fn attach(locator: OsString, token: Option<String>) -> Result<(), Error> {
         routes: RouteTable::new(),
         defaults: attachment.defaults,
         bindings: BTreeMap::new(),
+        exchange,
+        direct_authority,
+        recovery_operation: attachment.recovery_operation,
     };
     for declaration in attachment.bindings {
         session.admit(declaration)?;
@@ -306,13 +335,15 @@ impl Session {
                 capability,
                 route,
                 credential,
+                transport,
             } => {
                 let native =
-                    host::native::Native::select(&capability, &route, &|_| credential.clone())?
+                    host::native::Native::select_bound(&capability, &route, credential, transport)?
                         .filter(|native| {
-                            native
-                                .adapters(false)
-                                .is_ok_and(|adapters| adapters.is_some())
+                            (!native.is_host_mediated() || self.exchange.is_some())
+                                && native
+                                    .adapters(false)
+                                    .is_ok_and(|adapters| adapters.is_some())
                         })
                         .ok_or_else(unsupported)?;
                 (native.routes(), Binding::Installed(Box::new(native)))
@@ -378,6 +409,41 @@ impl Session {
         Some(digest(&json!([route.fingerprint(), source])))
     }
 
+    /// Only an exact installed binding admitted over this private connection can exchange.
+    pub fn provider_transport(&self, route: &Route) -> Option<Arc<dyn Transport>> {
+        let key = (route.capability.clone(), route.id());
+        let Binding::Installed(native) = self.bindings.get(&key)? else {
+            return None;
+        };
+        let granted = self.routes.entries.get(&key)?;
+        if !native.is_host_mediated() || granted.fingerprint() != route.fingerprint() {
+            return None;
+        }
+        Some(
+            self.exchange
+                .as_ref()?
+                .transport(route, self.binding_facts(route)?),
+        )
+    }
+
+    pub fn ready_direct(&self, cwd: &Path, authority: &str, id: &str, recovery: bool) {
+        if cwd == self.directory
+            && authority == self.direct_authority
+            && self
+                .recovery_operation
+                .as_deref()
+                .is_none_or(|op| recovery && op == id)
+        {
+            self.ready_exchange(id, "direct", recovery);
+        }
+    }
+
+    fn ready_exchange(&self, id: &str, kind: &str, recovery: bool) {
+        if let Some(peer) = &self.exchange {
+            peer.ready(id, kind, recovery);
+        }
+    }
+
     /// Sets up the scoped store before the runner creates a folder. Discovery and
     /// planning can inspect the store without creating a reservation.
     pub fn prepare_scope(&self) -> Result<(), Error> {
@@ -401,7 +467,13 @@ impl Session {
                 .map_err(Error::internal)?;
             match binding {
                 Binding::Installed(native) => {
-                    let Some(installed) = native.adapters(true)? else {
+                    let installed = if native.is_host_mediated() && native.network == Network::On {
+                        self.provider_transport(route)
+                            .and_then(|transport| native.bind(transport))
+                    } else {
+                        native.adapters(true)?
+                    };
+                    let Some(installed) = installed else {
                         continue;
                     };
                     if let Some(adapter) = installed.serving(&RouteRef::of(route)) {
@@ -455,6 +527,9 @@ impl Session {
         ceiling: Option<Usd>,
         subject: Value,
     ) -> Result<Option<Approval>, Error> {
+        if self.recovery_operation.is_some() {
+            return Ok(None);
+        }
         let id = fresh_id()?;
         let mut params = subject;
         params["id"] = json!(id);
@@ -513,11 +588,17 @@ impl Session {
         publish(&path, &receipt)?;
         publish(&run.join(MARKER), &receipt.id)?;
         crate::interrupt::runner_started();
-        self.reannounce(&receipt);
+        self.ready_exchange(&receipt.id, &receipt.kind, false);
+        self.announce(&receipt);
         Ok(())
     }
 
     pub fn reannounce(&self, receipt: &Receipt) {
+        self.ready_exchange(&receipt.id, &receipt.kind, true);
+        self.announce(receipt);
+    }
+
+    fn announce(&self, receipt: &Receipt) {
         // Notification delivery cannot erase durable acceptance or reopen admission.
         let _ = request(
             &self.runtime,
@@ -540,6 +621,13 @@ impl Session {
 
     pub fn receipt(&self, id: &str) -> Result<Receipt, Error> {
         host::validate_id(id)?;
+        if self
+            .recovery_operation
+            .as_deref()
+            .is_some_and(|original| original != id)
+        {
+            return Err(unknown());
+        }
         let receipt: Receipt = read(&self.scope.join("operations").join(format!("{id}.json")))?;
         let marker: String = read(&receipt.run.join(MARKER))?;
         if receipt.id != id || self.checked_run(&receipt.run)? != receipt.run || marker != id {

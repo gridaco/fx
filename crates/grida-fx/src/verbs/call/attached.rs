@@ -79,6 +79,10 @@ pub(super) fn execute(
     };
     let selector = route.id();
     report.route = Some(selector.clone());
+    if let Err(error) = route.validate_video_inputs(inputs) {
+        report.invalid_video_input(&error);
+        return Ok(1);
+    }
     if !host::valid_generation_inputs(capability, &Value::Object(inputs.clone()), route) {
         report.failure(
             "refused",

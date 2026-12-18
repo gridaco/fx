@@ -8,14 +8,22 @@ use grida_fx_providers::live::{self, Network};
 use grida_fx_providers::transport::http::{HttpConfig, HttpTransport};
 use grida_fx_providers::transport::{Offline, Transport};
 use grida_fx_providers::{Adapters, KeyName, Keys, Setup};
+use serde::Deserialize;
 use std::sync::Arc;
 
-/// The installed, qualified route whose provider key the application supplied to this process.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachedTransport {
+    Host,
+}
+
+/// An exact installed route, with local credentials or an authorized host transport.
 pub struct Native {
     route: Route,
     key: KeyName,
     keys: Keys,
     pub network: Network,
+    host_mediated: bool,
 }
 
 impl Native {
@@ -50,7 +58,36 @@ impl Native {
             key,
             keys,
             network: Network::from_env(&engine::process_env),
+            host_mediated: false,
         }))
+    }
+
+    pub fn select_bound(
+        capability: &str,
+        id: &str,
+        credential: Option<String>,
+        transport: Option<AttachedTransport>,
+    ) -> Result<Option<Self>, Error> {
+        if transport.is_none() {
+            return Self::select(capability, id, &|_| credential.clone());
+        }
+        if credential.is_some() || capability != "video.generate" {
+            return Ok(None);
+        }
+        Ok(Self::select(capability, id, &|_| None)?
+            .filter(|native| {
+                native.key == KeyName::OpenRouter
+                    && native.route.contract["adapter"].as_str()
+                        == Some(grida_fx_providers::openrouter::video::ADAPTER)
+            })
+            .map(|mut native| {
+                native.host_mediated = true;
+                native
+            }))
+    }
+
+    pub fn is_host_mediated(&self) -> bool {
+        self.host_mediated
     }
 
     pub fn routes(&self) -> RouteTable {
@@ -63,26 +100,31 @@ impl Native {
     }
 
     pub fn setup_missing(&self) -> Option<String> {
-        self.keys
-            .get(self.key)
-            .is_none()
-            .then(|| self.key.missing())
+        (!self.host_mediated && self.keys.get(self.key).is_none()).then(|| self.key.missing())
     }
 
     /// Exposes only the selected adapter, using FX's ordinary provider registration and
     /// redaction on the provider's built-in endpoint.
     pub fn adapters(&self, live: bool) -> Result<Option<Adapters>, Error> {
-        let transport: Arc<dyn Transport> =
-            if live && self.network == Network::On && self.setup_missing().is_none() {
-                Arc::new(HttpTransport::new_direct(HttpConfig::default()).map_err(Error::internal)?)
-            } else {
-                Arc::new(Offline)
-            };
+        let transport: Arc<dyn Transport> = if live
+            && !self.host_mediated
+            && self.network == Network::On
+            && self.setup_missing().is_none()
+        {
+            Arc::new(HttpTransport::new_direct(HttpConfig::default()).map_err(Error::internal)?)
+        } else {
+            Arc::new(Offline)
+        };
         Ok(self.bind(transport))
     }
 
-    fn bind(&self, transport: Arc<dyn Transport>) -> Option<Adapters> {
+    pub(crate) fn bind(&self, transport: Arc<dyn Transport>) -> Option<Adapters> {
         let setup = Setup::new(transport, self.keys.clone(), Arc::new(SystemClock::new()));
+        let setup = if self.host_mediated {
+            setup.with_host_credential(self.key)
+        } else {
+            setup
+        };
         let available = live::adapters(&setup);
         let serving = available.serving_contract(
             &self.route.capability,

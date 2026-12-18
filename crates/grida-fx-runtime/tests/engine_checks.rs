@@ -51,6 +51,7 @@ fn img_a(contract: Value) -> Route {
         concurrency: None,
         requests_per_minute: None,
         max_input_pictures: None,
+        video_limits: None,
         contract,
         drift: None,
     }

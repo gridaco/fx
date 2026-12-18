@@ -52,6 +52,7 @@ fn route(capability: &str, model: &str, high: i64) -> Route {
         concurrency: None,
         requests_per_minute: None,
         max_input_pictures: None,
+        video_limits: None,
         contract: json!({}),
         drift: None,
     }

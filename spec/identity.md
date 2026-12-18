@@ -153,7 +153,7 @@ route_fingerprint = digest({
 })
 ```
 
-Price, features, input-picture limits, concurrency and pacing are not part of it: repricing a route never invalidates a cache.
+Price, features, input-picture and video limits, concurrency and pacing are excluded from the fingerprint. A binding's `contract.video_defaults` is part of the contract and enters its fingerprint.
 
 **Route tables.** The catalog is built from these tables, in this order:
 1. the built-in default table, left out when any `--routes` file is given;
@@ -172,7 +172,7 @@ plan carries its discovered routes so execution need not rediscover them.
 
 **The contract.** A route's contract is the object its entry declares, `{}` when none, completed when the table is read, in this order:
 
-1. **`extends`.** An entry may name, in `extends`, another route of the same capability and provider, its base. The entry starts from the base's price, features, `max_input_pictures`, `concurrency`, `requests_per_minute` and contract. A member the entry states replaces the base's whole, except `contract`, whose members merge one level deep: a member the entry's contract states replaces the base's member of that name, and the base's other members stay. With a base, `price` may be left out.
+1. **`extends`.** An entry may name, in `extends`, another route of the same capability and provider, its base. The entry starts from the base's price, features, `max_input_pictures`, `video_limits`, `concurrency`, `requests_per_minute` and contract. A member the entry states replaces the base's whole, except `contract`, whose members merge one level deep: a member the entry's contract states replaces the base's member of that name, and the base's other members stay. With a base, `price` may be left out.
    - The base is an entry already read, else the built-in default table's entry, which serves as a base even when a `--routes` file leaves that table out of the catalog. An entry already read is an earlier entry of the same table, else the entry in force in the catalog built so far, so it wins over a built-in entry of the same route. An entry may name its own route, to restate the entry it replaces.
    - The base is copied as it is when the entry is read: a later table that replaces the base changes no route that extended it.
    - `extends` itself is never hashed: an entry that extends a route and one that states the same members are the same route.
@@ -311,7 +311,7 @@ A repeated step's path carries its key in brackets, quoted: `entity['ada'].draw#
 - A route price or cap with more decimal places is refused when the route table is read.
 - Engines compute money in whole micro-dollars (integers). Division rounds half to even.
 - Money is written as JSON numbers. `0` and `0.0` are the same value (§1).
-- A tiered price ([fx-routes-v1](schemas/fx-routes-v1.schema.json) `by` and `tiers`) prices a call at the tier its `by` setting names, when that setting is text. A setting that is absent, is not text, is not known to the plan yet, or names no tier prices the call at the route's whole range. A tier outside that range is refused when the route table is read.
+- A tiered price ([fx-routes-v1](schemas/fx-routes-v1.schema.json) `by` and `tiers`) prices a call at the tier its `by` setting names, when that setting is text. For `openrouter-video` routes with `contract.video_defaults`, a missing or null setting uses its declared default for both tier and duration pricing. A value still pending keeps the route's conservative range. Otherwise a setting that gives no tier prices the call at the route's whole range. A tier outside that range is refused when the route table is read.
 - A capped route ([fx-routes-v1](schemas/fx-routes-v1.schema.json) `cap_usd`) has no known forecast: each attempt reserves its cap ([protocol.md](protocol.md) §6.1). Its cap is an allowance, not an estimated bill.
 - A route without `price` has an unknown forecast. With `extends`, omission inherits the base price; explicit `price: null` clears it. An empty price object is invalid. Unknown forecasts are never zero or infinity.
 - Graphs containing unpriced forecast components use [fx-graph-v2](schemas/fx-graph-v2.schema.json). Affected amount objects expose null totals, numeric known subtotals and an unpriced call count. Price documents use the same affected amount objects. Known-only outputs retain their prior shape.

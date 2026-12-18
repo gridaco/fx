@@ -156,6 +156,13 @@ binding supplies `{ route: routeEntry, adapter: motionJobs }`. For an animated
 GIF, choose an image route declaring `gif_output` and pass
 `inputs: { prompt, output_format: "gif" }`.
 
+For an installed OpenRouter video binding, use `transport` in place of
+`credentials` to keep the key in your application's credential store. The callback
+receives the FX-built request and starts one bounded exchange after checking the
+current key. `supportsHostTransport(capability, route)` identifies supported
+bindings. Estimate and start report invalid options with the rejected field and
+allowed values. See the [transport contract](../../spec/sdk.md#hosted-direct-calls).
+
 After a restart, construct a client for the same state directory and authority
 and call `fx.calls.status(requestId)`. To recover a retained job, reattach the
 compatible binding and call `fx.calls.collect(requestId)`. Resolve the recorded

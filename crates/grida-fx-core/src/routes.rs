@@ -2,7 +2,7 @@
 //!
 //! A route is `<model>@<provider>`, split at the last `@`. Its fingerprint hashes capability,
 //! model, provider and contract (`{}` when none) under `kind: fx-route-v1`; price, features,
-//! input-picture limit, concurrency and canonical `model_id` metadata are not part of it.
+//! input-picture and video limits, concurrency and canonical `model_id` metadata are not part of it.
 //! A bare authored model selector resolves through an explicit provider preference and exact
 //! `model_id` metadata (or native model when absent); qualified selectors remain exact overrides.
 //!
@@ -70,6 +70,9 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+mod video;
+pub use video::{VideoInputError, VideoLimits, openrouter_video_prompt};
 
 /// What a price's amounts are per.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +160,8 @@ pub struct Route {
     /// The most input pictures one call takes (spec/capabilities.md §1); `None`: no limit is
     /// declared.
     pub max_input_pictures: Option<u32>,
+    /// Binding-specific limits on video options, when published.
+    pub video_limits: Option<VideoLimits>,
     pub concurrency: Option<u32>,
     pub requests_per_minute: Option<u32>,
     /// The contract object, completed as the module doc says; `{}` when none.
@@ -250,7 +255,7 @@ const fn named(
 
 /// The adapters FX ships, as spec/providers.md §2 lists them: each capability and provider's
 /// default, in its first table's order, then the adapters a route names, in its second's.
-pub const BUILT_IN_ADAPTERS: [BuiltInAdapter; 32] = [
+pub const BUILT_IN_ADAPTERS: [BuiltInAdapter; 33] = [
     served("image.generate", "openai", "fx-openai-image-v1", r#""1""#),
     served("image.edit", "openai", "fx-openai-image-v1", r#""1""#),
     served("image.generate", "openrouter", "openrouter-image", r#""1""#),
@@ -313,6 +318,7 @@ pub const BUILT_IN_ADAPTERS: [BuiltInAdapter; 32] = [
     ),
     named("image.generate", "fal", "fx-fal-image-v1", r#""1""#),
     named("image.edit", "fal", "fx-fal-image-v1", r#""1""#),
+    named("video.generate", "openrouter", "openrouter-video", "1"),
 ];
 
 /// The contract one of a family's adapters serves (spec/providers.md §2): the default of its
@@ -430,11 +436,10 @@ pub fn complete_contract(
     contract: &mut Map<String, Value>,
 ) {
     let adapters = serving(capability, provider, declarations);
-    let Some(default) = adapters.iter().find(|served| served.default) else {
-        return;
-    };
     let left_out = |member: Option<&Value>| member.is_none_or(Value::is_null);
-    if left_out(contract.get("adapter")) {
+    if left_out(contract.get("adapter"))
+        && let Some(default) = adapters.iter().find(|served| served.default)
+    {
         contract.insert("adapter".into(), Value::from(default.adapter.as_str()));
     }
     let named = contract.get("adapter").and_then(Value::as_str);
@@ -495,6 +500,7 @@ impl Route {
     pub fn cost(&self, with: &IndexMap<String, Val>) -> (Usd, Usd) {
         let tier = self.price.by.as_ref().and_then(|by| match with.get(by) {
             Some(Val::Str(tier)) => Some(tier.as_str()),
+            None | Some(Val::Missing | Val::Null) => self.video_default(by).and_then(Value::as_str),
             _ => None,
         });
         self.price.per_call(self.units_of(with), tier)
@@ -513,10 +519,21 @@ impl Route {
                 Some(Val::Str(text)) => Some(Units::whole(text.chars().count() as u64)),
                 _ => number("max_chars").flatten(),
             },
-            PriceUnit::Second => ["duration", "duration_s"]
-                .into_iter()
-                .find_map(number)
-                .flatten(),
+            PriceUnit::Second => {
+                let names = ["duration", "duration_s"];
+                match names.into_iter().find_map(number) {
+                    Some(units) => units,
+                    None if names.into_iter().all(|name| {
+                        matches!(with.get(name), None | Some(Val::Missing | Val::Null))
+                    }) =>
+                    {
+                        self.video_default("duration")
+                            .and_then(Value::as_f64)
+                            .map(Units::from_f64)
+                    }
+                    None => None,
+                }
+            }
         }
     }
 }
@@ -854,6 +871,10 @@ fn parse_route(
         "max_input_pictures",
         inherited(|base| base.max_input_pictures),
     )?;
+    let video_limits = match entry.get("video_limits") {
+        None => base.as_ref().and_then(|base| base.video_limits.clone()),
+        Some(limits) => Some(VideoLimits::read(limits, &format!("{at}.video_limits"))?),
+    };
     let concurrency = count("concurrency", inherited(|base| base.concurrency))?;
     let requests_per_minute = count(
         "requests_per_minute",
@@ -874,7 +895,7 @@ fn parse_route(
     }
     complete_contract(&capability, &provider, declarations, &mut contract);
     let drift = adapter_drift(&capability, &provider, declarations, &contract);
-    Ok(Route {
+    let route = Route {
         capability,
         model,
         provider,
@@ -883,11 +904,14 @@ fn parse_route(
         price,
         features,
         max_input_pictures,
+        video_limits,
         concurrency,
         requests_per_minute,
         contract: Value::Object(contract),
         drift,
-    })
+    };
+    route.check_video_defaults(at)?;
+    Ok(route)
 }
 
 /// An amount of a price at `at`, negative amounts kept so the range checks can name them.
@@ -1551,18 +1575,16 @@ mod tests {
     }
 
     #[test]
-    fn built_in_adapters_have_one_default_per_capability_and_provider() {
+    fn built_in_adapters_have_at_most_one_default_per_capability_and_provider() {
         let defaults: Vec<(&str, &str)> = BUILT_IN_ADAPTERS
             .iter()
             .filter(|served| served.default)
             .map(|served| (served.capability, served.provider))
             .collect();
-        let pairs: BTreeSet<(&str, &str)> = BUILT_IN_ADAPTERS
-            .iter()
-            .map(|served| (served.capability, served.provider))
-            .collect();
-        assert_eq!(defaults.len(), pairs.len());
-        assert_eq!(defaults.iter().copied().collect::<BTreeSet<_>>(), pairs);
+        assert_eq!(
+            defaults.len(),
+            defaults.iter().copied().collect::<BTreeSet<_>>().len()
+        );
         let named: BTreeSet<(&str, &str, &str)> = BUILT_IN_ADAPTERS
             .iter()
             .map(|served| (served.capability, served.provider, served.adapter))
@@ -1597,6 +1619,19 @@ mod tests {
         );
         assert_eq!(built_in_adapter("vision.review", "gg"), None);
         assert_eq!(built_in_adapter("image.generate", "acme"), None);
+        assert_eq!(built_in_adapter("video.generate", "openrouter"), None);
+        assert_eq!(
+            contract_of("video.generate", "vid-a@openrouter", json!({})),
+            json!({}),
+        );
+        assert_eq!(
+            contract_of(
+                "video.generate",
+                "vid-a@openrouter",
+                json!({"adapter": "openrouter-video"})
+            ),
+            json!({"adapter": "openrouter-video", "adapter_behavior": 1}),
+        );
     }
 
     fn contract_of(capability: &str, route: &str, contract: Value) -> Value {

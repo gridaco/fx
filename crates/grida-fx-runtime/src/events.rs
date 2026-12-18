@@ -297,6 +297,7 @@ pub enum Event {
     Problem {
         where_: String,
         message: String,
+        diagnostic: Option<grida_fx_protocol::AdapterDiagnostic>,
     },
     RunFinished {
         ok: bool,
@@ -730,9 +731,19 @@ impl Event {
                 fields.money("remaining_usd", *remaining_usd);
                 fields.money_or_null("ceiling_usd", *ceiling_usd);
             }
-            Event::Problem { where_, message } => {
+            Event::Problem {
+                where_,
+                message,
+                diagnostic,
+            } => {
                 fields.text("where", where_);
                 fields.text("message", message);
+                if let Some(diagnostic) = diagnostic {
+                    fields.put(
+                        "diagnostic",
+                        serde_json::to_value(diagnostic).expect("diagnostic is JSON"),
+                    );
+                }
             }
             Event::RunFinished {
                 ok,
@@ -1375,6 +1386,7 @@ mod tests {
         Event::Problem {
             where_: "case".into(),
             message: message.into(),
+            diagnostic: None,
         }
     }
 

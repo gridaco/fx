@@ -5,7 +5,7 @@
 //! under `--routes` (spec/identity.md §7).
 //!
 //! What `tests/routes.rs` holds the table to:
-//! - 29 routes over 10 capabilities, each fingerprint input (capability, model, provider,
+//! - 32 routes over 10 capabilities, each fingerprint input (capability, model, provider,
 //!   contract) as written there and each fingerprint as a literal digest, so an accidental edit
 //!   of an identity is caught;
 //! - every capability is one of [`crate::capabilities::CAPABILITIES`], and every feature is in
@@ -46,7 +46,7 @@ mod tests {
     #[test]
     fn the_default_table_parses() {
         let table = default_table().unwrap();
-        assert_eq!(table.entries.len(), 29);
+        assert_eq!(table.entries.len(), 32);
         let capabilities: std::collections::BTreeSet<&str> =
             table.entries.keys().map(|(c, _)| c.as_str()).collect();
         assert_eq!(capabilities.len(), 10);

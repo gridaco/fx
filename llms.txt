@@ -250,7 +250,8 @@ before using `grida fx jobs --forget KEY`. See
   `grida fx call video.generate --prompt TEXT` or `grida fx call text.generate --prompt TEXT`
   to generate a single file without a workflow. Use `--output-format gif` with a GIF-capable image route.
   Preview with `--dry-run` and use `--live`, an authorized ceiling where required,
-  and `--out FILE` to execute and deliver. See the
+  and `--out FILE` to execute and deliver. Installed OpenRouter text-to-video
+  routes validate options against the selected binding before showing a forecast. See the
   [media guide](https://github.com/gridaco/fx/blob/main/docs/guide/call.md).
 - A Node.js app can use `new Fx({ host })` with a private durable directory, funding
   authority and exact route bindings. Save a 32-character lowercase hexadecimal
@@ -262,7 +263,8 @@ before using `grida fx jobs --forget KEY`. See
   and [SDK contract](https://github.com/gridaco/fx/blob/main/spec/sdk.md#hosted-direct-calls).
 - A Node.js launcher can attach funding and provider bindings to ordinary CLI calls and
   workflows with `fx.listen(...)`. The launcher approves the resolved work and publishes named
-  outputs. Save the operation ID during authorization so the host can recover or deliver accepted
+  outputs. A mediated OpenRouter video binding keeps credentials with the application.
+  Save the operation ID during authorization so the host can recover or deliver accepted
   work again under the same funding scope.
   [Launcher-attached CLI and workflows](https://github.com/gridaco/fx/blob/main/spec/sdk.md#launcher-attached-cli-and-workflows).
 

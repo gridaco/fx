@@ -544,8 +544,14 @@ fn the_check_is_every_image_route_s() {
 fn it_is_the_default_and_gpt_image_s_adapter_serves_a_route_that_names_it() {
     let mut adapters = Adapters::new();
     openrouter::register(&mut adapters, &setup(Arc::new(NoNetwork), test_keys()));
-    assert_eq!(adapters.served().len(), 5);
-    assert_eq!(adapters.registered().len(), 9);
+    assert_eq!(
+        adapters
+            .registered()
+            .iter()
+            .filter(|row| row.capability.starts_with("image."))
+            .count(),
+        6
+    );
     for capability in ["image.generate", "image.edit"] {
         let route = |contract: Value| RouteRef {
             capability: capability.into(),

@@ -69,6 +69,7 @@ fn route(capability: &str, model: &str, provider: &str, high_micros: i64) -> Rou
         concurrency: None,
         requests_per_minute: None,
         max_input_pictures: None,
+        video_limits: None,
         contract: json!({}),
         drift: None,
     }
@@ -3089,6 +3090,35 @@ async fn a_clips_data_is_taken_from_its_file() {
         "video.generate on vid-a@acme failed: video.generate's data is taken from its file: \
          answer null"
     );
+}
+
+#[tokio::test]
+async fn a_resolved_invalid_video_prompt_is_refused_before_any_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut route = route("video.generate", "vid-a", "openrouter", 100_000);
+    let identity = grida_fx_providers::openrouter::video::IDENTITY;
+    route.contract = json!({"adapter": identity.adapter, "adapter_behavior": 1});
+    let fake = FakeAdapter::long_job(Vec::new(), Vec::new()).with_identity(identity);
+    let mut adapters = Adapters::new();
+    adapters.register("video.generate", "openrouter", fake.as_job());
+    let engine = engine(dir.path(), adapters, true);
+    let services = live(engine, Some(Usd(1_000_000)));
+    let site = site(vec![route], &[("video.generate", 1)]);
+    let error = rpc(call(
+        &services,
+        &site,
+        &CallCounter::new(),
+        &RunFiles::new(),
+        "video.generate",
+        json!({"prompt": "é".repeat(4097)}),
+    )
+    .await);
+    assert_eq!(error.kind(), Some(ErrorCode::InvalidParams));
+    let data = error.data.unwrap();
+    assert_eq!(data["diagnostic"]["code"], "invalid_input");
+    assert_eq!(data["diagnostic"]["field"], "prompt");
+    assert!(fake.log().is_empty());
+    assert_eq!(services.ledger.as_ref().unwrap().charged(), Usd::ZERO);
 }
 
 #[tokio::test]
