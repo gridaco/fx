@@ -14,7 +14,7 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 ### Added
 
-- Use `fx/text.generate@1` with a project adapter or a stand-in to save a plain-text response as a named UTF-8 workflow output.
+- Save a plain-text response as a UTF-8 file with `fx/text.generate@1` in a workflow or `grida fx call text.generate` from the terminal. Both accept a project adapter or a stand-in.
 
 ## [0.15.0] - 2026-12-11
 

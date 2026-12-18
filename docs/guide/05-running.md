@@ -21,6 +21,7 @@ standalone `grida-fx` command and the source setup are in
 | `grida fx run <target> [inputs] [--routes file]… [--live] [--recover] [--max-usd N] [--yes-up-to N] [--deliver out=path]… [--name NAME \| --resume NAME \| --run folder] [--stand-in file.py#function \| file.ts#function] [--open \| --no-view] [--standalone]` | Runs the workflow. `--live` admits paid calls with a ceiling unless every call is on your own Codex or Grok Build. `--recover` restricts an existing live run to collection and local work ([Resuming](04-cost-and-cache.md#resuming)). Use `--name` to create a named run, `--resume` to continue it, and `--run` to select a folder. Use `--stand-in` to answer paid calls with your function offline ([below](#stand-ins-testing-without-a-provider)). |
 | `grida fx resume RUN` | Continues the selected attempt using its saved execution context. Supply `--live` again to continue live execution, with a current ceiling when required. |
 | `grida fx rerun RUN [--attempt N]` | Starts another attempt of the same run using its verified saved execution context. See [Rerun and inspect earlier attempts](#rerun-and-inspect-earlier-attempts). |
+| `grida fx call text.generate --prompt TEXT [--system TEXT] [--route SELECTOR] [--dry-run] [--out FILE] [--json]` | check a request or generate one [UTF-8 text file](#generate-one-text-file) without a workflow |
 | `grida fx call image.generate --prompt TEXT [--route SELECTOR] [--dry-run] [--out FILE] [--json]` or `grida fx call video.generate --prompt TEXT [--route SELECTOR] [--dry-run] [--out FILE] [--json]` | check a request or generate one image or text-to-video clip without a workflow ([below](#generate-one-image)) |
 | `grida fx reroll <run> <step-path>` / `grida fx pick <run> <step-path> <take>` | takes ([Cost](04-cost-and-cache.md#takes)) |
 | `grida fx takes list <target>` / `grida fx takes mv <target> <old> <new>` | inspect or repair a takes file |
@@ -78,6 +79,28 @@ a live call and how to save the PNG. A GIF-capable route also accepts
 [text-to-video clip](call.md#generate-a-video-from-codex-or-the-terminal).
 Node applications can [start a hosted call](../../spec/sdk.md#hosted-direct-calls).
 From [Python](#from-python), use a one-step workflow and read its output.
+
+## Generate one text file
+
+In a project with a [text route and adapter](../../spec/call.md#1-arguments-and-planning),
+preview a prompt with `--dry-run`. Use `--system` to add optional instructions.
+If the project has no `text.generate` default, pass its selector with `--route`.
+
+```sh
+grida fx call text.generate --prompt "Write one sentence about a lantern." \
+  --system "Use plain text." --dry-run
+```
+
+Once approved, set `APPROVED_USD` to your ceiling for a dollar-billed route.
+The command saves a UTF-8 file in the run and copies it to `caption.txt`.
+
+```sh
+grida fx call text.generate --prompt "Write one sentence about a lantern." \
+  --system "Use plain text." --live --max-usd "$APPROVED_USD" --out caption.txt
+```
+
+For offline tests, pass `--stand-in FILE#FUNCTION` in place of `--live`.
+Use `--json` to read the delivered path from `output`.
 
 ## Name a run or continue it
 
