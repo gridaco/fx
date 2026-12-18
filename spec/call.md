@@ -4,7 +4,8 @@
 validates and routes the request, admits it against a budget, manages caching,
 retries and cancellation, and records the run through the execution path of a
 one-step workflow. The command takes its request from arguments and starts no
-viewer. It supports text-initiated `image.generate` and `video.generate`.
+viewer. It supports `text.generate` and text-initiated `image.generate` and
+`video.generate`.
 
 ## 1. Arguments and planning
 
@@ -19,10 +20,17 @@ grida-fx call video.generate --prompt TEXT [--route SELECTOR]
   [--duration SECONDS] [--resolution TEXT] [--aspect-ratio RATIO]
   [--live | --stand-in FILE#FUNCTION] [--max-usd USD]
   [--out FILE] [--dry-run] [--fresh] [--json]
+
+grida-fx call text.generate --prompt TEXT [--system TEXT] [--route SELECTOR]
+  [--live | --stand-in FILE#FUNCTION] [--max-usd USD]
+  [--out FILE] [--dry-run] [--fresh] [--json]
 ```
 
 `--prompt` supplies literal text, including expression markers and path-like
-strings. Background and size use the defaults and validation of
+strings. Text generation accepts optional literal system instructions via
+`--system` and produces one UTF-8 `text/plain` file named `text`, using
+[`text.generate`](capabilities.md#16-textgenerate). Select a route served by
+a project adapter. Background and size use the defaults and validation of
 [`image.generate`](capabilities.md#2-imagegenerate). Pixel dimensions are
 positive decimal integers of at most six digits, with no leading zeroes.
 Image generation produces one `image`, defaulting to PNG. For SVG and GIF,
@@ -62,7 +70,8 @@ result or call cache entry, including entries shared with an equivalent
 one-step workflow. A cache hit can succeed without `--live`. Each invocation
 that runs creates a new run record. Its workflow ID is `fx-call-image-generate`
 and its `workflow.file` is the virtual source `fx:call/image.generate`. Video
-uses `fx-call-video-generate` and `fx:call/video.generate`. These sources have
+uses `fx-call-video-generate` and `fx:call/video.generate`. Text uses
+`fx-call-text-generate` and `fx:call/text.generate`. These sources have
 no editable file, takes file, or workflow repeat command. If an
 authored run shares the ID, workflow-ID and named lookups use the authored
 runs. The command reports its exact run folder for inspecting the inline call.
@@ -78,8 +87,8 @@ different key. Pending or uncertain jobs remain visible in `jobs`.
 ## 3. Delivery and results
 
 The engine saves the generated file in the run folder as
-`outputs/image.png`, `outputs/image.svg`, `outputs/image.gif` or
-`outputs/video.mp4`. With no `--out`, the command reports the path to this saved
+`outputs/image.png`, `outputs/image.svg`, `outputs/image.gif`,
+`outputs/video.mp4` or `outputs/text.txt`. With no `--out`, the command reports the path to this saved
 artifact. `--out` additionally delivers a copy to the named UTF-8 file path,
 resolving relative paths from the working directory. Its parent directory
 must already exist and allow a new file. FX refuses directory-form paths and

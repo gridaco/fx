@@ -20,7 +20,7 @@ How a provider's adapter turns a request into an exchange, and how it is billed,
     - A member whose value is `null` is absent. It stays in the call key, but no adapter reads it.
     - A required member that is absent: `<capability> needs <name>`.
     - A member of the wrong type: `<name> is <type>`. The type words are `text`, `a number`, `a whole number`, `true or false`, `an object`, `a list`, `a file`, `a list of files`, `files by name`, and `a JSON file or object`.
-- Checks on a member's value beyond its type are the route's, in its adapter's reference ([providers.md](providers.md) §2): non-blank text, ranges, enumerations, sizes, counts.
+- Capability-wide value checks apply to every route as specified below. Other checks on member values belong to the route and are documented in its adapter's reference ([providers.md](providers.md) §2).
 - **`provider_options`.** Every capability takes an optional object `provider_options`: parameters FX does not expose, by provider (`{"fal": {"seed": 7}}`). Only the adapter of the call's route reads a member, its provider's, and adds its parameters to what it sends, over the route's own `contract.provider_options` ([adapters.md](adapters.md) §8). The other members are carried and not read, so one step may give options for each provider it may run on. The request check holds it to an object; what is in it is its adapter's to refuse. It is part of the request, so of the call key, and is recorded with it: it never holds a credential.
 
 In the tables below, a member's type is one of:
@@ -391,5 +391,24 @@ Split one raster image into full-canvas layers in compositing order.
 `{"layers": [<file name>, …]}`, which lists every file exactly once, back to front. All layers
 must decode as PNGs and share canvas dimensions. The engine preserves alpha and order on the
 `image/png[]` output `layers`. Providers can set their own request and response limits.
+
+**Features:** none.
+
+## 16. `text.generate`
+
+Generate one plain-text response from a prompt.
+
+| Member | Type | | |
+|---|---|---|---|
+| `prompt` | text | required | must contain a non-whitespace character |
+| `system` | text | optional | system instructions. Blank means none |
+| `provider_options` | object | optional | as for `image.generate` |
+
+The answer holds the file `text` (`text/plain`), with `data: null`. `fx/text.generate@1` exposes
+the file on `outputs.text`. The file contains the completed response and preserves its spacing
+and line endings.
+
+FX checks that the file decodes as UTF-8 under [identity.md §5](identity.md#5-text) and contains
+a non-whitespace character.
 
 **Features:** none.

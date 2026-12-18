@@ -62,7 +62,8 @@
    "audio_tags",
    "stability"
   ],
-  "background.remove": []
+  "background.remove": [],
+  "text.generate": []
  },
  "renamed": {
   "transparent_background": "alpha",

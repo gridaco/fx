@@ -156,6 +156,12 @@ fn call_inputs(
     let mut inputs = Map::from_iter([("prompt".into(), Value::from(args.prompt.as_str()))]);
     for (name, flag, value, allowed) in [
         (
+            "system",
+            "--system",
+            args.system.as_deref(),
+            GenerationCapability::Text,
+        ),
+        (
             "background",
             "--background",
             args.background.as_deref(),
@@ -321,6 +327,7 @@ fn run_prepared(
             match capability {
                 GenerationCapability::Image => "the run did not produce an image",
                 GenerationCapability::Video => "the run did not produce a video",
+                GenerationCapability::Text => "the run did not produce a text file",
             },
             Value::Null,
         );

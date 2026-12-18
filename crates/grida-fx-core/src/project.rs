@@ -62,9 +62,15 @@ pub const INLINE_IMAGE_SOURCE: &str = "fx:call/image.generate";
 /// Portable source label of the engine's workflow for an inline `video.generate` call.
 pub const INLINE_VIDEO_SOURCE: &str = "fx:call/video.generate";
 
+/// Portable source label of the engine's workflow for an inline `text.generate` call.
+pub const INLINE_TEXT_SOURCE: &str = "fx:call/text.generate";
+
 /// Whether a workflow source is reserved for an engine-owned one-shot call.
 pub fn is_inline_call_source(source: &str) -> bool {
-    matches!(source, INLINE_IMAGE_SOURCE | INLINE_VIDEO_SOURCE)
+    matches!(
+        source,
+        INLINE_IMAGE_SOURCE | INLINE_VIDEO_SOURCE | INLINE_TEXT_SOURCE
+    )
 }
 
 /// `file.py:function` or `file.ts:function` (also `.mts`, `.js`, `.mjs`); `.tsx`, `.cts` and
@@ -564,6 +570,7 @@ pub struct ImageCall<'a> {
 pub enum GenerationCapability {
     Image,
     Video,
+    Text,
 }
 
 impl GenerationCapability {
@@ -571,6 +578,7 @@ impl GenerationCapability {
         match name {
             "image.generate" => Some(Self::Image),
             "video.generate" => Some(Self::Video),
+            "text.generate" => Some(Self::Text),
             _ => None,
         }
     }
@@ -580,6 +588,7 @@ impl GenerationCapability {
         match self {
             Self::Image => "image.generate",
             Self::Video => "video.generate",
+            Self::Text => "text.generate",
         }
     }
 
@@ -588,6 +597,7 @@ impl GenerationCapability {
         match self {
             Self::Image => "image",
             Self::Video => "video",
+            Self::Text => "text",
         }
     }
 }
@@ -729,6 +739,7 @@ fn call_planner(
         }
         GenerationCapability::Image => ("fx/image.generate@1", INLINE_IMAGE_SOURCE),
         GenerationCapability::Video => ("fx/video.generate@1", INLINE_VIDEO_SOURCE),
+        GenerationCapability::Text => ("fx/text.generate@1", INLINE_TEXT_SOURCE),
     };
     let output = call.capability.output();
     let mut step = json!({ "uses": uses, "with": {} });
@@ -744,7 +755,7 @@ fn call_planner(
     step["with"]["prompt"] = Value::from("${{ inputs.prompt }}");
     for (name, value) in call.inputs {
         let schema = match (call.capability, name.as_str()) {
-            (_, "prompt") => json!({ "type": "string" }),
+            (_, "prompt") | (GenerationCapability::Text, "system") => json!({ "type": "string" }),
             // These settings have a constrained vocabulary. Store them inline to preserve
             // the legacy image workflow identity.
             (GenerationCapability::Image, "size" | "background" | "output_format") => {

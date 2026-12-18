@@ -20,7 +20,7 @@ use std::sync::Arc;
 const WITHOUT_ADAPTER: [&str; 3] = ["structured.review", "vision.annotate", "vision.review"];
 
 /// Each capability's section of spec/capabilities.md. Adapters cite these numbers.
-const SECTIONS: [(u32, &str); 12] = [
+const SECTIONS: [(u32, &str); 13] = [
     (2, "image.generate"),
     (3, "image.edit"),
     (4, "structured.generate"),
@@ -33,6 +33,7 @@ const SECTIONS: [(u32, &str); 12] = [
     (11, "speech.generate"),
     (12, "background.remove"),
     (15, "image.decompose"),
+    (16, "text.generate"),
 ];
 
 const ALL_TYPES: [MemberType; 10] = [
@@ -361,7 +362,7 @@ fn standard_capabilities_and_registry_agree() {
     // The engine builds agent.turn; every other capability FX ships has a built-in.
     let unsent: Vec<&str> = shipped.difference(&declared).copied().collect();
     assert_eq!(unsent, vec!["agent.turn"]);
-    // Decomposition starts with a managed project adapter.
+    // Decomposition and plain text generation start with managed project adapters.
     let registry = adapters(&setup(Arc::new(NoNetwork), test_keys()));
     let served: BTreeSet<String> = registry.served().into_iter().map(|(c, _)| c).collect();
     let served: BTreeSet<&str> = served.iter().map(String::as_str).collect();
@@ -370,7 +371,7 @@ fn standard_capabilities_and_registry_agree() {
         shipped
             .iter()
             .copied()
-            .filter(|name| *name != "image.decompose")
+            .filter(|name| !matches!(*name, "image.decompose" | "text.generate"))
             .collect()
     );
     for name in WITHOUT_ADAPTER {

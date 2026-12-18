@@ -30,6 +30,7 @@ use crate::capabilities;
 use crate::redact::{Redactor, bounded};
 use crate::wire;
 use grida_fx_core::image_format::ImageFormat;
+use grida_fx_core::text::decode_text;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Cursor;
@@ -187,7 +188,8 @@ pub fn every_route(call: &CallRequest, answer: &Answer) -> Result<(), String> {
 /// - `structured.generate` (§4): [`structured`];
 /// - `music.generate` (§9): [`audio_signature`];
 /// - `sound.generate`, `speech.generate` (§10, §11): [`audio`], labelled with the capability;
-/// - `background.remove` (§12): [`wire::check_png`].
+/// - `background.remove` (§12): [`wire::check_png`];
+/// - `text.generate` (§16): the completed UTF-8 text file.
 ///
 /// A named file that is missing is refused as `the answer holds no <name>`. Any other capability
 /// has no such check: `Ok`. `redactor` is the one [`structured`] and [`audio`] redact what they
@@ -211,8 +213,29 @@ pub fn every_route_with(
             let image = named(answer, "image")?;
             wire::check_png(&image.kind, &image.bytes)
         }
+        "text.generate" => generated_text(answer, redactor),
         _ => Ok(()),
     }
+}
+
+fn generated_text(answer: &Answer, redactor: &Redactor) -> Result<(), String> {
+    let text = named(answer, "text")?;
+    if let Some(name) = answer.files.keys().find(|name| *name != "text") {
+        let name = bounded(&redactor.redact(name), MAX_KIND_CHARS);
+        return Err(format!("text.generate returns no file named {name}"));
+    }
+    if text.kind != "text/plain" {
+        return Err("text.generate returns text as text/plain".into());
+    }
+    if !answer.data.is_null() {
+        return Err("text.generate returns no data".into());
+    }
+    let decoded =
+        decode_text(&text.bytes, "the answer's text").map_err(|error| error.to_string())?;
+    if decoded.trim().is_empty() {
+        return Err("the answer holds no nonblank text".into());
+    }
+    Ok(())
 }
 
 fn png_image(call: &CallRequest, answer: &Answer) -> Result<(), String> {
@@ -562,6 +585,48 @@ mod tests {
 
     fn answer(name: &str, kind: &str, bytes: &[u8]) -> Answer {
         Answer::new(Value::Null, None).with_file(name, kind, bytes.to_vec())
+    }
+
+    #[test]
+    fn every_route_requires_one_nonblank_utf8_text_file() {
+        let call = CallBuilder::new("text.generate", "text-a@acme").build();
+        let valid = answer("text", "text/plain", "  café\r\n".as_bytes());
+        assert_eq!(every_route(&call, &valid), Ok(()));
+        let cases = [
+            (
+                answer("report", "text/plain", b"hi"),
+                "the answer holds no text",
+            ),
+            (
+                valid
+                    .clone()
+                    .with_file("extra", "text/plain", b"hi".to_vec()),
+                "text.generate returns no file named extra",
+            ),
+            (
+                answer("text", "text/markdown", b"hi"),
+                "text.generate returns text as text/plain",
+            ),
+            (
+                Answer::new(json!({"text": "hi"}), None).with_file(
+                    "text",
+                    "text/plain",
+                    b"hi".to_vec(),
+                ),
+                "text.generate returns no data",
+            ),
+            (
+                answer("text", "text/plain", b"\xff"),
+                "the answer's text is not UTF-8 text",
+            ),
+            (
+                answer("text", "text/plain", b"\xef\xbb\xbf \n"),
+                "the answer holds no nonblank text",
+            ),
+        ];
+        for (file, refusal) in cases {
+            assert_eq!(every_route(&call, &file), Err(refusal.to_string()));
+        }
     }
 
     #[test]

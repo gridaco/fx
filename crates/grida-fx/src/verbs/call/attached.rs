@@ -79,7 +79,7 @@ pub(super) fn execute(
     };
     let selector = route.id();
     report.route = Some(selector.clone());
-    if !host::valid_generation_inputs(name, &Value::Object(inputs.clone()), route) {
+    if !host::valid_generation_inputs(capability, &Value::Object(inputs.clone()), route) {
         report.failure(
             "refused",
             Some("invalid_input"),

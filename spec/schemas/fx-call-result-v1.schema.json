@@ -10,7 +10,7 @@
   "properties": {
     "kind": {"const": "fx-call-result-v1"},
     "status": {"enum": ["planned", "ok", "refused", "failed", "cancelled", "error"]},
-    "capability": {"enum": ["image.generate", "video.generate"]},
+    "capability": {"enum": ["image.generate", "video.generate", "text.generate"]},
     "route": {"$ref": "#/$defs/optional_text"},
     "cache": {"enum": ["step", "call", "miss", null]},
     "run": {"$ref": "#/$defs/optional_text"},
@@ -18,7 +18,7 @@
     "operation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
     "artifact": {"$ref": "#/$defs/optional_text"},
     "output": {"$ref": "#/$defs/optional_text"},
-    "media_kind": {"enum": ["image/png", "image/gif", "image/svg+xml", "video/mp4"]},
+    "media_kind": {"enum": ["image/png", "image/gif", "image/svg+xml", "video/mp4", "text/plain"]},
     "data": {
       "type": "object",
       "required": ["facts"],

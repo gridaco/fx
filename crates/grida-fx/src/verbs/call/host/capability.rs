@@ -212,6 +212,15 @@ pub(super) fn run(mut input: Value) -> u8 {
     }
 }
 
+fn hosted_direct_capability(name: &str) -> Option<GenerationCapability> {
+    GenerationCapability::from_name(name).filter(|capability| {
+        matches!(
+            capability,
+            GenerationCapability::Image | GenerationCapability::Video
+        )
+    })
+}
+
 fn handle(input: &mut Value, reply: &mut Reply) -> Result<(), Error> {
     let invalid = || Error::usage("invalid hosted operation");
     let object = input.as_object_mut().ok_or_else(invalid)?;
@@ -226,7 +235,7 @@ fn handle(input: &mut Value, reply: &mut Reply) -> Result<(), Error> {
             capability,
             bindings,
         } => {
-            if GenerationCapability::from_name(&capability).is_none() {
+            if hosted_direct_capability(&capability).is_none() {
                 reply.refuse(
                     "unsupported_capability",
                     "choose image.generate or video.generate",
@@ -357,7 +366,7 @@ impl Binding {
                 route,
                 credential,
             } => {
-                if GenerationCapability::from_name(&capability).is_none() {
+                if hosted_direct_capability(&capability).is_none() {
                     return Ok(Err(UNSUPPORTED));
                 }
                 let Some(native) = Native::select(&capability, &route, &|_| credential.clone())?
@@ -394,7 +403,7 @@ impl Binding {
                         .and_then(Value::as_str)
                         .ok_or(UNSUPPORTED)?;
                     let (model, provider) = parse_route_id(selector).map_err(|_| UNSUPPORTED)?;
-                    if GenerationCapability::from_name(capability).is_none()
+                    if hosted_direct_capability(capability).is_none()
                         || !route_component(&model)
                         || !route_component(&provider)
                         || (capability == "video.generate" && adapter_kind != CallKind::Job)
@@ -564,7 +573,7 @@ fn prepare(
     reply: &mut Reply,
 ) -> Result<Option<Execution>, Error> {
     reply.capability = Some(call.capability.clone());
-    let Some(capability) = GenerationCapability::from_name(&call.capability) else {
+    let Some(capability) = hosted_direct_capability(&call.capability) else {
         reply.refuse(
             "unsupported_capability",
             "choose image.generate or video.generate",
@@ -594,7 +603,7 @@ fn prepare(
         );
         return Ok(None);
     }
-    if !valid_generation_inputs(&call.capability, &call.inputs, selected.route()) {
+    if !valid_generation_inputs(capability, &call.inputs, selected.route()) {
         reply.refuse(
             "invalid_input",
             "the selected route does not accept these inputs",
@@ -636,7 +645,11 @@ fn prepare(
     Ok(prepared)
 }
 
-pub(crate) fn valid_generation_inputs(capability: &str, inputs: &Value, route: &Route) -> bool {
+pub(crate) fn valid_generation_inputs(
+    capability: GenerationCapability,
+    inputs: &Value,
+    route: &Route,
+) -> bool {
     if !inputs["prompt"]
         .as_str()
         .is_some_and(|prompt| !prompt.trim().is_empty() && prompt.len() <= 8192)
@@ -654,28 +667,32 @@ pub(crate) fn valid_generation_inputs(capability: &str, inputs: &Value, route: &
     if grida_fx_providers::checks::request_on_route(&request).is_err() {
         return false;
     }
-    if capability == "video.generate" {
-        let limits = &request.route.limits;
-        limits.text_to_video
-            && inputs["duration"].as_f64().is_none_or(|seconds| {
-                let duration = Units::from_f64(seconds);
-                seconds > 0.0
-                    && limits
-                        .max_seconds
-                        .is_none_or(|max| duration.min(max) == duration)
-            })
-            && inputs["resolution"].as_str().is_none_or(|resolution| {
-                match route.contract["adapter"].as_str() {
-                    Some(gg_video::ADAPTER) => gg_video::accepts_resolution(resolution),
-                    Some(fal_video::CONTRACT_ADAPTER) => {
-                        fal_video::accepts_resolution(resolution, limits)
+    match capability {
+        GenerationCapability::Text => true,
+        GenerationCapability::Image => {
+            grida_fx_providers::wire::parse_size(inputs.get("size")).is_ok()
+        }
+        GenerationCapability::Video => {
+            let limits = &request.route.limits;
+            limits.text_to_video
+                && inputs["duration"].as_f64().is_none_or(|seconds| {
+                    let duration = Units::from_f64(seconds);
+                    seconds > 0.0
+                        && limits
+                            .max_seconds
+                            .is_none_or(|max| duration.min(max) == duration)
+                })
+                && inputs["resolution"].as_str().is_none_or(|resolution| {
+                    match route.contract["adapter"].as_str() {
+                        Some(gg_video::ADAPTER) => gg_video::accepts_resolution(resolution),
+                        Some(fal_video::CONTRACT_ADAPTER) => {
+                            fal_video::accepts_resolution(resolution, limits)
+                        }
+                        // Application adapters own their supported resolutions. Tiers price calls.
+                        _ => true,
                     }
-                    // Application adapters own their supported resolutions. Tiers price calls.
-                    _ => true,
-                }
-            })
-    } else {
-        grida_fx_providers::wire::parse_size(inputs.get("size")).is_ok()
+                })
+        }
     }
 }
 
@@ -1115,7 +1132,7 @@ fn result_outputs(
     events: &[Value],
     reply: &mut Reply,
 ) -> bool {
-    let Some(capability) = GenerationCapability::from_name(&record.capability) else {
+    let Some(capability) = hosted_direct_capability(&record.capability) else {
         return false;
     };
     let port = capability.output();
@@ -1177,7 +1194,7 @@ fn collect(
         return Ok(());
     };
     restore_route(&mut selected, call, route_entry.as_ref())?;
-    let capability = GenerationCapability::from_name(&call.capability)
+    let capability = hosted_direct_capability(&call.capability)
         .ok_or_else(|| Error::internal("invalid hosted record"))?;
     let inputs = call
         .inputs

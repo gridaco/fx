@@ -451,11 +451,14 @@ pub struct SavedRunOptions {
 #[derive(Debug, Args)]
 pub struct CallArgs {
     /// the capability to invoke
-    #[arg(value_parser = ["image.generate", "video.generate"])]
+    #[arg(value_parser = ["image.generate", "video.generate", "text.generate"])]
     pub capability: String,
     /// the generation prompt, treated as literal text
     #[arg(long, value_name = "TEXT")]
     pub prompt: String,
+    /// literal system instructions for text generation
+    #[arg(long, value_name = "TEXT")]
+    pub system: Option<String>,
     /// override the project's route for this capability
     #[arg(long, value_name = "SELECTOR", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub route: Option<String>,

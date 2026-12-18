@@ -124,10 +124,13 @@ the [workflow reference](https://github.com/gridaco/fx/blob/main/docs/guide/02-w
 `grida fx nodes TYPE` gives the built-in type's settings, output ports and shipped routes. For
 example, `fx/image.generate@1` takes `prompt` and can take `size`, `background` and `references` on
 compatible routes. Its output is `image`. Use `fx/image.edit@1` for edits,
-`fx/structured.generate@1` for a JSON Schema answer, and local nodes such as `fx/image.resize@1`,
+`fx/text.generate@1` for a UTF-8 text file, `fx/structured.generate@1` for a JSON Schema answer,
+and local nodes such as `fx/image.resize@1`,
 `fx/image.check_alpha@1` and `fx/package@1` for processing, judging and packaging. The catalog
 includes planned types. Check the
 [node guide](https://github.com/gridaco/fx/blob/main/docs/guide/03-nodes.md) for execution support.
+The [text workflow](https://github.com/gridaco/fx/blob/main/docs/guide/03-nodes.md#generate-a-text-file)
+shows how to generate and deliver a text file with a stand-in.
 
 Use `fx/image.generate@2` with `output_format: svg` or `output_format: gif` on a route that
 supports the format. Read the requested file at `steps.draw.outputs.image`. SVG generation
@@ -195,6 +198,7 @@ For `observe` and `project`, pass that folder. Read it from `run.folder` in
 |---|---|
 | Validate inputs and plan before running | `grida fx schema TARGET` and `grida fx plan TARGET --check --json`. Use `--check` to make planning problems fail the command. |
 | Preview one image call without a workflow | `grida fx call image.generate --prompt TEXT --dry-run`. Set `--route` when the project has no image default. An approved live call can copy the saved PNG with `--out FILE` to an unused destination. [Generate an image](https://github.com/gridaco/fx/blob/main/docs/guide/call.md#generate-an-image-from-claude-code-with-a-single-command). |
+| Preview one text call without a workflow | `grida fx call text.generate --prompt TEXT --dry-run`. Select a route served by a project adapter. Use `--system TEXT` for instructions and `--out FILE` on execution to copy the UTF-8 response. [Generate one text file](https://github.com/gridaco/fx/blob/main/docs/guide/05-running.md#generate-one-text-file). |
 | Run local work or admit paid calls | `grida fx run TARGET`. After approval, add `--live --max-usd N` for dollar-billed work. `--yes-up-to N` adds an approval gate for later phases. |
 | Run with simulated provider answers | `grida fx run TARGET --stand-in FILE#FUNCTION`. A stand-in runs offline, uses a separate cache, and conflicts with `--live` and `--yes-up-to`. |
 | Inspect a result and verify files | `grida fx inspect RUN --verify --json`. Use `grida fx observe FOLDER --snapshot` or `grida fx observe FOLDER --after CURSOR` to read the selected attempt's state and events. |
@@ -242,9 +246,9 @@ before using `grida fx jobs --forget KEY`. See
   to get each attempt's exact folder. Recovery uses `recover=True` or `recover: true` with
   live mode and the existing run selector. See the [SDK guide](https://github.com/gridaco/fx/blob/main/docs/guide/09-sdk-runs.md) and
   [SDK contract](https://github.com/gridaco/fx/blob/main/spec/sdk.md).
-- Use `grida fx call image.generate --prompt TEXT` or
-  `grida fx call video.generate --prompt TEXT` to generate a single asset without
-  a workflow file. Use `--output-format gif` with a GIF-capable image route.
+- Use `grida fx call image.generate --prompt TEXT`,
+  `grida fx call video.generate --prompt TEXT` or `grida fx call text.generate --prompt TEXT`
+  to generate a single file without a workflow. Use `--output-format gif` with a GIF-capable image route.
   Preview with `--dry-run` and use `--live`, an authorized ceiling where required,
   and `--out FILE` to execute and deliver. See the
   [media guide](https://github.com/gridaco/fx/blob/main/docs/guide/call.md).

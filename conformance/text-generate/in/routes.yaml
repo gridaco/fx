@@ -1,0 +1,5 @@
+fx: routes/v1
+routes:
+  - capability: text.generate
+    route: text-a@acme
+    price: { usd: 0 }

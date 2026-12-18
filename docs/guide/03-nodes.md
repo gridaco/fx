@@ -16,6 +16,7 @@ Every built-in type is declared, so a workflow using it plans and prices. A type
 |---|---|
 | `image.generate@1` | `prompt`, `size`, `background` → `image`. It also takes `references`, input pictures to draw from: of the built-in routes, only `imagegen@codex` (up to 5) and `imagine@grok` (up to 3) accept them, and so does a route of your own on OpenRouter that declares `image_input` ([AI providers](13-providers.md#a-model-fx-does-not-list)); on the other routes, use `image.edit@1`. |
 | `image.edit@1` | `image`, `mask` (a PNG the size of `image`: fully transparent pixels mark where it may change; a strong hint, not a guarantee), `references`, `prompt`, `size`, `background` → `image` |
+| `text.generate@1` | `prompt` and optional `system` instructions → `text` (`text/plain`) |
 | `structured.generate@1` | `prompt`, `system`, `context` (text, json and images; images are reduced and flattened onto `matte:`, white by default), `schema`, `max_tokens` → `json` |
 | `video.generate@1` | `prompt`, `first_frame`, `last_frame`, `duration`, `resolution`, `aspect_ratio` → `video` |
 | `speech.generate@1` | `text` (delivery as audio tags, `[whispering] ...`), `voice`, `stability`, `language_code`, `max_chars` → `audio` |
@@ -72,6 +73,21 @@ ones are local and run on Python):
 
 `grida fx nodes` lists every type. `grida fx nodes speech.generate` shows one type's settings,
 outputs and the routes that can serve it.
+
+### Generate a text file
+
+`fx/text.generate@1` takes a nonblank prompt and optional system instructions. It saves the
+UTF-8 response to `outputs.text`, preserving whitespace and line endings. A workflow can
+pass that file to later steps or deliver a copy under a named output.
+
+Use a [project adapter](#adapters-a-provider-of-your-own) that declares `text.generate` for
+live calls. The [provider-free fixture](../../conformance/text-generate/in/) includes a route
+and stand-in. Copy the fixture into a project folder and run from that folder.
+
+```sh
+grida fx plan draft --check
+grida fx run draft --stand-in stand_in.py#answer --deliver draft=draft.txt --no-view
+```
 
 ## Writing a node type in Python
 
