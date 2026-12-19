@@ -474,7 +474,7 @@ pub(crate) fn read_lock_at(root: &Path) -> Result<LockFile> {
 /// Sets up a plan (module doc).
 pub fn make_planner(request: &PlanRequest, host: &mut dyn NodeHost) -> Result<Planner> {
     let mut planner = make_planner_with_routes(request, host, None)?;
-    planner.routes.check_video_durations(true);
+    planner.routes.check_video_inputs(true);
     Ok(planner)
 }
 
@@ -655,7 +655,7 @@ pub fn make_call_planner(
         true,
         None,
     )?;
-    planner.routes.check_video_durations(true);
+    planner.routes.check_video_inputs(true);
     Ok(planner)
 }
 

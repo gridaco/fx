@@ -364,7 +364,7 @@ fn plan_and_run(
             .as_ref()
             .is_some_and(|folder| folder.join("plan.json").is_file());
     if resuming_saved_plan {
-        planner.routes.check_video_durations(false);
+        planner.routes.check_video_inputs(false);
     }
     let mut plan = if rerun.is_some() {
         crate::engine::verify_rerun_plan(engine, planner, host)?

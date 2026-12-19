@@ -356,7 +356,27 @@ impl Expander<'_> {
                 );
             }
             if own
-                && self.env.routes.validate_video_durations
+                && self.env.routes.validate_video_inputs
+                && capability == "video.generate"
+                && route.provider == "fal"
+                && route.contract["adapter"] == "fal-queue"
+                && !route.features.contains("text_to_video")
+                && matches!(
+                    with.get("first_frame"),
+                    None | Some(Val::Null | Val::Missing)
+                )
+            {
+                if !requires.contains("text_to_video") {
+                    self.problem(
+                        &format!("{where_}.with.first_frame"),
+                        "this route draws from a first frame",
+                    );
+                }
+                routes.insert(capability.clone(), route);
+                continue;
+            }
+            if own
+                && self.env.routes.validate_video_inputs
                 && let Some(Val::Number(seconds)) = with.get("duration")
                 && let Err(message) = crate::video_duration::validate(&route, Some(*seconds))
             {

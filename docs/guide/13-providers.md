@@ -298,8 +298,9 @@ selection metadata does not invalidate existing cached calls.
 - **fal video.** A video route of your own on fal draws the `resolution` tiers its price names and
   up to its `max_units` seconds; a capped route, whose price states neither, draws `360p`, `720p`,
   `1080p` and `4k`, from 3 to 10 seconds. It needs a first frame unless it declares the feature
-  `text_to_video` (`features: [text_to_video]`), for a model that draws from the prompt alone;
-  the built-in route does not. It sends the built-in route's request (`image_url`,
+  `text_to_video` (`features: [text_to_video]`), for a model that draws from the prompt alone.
+  A new workflow plan on the built-in route reports a missing first frame before forecasting.
+  The adapter sends the built-in route's request (`image_url`,
   `end_image_url`, a whole-number `duration`, `aspect_ratio`, `resolution`), so it fits only a
   fal endpoint that takes that shape.
 

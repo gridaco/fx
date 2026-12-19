@@ -3808,7 +3808,7 @@ fn fal_video_plans_check_the_endpoint_before_pricing() {
 id: clip
 title: Clip
 inputs:
-  frame: {type: file, kind: image}
+  frame: {type: file, kind: image, optional: true}
   seconds: {type: integer}
 steps:
   clip:
@@ -3842,6 +3842,18 @@ routes:
     let valid = launch("plan", "6", &["--check"]);
     assert_eq!(status(&valid), 0, "{}", stderr(&valid));
     assert!(stdout(&valid).contains("estimate  $0.18 – $2.25"));
+
+    let frameless = grida_fx(
+        root,
+        &["plan", "clip.yaml", "--seconds", "6", "--check", "--json"],
+    );
+    assert_eq!(status(&frameless), 1, "{}", stderr(&frameless));
+    let plan = parse(&stdout(&frameless));
+    assert_eq!(
+        plan["problems"],
+        json!([{"where": "clip.with.first_frame", "message": "this route draws from a first frame"}])
+    );
+    assert_eq!(plan["estimate"]["high_usd"], 0);
 
     let bounds = "Gemini Omni 1.1 Flash supports durations from 3 to 10 seconds.";
     for (checked, reason) in [
