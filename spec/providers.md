@@ -229,6 +229,10 @@ adapters. A route advertises the formats its binding serves. The documented fal 
 configuration uses a project provider to select the dedicated SVG and decomposition
 endpoints. [Image formats and layers](../docs/guide/13-providers.md#image-formats-and-layers)
 
+Before pricing a new workflow step on the native fal video adapter, FX refuses
+a known absent `first_frame` unless the selected route declares `text_to_video`.
+A pending frame is checked when it resolves.
+
 The same pin supplies structured duration facts for admitted OpenRouter
 application bindings and the built-in fal image-to-video endpoint. FX selects
 the range or enum by exact endpoint and adapter and checks explicit durations
