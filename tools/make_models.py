@@ -24,8 +24,8 @@ what concerns the route's provider (Grida Models' name for it, PROVIDERS): its
 ``provider_coverage``, its binding under ``providers``, and the card's own ``endpoints`` when the
 provider is the card's ``reference_provider`` (Tripo's cards record Tripo's endpoints there).
 
-The offline video gate reads a separate projection of exact OpenRouter text-video endpoint
-duration parameters from the same release. Only structured bounds and enums are carried.
+The offline video gate reads a separate projection of exact endpoint duration parameters for
+OpenRouter text video and built-in fal queue video. Only structured bounds and enums are carried.
 
 Writing also holds CARDS to the release: each card must bind its route's model on its provider
 (``binds``), and no card may bind a route CARDS gives none, so a card that appears is not missed.
@@ -320,25 +320,34 @@ def duration_limits(parameter: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def project_video_durations(models: dict[str, Any]) -> dict[str, Any]:
-    """Project only an unambiguous text endpoint for the exact provider binding."""
+    """Project only unambiguous endpoints with duration facts their adapters understand."""
     durations = {}
-    for card in models.get("video.models", {}).values():
-        binding = card.get("providers", {}).get("openrouter", {})
-        selector = binding.get("id")
+
+    def add(card: dict[str, Any], provider: str, selector: str, inputs: tuple[str, ...]) -> None:
+        binding = card.get("providers", {}).get(provider, {})
         endpoints = [
             endpoint
             for endpoint in binding.get("endpoints", [])
-            if endpoint["id"] == selector and endpoint.get("input") in ("text", "text-or-image")
+            if endpoint["id"] == selector and endpoint.get("input") in inputs
         ]
         if len(endpoints) != 1:
-            continue
+            return
         parameter = endpoints[0].get("parameters", {}).get("duration", {})
         limits = duration_limits(parameter)
         if limits is not None:
-            route = f"{selector}@openrouter"
+            route = f"{selector}@{provider}"
             if route in durations:
                 raise SystemExit(f"make_models: multiple video cards bind {route}")
             durations[route] = {"label": card["label"], "duration": limits}
+
+    for card in models.get("video.models", {}).values():
+        selector = card.get("providers", {}).get("openrouter", {}).get("id")
+        if selector is not None:
+            add(card, "openrouter", selector, ("text", "text-or-image"))
+    for route, place in CARDS.items():
+        if place is not None and place[0] == "video.models" and route.endswith("@fal"):
+            section, card_id = place
+            add(models[section][card_id], "fal", route.removesuffix("@fal"), ("image",))
     return durations
 
 
@@ -354,7 +363,7 @@ def check_video_durations() -> list[str]:
     return [
         f"{path}: invalid duration facts for {route}"
         for route, fields in facts.items()
-        if not route.endswith("@openrouter")
+        if not route.endswith(("@openrouter", "@fal"))
         or not isinstance(fields, dict)
         or set(fields) != {"label", "duration"}
         or not isinstance(fields["label"], str)

@@ -359,6 +359,13 @@ fn plan_and_run(
     } = prepared;
     let working_directory = planner.cwd.clone();
     let cwd = working_directory.as_path();
+    let resuming_saved_plan = rerun.is_none()
+        && recorded_folder
+            .as_ref()
+            .is_some_and(|folder| folder.join("plan.json").is_file());
+    if resuming_saved_plan {
+        planner.routes.check_video_durations(false);
+    }
     let mut plan = if rerun.is_some() {
         crate::engine::verify_rerun_plan(engine, planner, host)?
     } else {
@@ -465,7 +472,10 @@ fn plan_and_run(
         yes_up_to,
         takes_file: super::takes_file(planner),
         existing: allocation.is_none()
-            && (args.resume.is_some() || args.recover || expected_invocation.is_some()),
+            && (resuming_saved_plan
+                || args.resume.is_some()
+                || args.recover
+                || expected_invocation.is_some()),
         attempt: allocation
             .as_ref()
             .map(|allocation| allocation.start.clone()),

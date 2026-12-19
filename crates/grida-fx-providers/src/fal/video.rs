@@ -23,16 +23,15 @@
 //! contract; a request that does not fit `video.generate`; no `FAL_KEY`; provider options that set
 //! a member of [`OWNED`] ([`crate::wire::provider_options`]); a blank prompt, or one over
 //! [`MAX_PROMPT_CHARS`]; no `first_frame` on a route that does not declare `text_to_video`; a
-//! `last_frame` without a `first_frame`; a `duration` that is not a whole number from
-//! [`MIN_SECONDS`] to the route's most; a `resolution` (default `720p`) or `aspect_ratio` (default
+//! `last_frame` without a `first_frame`; an unsupported or unpriced `duration`;
+//! a `resolution` (default `720p`) or `aspect_ratio` (default
 //! `9:16`) the route does not draw; then `first_frame` and `last_frame`, each when it is not an
 //! `image/*` file (`<member> is <kind>, not a picture`) or has no bytes.
 //!
 //! The route's limits ([`RouteLimits`]) are the tiers it draws, when its price is tiered by
-//! `resolution` (else [`RESOLUTIONS`]), its most seconds, its price's `max_units` when priced per
-//! second (else [`MAX_SECONDS`]), and whether it draws from the prompt alone, its feature
-//! `text_to_video`. The minimum, the whole seconds, the aspect ratios, the defaults and the short
-//! sides are this adapter's: a route table has no member for them.
+//! `resolution` (else [`RESOLUTIONS`]), its price coverage, and its `text_to_video` feature.
+//! Exact endpoint durations come from the pinned Models catalogue. Uncatalogued routes use
+//! the legacy submit bounds (src/fal/README.md).
 //!
 //! Submit statuses: 4xx other than 408 and 429 is `Failed { Some(0), false }`; 408, 429, 500, 502
 //! and 503 are `NotReceived`; any other status, a 2xx without a usable handle, or a handle outside
@@ -131,11 +130,11 @@ const JSON_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 /// The longest path a handle holds.
 const MAX_PATH_CHARS: usize = 1024;
 
-/// The fewest whole seconds a clip runs.
-pub const MIN_SECONDS: u64 = 3;
+/// The legacy minimum for a route without bundled duration facts.
+const MIN_SECONDS: u64 = 3;
 
-/// The most whole seconds of a route that declares none (module doc).
-pub const MAX_SECONDS: u64 = 10;
+/// The legacy maximum when a route without bundled facts declares no pricing limit.
+const MAX_SECONDS: u64 = 10;
 
 /// The tiers a route draws whose price names none, with their short sides: the tiers whose size
 /// the check knows.
@@ -173,7 +172,8 @@ struct Clip<'a> {
 /// collected clip's check passes `None`: it reads the request with the defaults and holds it to no
 /// route limit, so a job sent before the route's table changed is still collected. The request
 /// already fits `video.generate`.
-fn clip<'a>(request: &'a Value, limits: Option<&RouteLimits>) -> Result<Clip<'a>, String> {
+fn clip<'a>(request: &'a Value, submit: Option<(&str, &RouteLimits)>) -> Result<Clip<'a>, String> {
+    let limits = submit.map(|(_, limits)| limits);
     let prompt = request.get("prompt").and_then(Value::as_str).unwrap_or("");
     if prompt.trim().is_empty() {
         return Err("a clip needs its prompt as text".into());
@@ -191,18 +191,29 @@ fn clip<'a>(request: &'a Value, limits: Option<&RouteLimits>) -> Result<Clip<'a>
     if last_frame.is_some() && first_frame.is_none() {
         return Err("last_frame needs first_frame".into());
     }
-    // The check knows no most: the route's may have changed since the job was sent.
-    let most = limits.map(|limits| limits.max_whole_seconds().unwrap_or(MAX_SECONDS));
     let duration = request.get("duration").unwrap_or(&Value::Null);
-    let seconds = whole_seconds(duration)
-        .filter(|seconds| *seconds >= MIN_SECONDS && most.is_none_or(|most| *seconds <= most))
-        .ok_or_else(|| {
-            let to = most.map_or_else(String::new, |most| format!(" to {most}"));
-            format!(
-                "this route draws whole seconds from {MIN_SECONDS}{to}, not {}",
+    let seconds = whole_seconds(duration).filter(|seconds| *seconds > 0);
+    if let Some((endpoint, limits)) = submit
+        && !grida_fx_core::video_duration::validate_fal(
+            endpoint,
+            duration.as_f64(),
+            limits.max_seconds,
+        )?
+    {
+        let most = limits.max_whole_seconds().unwrap_or(MAX_SECONDS);
+        if !seconds.is_some_and(|seconds| (MIN_SECONDS..=most).contains(&seconds)) {
+            return Err(format!(
+                "this route draws whole seconds from {MIN_SECONDS} to {most}, not {}",
                 value_text(duration)
-            )
-        })?;
+            ));
+        }
+    }
+    let seconds = seconds.ok_or_else(|| {
+        format!(
+            "this route draws positive whole seconds, not {}",
+            value_text(duration)
+        )
+    })?;
     let text = |name: &str, default: &'static str| match request.get(name) {
         None | Some(Value::Null) => Some(default),
         Some(value) => value.as_str(),
@@ -452,7 +463,7 @@ impl FalVideo {
         crate::capabilities::check_request(&call.route.capability, &call.request)?;
         let credential = client.credential()?;
         let options = crate::wire::provider_options(call, OWNED)?;
-        let clip = clip(&call.request, Some(&call.route.limits))?;
+        let clip = clip(&call.request, Some((&call.route.model, &call.route.limits)))?;
         let first = match clip.first_frame {
             Some(frame) => Some(super::picture(call, frame, "first_frame")?),
             None => None,
@@ -896,7 +907,7 @@ mod tests {
                         "resolution": null, "aspect_ratio": null});
         let none = RouteLimits::default();
         let clip_of = |request: &Value| {
-            clip(request, Some(&none)).map(|c| {
+            clip(request, Some(("clip-a", &none))).map(|c| {
                 (
                     c.seconds,
                     c.resolution.to_string(),
@@ -908,7 +919,7 @@ mod tests {
         let with = |member: &str, value: Value| {
             let mut request = ok.clone();
             request[member] = value;
-            clip(&request, Some(&none)).unwrap_err()
+            clip(&request, Some(("clip-a", &none))).unwrap_err()
         };
         assert_eq!(
             with("prompt", json!("  ")),
@@ -921,7 +932,7 @@ mod tests {
         assert!(
             clip(
                 &json!({"prompt": "é".repeat(20_000), "first_frame": frame, "duration": 3}),
-                Some(&none)
+                Some(("clip-a", &none))
             )
             .is_ok()
         );
@@ -932,7 +943,7 @@ mod tests {
             json!({"prompt": "p", "duration": 3, "first_frame": null, "last_frame": frame});
         for request in [&frameless, &last_only] {
             assert_eq!(
-                clip(request, Some(&none)).unwrap_err(),
+                clip(request, Some(("clip-a", &none))).unwrap_err(),
                 "this route draws from a first frame"
             );
         }
@@ -940,10 +951,10 @@ mod tests {
             text_to_video: true,
             ..RouteLimits::default()
         };
-        let no_frame = clip(&frameless, Some(&text_to_video)).unwrap();
+        let no_frame = clip(&frameless, Some(("clip-a", &text_to_video))).unwrap();
         assert_eq!((no_frame.first_frame, no_frame.last_frame), (None, None));
         assert_eq!(
-            clip(&last_only, Some(&text_to_video)).unwrap_err(),
+            clip(&last_only, Some(("clip-a", &text_to_video))).unwrap_err(),
             "last_frame needs first_frame"
         );
         for (duration, shown) in [
@@ -969,7 +980,7 @@ mod tests {
         let mut no_duration = ok.clone();
         no_duration.as_object_mut().unwrap().remove("duration");
         assert_eq!(
-            clip(&no_duration, Some(&none)).unwrap_err(),
+            clip(&no_duration, Some(("clip-a", &none))).unwrap_err(),
             "this route draws whole seconds from 3 to 10, not null"
         );
     }
@@ -990,7 +1001,7 @@ mod tests {
         );
         assert_eq!(
             read(json!({"prompt": "p", "duration": 3.5})).unwrap_err(),
-            "this route draws whole seconds from 3, not 3.5"
+            "this route draws positive whole seconds, not 3.5"
         );
         assert_eq!(
             read(json!({"prompt": "p", "duration": 3, "aspect_ratio": "4:3"})).unwrap_err(),
@@ -1012,7 +1023,7 @@ mod tests {
             text_to_video: true,
             ..RouteLimits::default()
         };
-        let limits = Some(&limits);
+        let limits = Some(("clip-a", &limits));
         let request = |resolution: &str, duration: u64| json!({"prompt": "p", "duration": duration, "resolution": resolution});
         assert!(clip(&request("480p", 15), limits).is_ok());
         assert!(clip(&request("1080p", 3), limits).is_ok());
@@ -1035,8 +1046,8 @@ mod tests {
             text_to_video: true,
             ..RouteLimits::default()
         };
-        assert!(clip(&request("4k", 5), Some(&by_size)).is_ok());
-        assert!(clip(&request("480p", 5), Some(&by_size)).is_err());
+        assert!(clip(&request("4k", 5), Some(("clip-a", &by_size))).is_ok());
+        assert!(clip(&request("480p", 5), Some(("clip-a", &by_size))).is_err());
         // A tier whose size the adapter does not know is not held to one.
         let clip = ClipFacts {
             width: 480,

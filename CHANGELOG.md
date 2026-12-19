@@ -19,6 +19,7 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 ### Fixed
 
 - Hosted OpenRouter video calls report unsupported durations before forecasting or requesting approval when pinned Models facts cover the binding. [#190](https://github.com/gridaco/fx/issues/190)
+- The built-in fal image-to-video route uses its pinned Models duration limits and refuses unsupported durations before pricing a new plan. [#94](https://github.com/gridaco/fx/issues/94)
 
 ## [0.15.0] - 2026-12-11
 

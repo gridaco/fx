@@ -1,6 +1,7 @@
-//! Duration admission for existing hosted video bindings, using pinned Models facts.
+//! Duration admission for exact video endpoints, using pinned Models facts.
 
-use crate::routes::Route;
+use crate::money::Units;
+use crate::routes::{PriceUnit, Route, fal_endpoint_id};
 use grida_fx_protocol::{AdapterDiagnostic, DiagnosticPhase, DiagnosticSource};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -30,13 +31,22 @@ static FACTS: LazyLock<BTreeMap<String, Fact>> = LazyLock::new(|| {
         .expect("the bundled video duration facts are valid")
 });
 
-/// Validate an explicit duration on a covered, already admitted application binding.
-/// Omission, unknown bindings and other adapters keep their existing rules.
+/// Validate a duration on a covered video binding after routing.
 pub fn validate(route: &Route, seconds: Option<f64>) -> Result<(), String> {
+    if route.capability != "video.generate" {
+        return Ok(());
+    }
+    if route.provider == "fal" && route.contract["adapter"] == "fal-queue" {
+        let priced_seconds = route
+            .price
+            .max_units
+            .filter(|_| route.price.unit == PriceUnit::Second);
+        return validate_fal(&route.model, seconds, priced_seconds).map(|_| ());
+    }
     let Some(seconds) = seconds else {
         return Ok(());
     };
-    if route.capability != "video.generate"
+    if route.provider != "openrouter"
         || route.contract["adapter"] != "host#adapter"
         || route.canonical_model() != route.model
     {
@@ -45,6 +55,33 @@ pub fn validate(route: &Route, seconds: Option<f64>) -> Result<(), String> {
     let Some(fact) = FACTS.get(&route.id()) else {
         return Ok(());
     };
+    validate_fact(fact, seconds)
+}
+
+/// Check the native fal endpoint and then its pricing coverage. Returns false for an endpoint
+/// without bundled facts so the queue adapter can apply its legacy limits.
+pub fn validate_fal(
+    endpoint: &str,
+    seconds: Option<f64>,
+    priced_seconds: Option<Units>,
+) -> Result<bool, String> {
+    let endpoint = fal_endpoint_id(endpoint);
+    let Some(fact) = FACTS.get(&format!("{endpoint}@fal")) else {
+        return Ok(false);
+    };
+    let seconds =
+        seconds.ok_or_else(|| format!("{} requires a duration in whole seconds.", fact.label))?;
+    validate_fact(fact, seconds)?;
+    let units = Units::from_f64(seconds);
+    if priced_seconds.is_some_and(|max| units.min(max) != units) {
+        return Err(format!(
+            "the route's pricing does not cover a {seconds}-second request"
+        ));
+    }
+    Ok(true)
+}
+
+fn validate_fact(fact: &Fact, seconds: f64) -> Result<(), String> {
     let label = &fact.label;
     match &fact.duration {
         Durations::Set { values } => {
