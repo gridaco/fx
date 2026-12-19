@@ -12,9 +12,9 @@ A build system for generated assets.
 
 - **Priced before it spends.** The whole run is priced up front, and a live run reserves each call
   against its ceiling before making it.
-- **Generate one image or video.** Use `grida fx call` for still images, animated GIFs on
+- **Generate one asset.** Use `grida fx call` for text files, still images, animated GIFs on
   compatible routes, or text-to-video clips. The Node.js [`Fx` client](js/fx/README.md#hosted-direct-calls)
-  also starts direct calls and recovers retained jobs by request ID.
+  also starts direct media calls and recovers retained jobs by request ID.
 - **Fund workflows from your app.** [Attach a Node.js host session](js/fx/README.md#launcher-attached-cli-and-workflows)
   to supply routes, approve spending, and deliver verified files for ordinary CLI commands.
 - **Reuse and review completed work.** FX caches results and paid calls by content. Pause and
@@ -35,10 +35,21 @@ npm install @grida/fx    # the TypeScript SDK, for workflows and hosted media ge
 specific FX release independently, see [Standalone downloads](docs/guide/17-standalone-downloads.md).
 For other installation options, see [Ways to run FX](CONTRIBUTING.md#ways-to-run-fx).
 
+## Preview a text request
+
+FX 0.16.0 can save a plain-text response as a UTF-8 file. In a project with a
+`text.generate` route served by a project adapter, preview the request without spending.
+
+```sh
+grida fx call text.generate --prompt "Write one sentence about a lantern." --dry-run
+```
+
+See [Generate one text file](docs/guide/05-running.md#generate-one-text-file) for
+delivering the response to a file and testing the call offline with a stand-in.
+
 ## Preview a video
 
-With FX 0.15.0 or later, forecast a five-second text-to-video clip. The dry run works
-before you configure a provider key and spends nothing.
+Preview a five-second text-to-video clip before configuring a provider key.
 
 ```sh
 grida fx call video.generate --route alibaba/wan-3.0@gg \

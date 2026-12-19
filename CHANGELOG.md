@@ -12,6 +12,8 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-20
+
 ### Added
 
 - Save a plain-text response as a UTF-8 file with `fx/text.generate@1` in a workflow or `grida fx call text.generate` from the terminal. Both accept a project adapter or a stand-in.
@@ -189,7 +191,8 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 - Preview tag for the first stable release.
 
-[Unreleased]: https://github.com/gridaco/fx/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/gridaco/fx/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/gridaco/fx/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/gridaco/fx/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/gridaco/fx/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/gridaco/fx/compare/v0.12.0...v0.13.0
