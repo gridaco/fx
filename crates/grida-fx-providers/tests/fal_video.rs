@@ -332,22 +332,23 @@ fn an_uncatalogued_route_uses_its_authored_tiers_and_length() {
         ),
         "last_frame needs first_frame"
     );
-}
-
-#[test]
-fn the_catalogued_duration_and_the_priced_duration_are_checked_separately() {
+    // The built-in route draws from a first frame in the adapter's default set of tiers.
     let built_in = grida_fx_providers::routes::default_table().unwrap();
     let route = built_in.resolve("video.generate", ROUTE).unwrap();
     let limits = RouteLimits::of(route);
     assert!(!limits.text_to_video);
     let mut tiers = limits.tiers_by("resolution").unwrap().to_vec();
     tiers.sort();
-    let mut adapter_tiers: Vec<String> = video::RESOLUTIONS
+    let mut own: Vec<String> = video::RESOLUTIONS
         .iter()
         .map(|(name, _)| name.to_string())
         .collect();
-    adapter_tiers.sort();
-    assert_eq!(tiers, adapter_tiers);
+    own.sort();
+    assert_eq!(tiers, own);
+}
+
+#[test]
+fn the_catalogued_duration_and_the_priced_duration_are_checked_separately() {
     for (selector, duration, priced_seconds, reason) in [
         (
             ROUTE,
@@ -369,7 +370,6 @@ fn the_catalogued_duration_and_the_priced_duration_are_checked_separately() {
         ),
     ] {
         let mut call = call_on(selector, json!({"duration": duration}));
-        call.call.route.limits = limits.clone();
         call.call.route.limits.max_seconds = Some(Units::from_f64(priced_seconds));
         assert_eq!(refused(&call, test_keys()), reason);
     }

@@ -30,8 +30,8 @@
 //!
 //! The route's limits ([`RouteLimits`]) are the tiers it draws, when its price is tiered by
 //! `resolution` (else [`RESOLUTIONS`]), its price coverage, and its `text_to_video` feature.
-//! Exact endpoint durations come from the pinned Models catalogue. Other routes use the legacy
-//! whole-second interval from [`MIN_SECONDS`] to their pricing limit or [`MAX_SECONDS`].
+//! Exact endpoint durations come from the pinned Models catalogue. Uncatalogued routes use
+//! the legacy submit bounds (src/fal/README.md).
 //!
 //! Submit statuses: 4xx other than 408 and 429 is `Failed { Some(0), false }`; 408, 429, 500, 502
 //! and 503 are `NotReceived`; any other status, a 2xx without a usable handle, or a handle outside

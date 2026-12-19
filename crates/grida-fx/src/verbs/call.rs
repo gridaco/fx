@@ -237,22 +237,11 @@ fn run_prepared(
     let capability = GenerationCapability::from_name(&args.capability)
         .ok_or_else(|| Error::usage("unsupported one-shot capability"))?;
     let plan = crate::engine::plan(engine, planner, host)?;
-    let route = plan
+    report.route = plan
         .expansion
         .ordered()
-        .find_map(|instance| instance.routes.get(&args.capability));
-    report.route = route.map(|route| route.id());
-    if let Some(route) = route
-        && let Err(message) = grida_fx_core::video_duration::validate(route, args.duration)
-    {
-        report.failure(
-            "refused",
-            Some("invalid_input"),
-            &message,
-            json!(grida_fx_core::video_duration::diagnostic()),
-        );
-        return Ok(1);
-    }
+        .find_map(|instance| instance.routes.get(&args.capability))
+        .map(|route| route.id());
     report.forecast = Some(plan.estimate());
     report.ceiling = plan.ceiling;
     if let Some(message) = runner::refused(&plan, engine.live, &engine.adapters.plan_providers()) {

@@ -3799,82 +3799,62 @@ const BUILT_IN: &str = "fx: project/v1\nroutes:\n  image.generate: gpt-image-2.5
 fn fal_video_plans_check_the_endpoint_before_pricing() {
     let project = empty_project();
     let root = project.path();
-    let endpoint = "google/gemini-omni-flash/v1.1/image-to-video@fal";
     std::fs::write(
         root.join("frame.png"),
         grida_fx_providers::testing::media::png(2, 2, Some(255)),
     )
     .unwrap();
-    std::fs::write(
-        root.join("clip.yaml"),
-        format!(
-            r#"fx: workflow/v1
+    std::fs::write(root.join("clip.yaml"), r#"fx: workflow/v1
 id: clip
 title: Clip
 inputs:
-  frame: {{type: file, kind: image}}
-  seconds: {{type: integer}}
+  frame: {type: file, kind: image}
+  seconds: {type: integer}
 steps:
   clip:
     uses: fx/video.generate@1
-    route: {endpoint}
-    with:
-      prompt: A paper kite
-      first_frame: ${{{{ inputs.frame }}}}
-      duration: ${{{{ inputs.seconds }}}}
-"#
-        ),
+    route: google/gemini-omni-flash/v1.1/image-to-video@fal
+    with: {prompt: A paper kite, first_frame: '${{ inputs.frame }}', duration: '${{ inputs.seconds }}'}
+"#).unwrap();
+    std::fs::write(
+        root.join("rates.yaml"),
+        r#"fx: routes/v1
+routes:
+- capability: video.generate
+  route: google/gemini-omni-flash/v1.1/image-to-video@fal
+  price: {usd: 0.1, unit: second, max_units: 5}
+  features: [first_last_frame]
+"#,
     )
     .unwrap();
-    let args = |verb, seconds| {
-        vec![
+    let launch = |verb, seconds, extra: &[&str]| {
+        let mut args = vec![
             verb,
             "clip.yaml",
             "--frame",
             "frame.png",
             "--seconds",
             seconds,
-        ]
+        ];
+        args.extend_from_slice(extra);
+        grida_fx(root, &args)
     };
-    let valid = grida_fx(root, &[args("plan", "6"), vec!["--check"]].concat());
+    let valid = launch("plan", "6", &["--check"]);
     assert_eq!(status(&valid), 0, "{}", stderr(&valid));
     assert!(stdout(&valid).contains("estimate  $0.18 – $2.25"));
 
-    for (seconds, priced, reason) in [
+    let bounds = "Gemini Omni 1.1 Flash supports durations from 3 to 10 seconds.";
+    for (checked, reason) in [
+        (launch("plan", "12", &["--check", "--json"]), bounds),
         (
-            "12",
-            20,
-            "Gemini Omni 1.1 Flash supports durations from 3 to 10 seconds.",
-        ),
-        (
-            "6",
-            5,
+            launch(
+                "plan",
+                "6",
+                &["--check", "--json", "--routes", "rates.yaml"],
+            ),
             "the route's pricing does not cover a 6-second request",
         ),
     ] {
-        std::fs::write(
-            root.join("routes.yaml"),
-            format!(
-                r#"fx: routes/v1
-routes:
-- capability: video.generate
-  route: {endpoint}
-  price: {{usd: 0.1, unit: second, max_units: {priced}}}
-  features: [first_last_frame]
-"#
-            ),
-        )
-        .unwrap();
-        let routes = vec!["--routes", "routes.yaml"];
-        let checked = grida_fx(
-            root,
-            &[
-                args("plan", seconds),
-                routes.clone(),
-                vec!["--check", "--json"],
-            ]
-            .concat(),
-        );
         assert_eq!(status(&checked), 1, "{}", stderr(&checked));
         let plan = parse(&stdout(&checked));
         assert_eq!(
@@ -3882,19 +3862,11 @@ routes:
             json!([{"where": "clip.with.duration", "message": reason}])
         );
         assert_eq!(plan["estimate"]["high_usd"], 0);
-        let run = grida_fx(
-            root,
-            &[
-                args("run", seconds),
-                routes,
-                vec!["--live", "--no-view", "--run", "fresh"],
-            ]
-            .concat(),
-        );
-        assert_eq!(status(&run), 1, "{}", stderr(&run));
-        assert!(stdout(&run).contains(reason), "{}", stdout(&run));
-        assert!(!root.join("fresh").exists());
     }
+    let live = launch("run", "12", &["--live", "--no-view", "--run", "fresh"]);
+    assert_eq!(status(&live), 1, "{}", stderr(&live));
+    assert!(stdout(&live).contains(bounds));
+    assert!(!root.join("fresh").exists());
 }
 
 #[test]

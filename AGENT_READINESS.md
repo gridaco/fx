@@ -729,11 +729,6 @@ one-second dry run or live call reports the Models limit before a forecast or
 approval. A three-second call reaches the existing adapter. The direct Node
 estimate and start check the same declared binding.
 
-The built-in fal image-to-video route checks a supplied duration against pinned
-Models facts before pricing a new workflow plan. Submission also enforces the
-route's pricing coverage. Adapter replay tests distinguish the two refusals and
-verify an older clip against its saved request. [fal replay tests](crates/grida-fx-providers/tests/fal_video.rs)
-
 For AR-35, the [installed launcher fixture](tools/check_host_session.py) runs
 ordinary commands with and without an attachment. It covers a shell with two
 operation IDs, callbacks and delivery across disconnect, same-scope recovery,

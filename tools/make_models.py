@@ -344,18 +344,10 @@ def project_video_durations(models: dict[str, Any]) -> dict[str, Any]:
         selector = card.get("providers", {}).get("openrouter", {}).get("id")
         if selector is not None:
             add(card, "openrouter", selector, ("text", "text-or-image"))
-    for entry in digest.read_yaml_file(DEFAULT_ROUTES)["routes"]:
-        if (
-            entry.get("capability") != "video.generate"
-            or entry.get("contract", {}).get("adapter") != "fal-queue"
-        ):
-            continue
-        route = entry["route"]
-        place = CARDS[route]
-        if place is not None:
+    for route, place in CARDS.items():
+        if place is not None and place[0] == "video.models" and route.endswith("@fal"):
             section, card_id = place
-            selector, provider = route.rsplit("@", 1)
-            add(models[section][card_id], provider, selector, ("image",))
+            add(models[section][card_id], "fal", route.removesuffix("@fal"), ("image",))
     return durations
 
 
