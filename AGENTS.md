@@ -27,13 +27,27 @@ Guardrails for working in this repository. [README.md](README.md) says what FX i
 | `fixtures/control/` | Provider-free checkpoint and delayed-cleanup harness for cancellation acceptance, waiting, verified cleanup and resume. Copy it into a fresh project for each test. |
 | `tools/` | What runs outside the engine: the spec gate, the independent digest checker, packaging, `build_engine.py` (the engine into a checkout's SDK), `check_examples.py` and `make_models.py` (the pinned Grida Models facts the built-in routes are checked against). |
 
+## Project boundaries
+
+- **[Models](https://github.com/gridaco/models) owns the catalogue schema and provider facts.**
+  Use the verified pin for bundled facts. Report gaps upstream and repin the published fix.
+  Never hardcode missing provider limits in FX.
+- **FX owns its contracts and execution.** Implement [`spec/`](spec/) and update it first when
+  changing a contract. Keep engine logic in Rust, including expressions, identity, prompt
+  rendering, the agent loop and runtime facts. SDKs build documents, author nodes and host
+  node bodies. They never compute an identity.
+- **Hosts own integration and product policy.** Treat Grida like any other [host](spec/host.md).
+  Judge reports by evidence and impact. Fix shared FX defects in FX.
+
+Use [cross-project-triage](.agents/skills/cross-project-triage/SKILL.md) when deciding
+ownership, reviewing changes across these boundaries or verifying a downstream repin.
+
 ## Rules
 
 - **Issues and PRs use paired templates.** Read [CONTRIBUTING.md](CONTRIBUTING.md#issues) and the matching template under [`.github/`](.github/) before writing an issue or PR body, including with `--body-file`. For CLI changes, show the complete before and after interaction. For visual changes, attach screenshots or recordings. Use `gh pr create` / `gh pr edit` with `--attach` (GitHub CLI v2.99+, repository write access); repeat the flag for multiple files. Prefer the CLI over browser uploads when available. Keep generated evidence outside Git.
 - **Record user-facing changes.** Add a short entry under `Unreleased` in [CHANGELOG.md](CHANGELOG.md) in the same PR. Follow [RELEASING.md](RELEASING.md#releasing) when preparing a version.
 - **The repository is public.** Everything committed must be original and brand-neutral. Test fixtures and conformance cases use made-up names (`acme`, `img-a`, …); examples use the built-in table's route names, with original settings and characters. Test media is synthesized by a committed script or snippet (named next to the media), never generated art.
 - **The planning core is offline, and nothing spends without approval.** Engine preparation may make bounded read-only provider metadata lookups for a selected missing GG/OpenRouter image binding ([spec/model-selection.md](spec/model-selection.md)); `GRIDA_FX_NETWORK=off` forbids them. Authored routes remain independent, and explicit `--routes` disables discovery. Tests and CI use local fixtures, never call a real provider and hold no keys. A live generation call needs the owner's explicit go and a cap.
-- **The engine is the only place with engine logic.** Expressions, identity, prompt rendering, the agent loop and facts live in Rust. SDKs build documents, author nodes and host node bodies; they never compute an identity.
 - **One retry owner: the engine.** Transports and adapters never retry. A request is resent only when it provably was not received; every other repeat is a new, recorded and settled attempt, at most 6 in all.
 - **Never persist secrets.** No provider keys, authorization headers, signed URLs or private absolute paths in portable records, logs, caches or test fixtures. Provider keys come from the allowlisted environment, optional project `.env` or eligible entries in Grida's store, as specified in [spec/providers.md](spec/providers.md). The private, excluded `.fx/service/` coordination state may hold canonical local paths and its local control token, as specified in [spec/service.md](spec/service.md); never expose these in browser documents or portable artifacts.
 - **Examples run, and stand alone.** Each example folder works when copied out on its own (it is what `init` will offer as a template): links and paths inside it stay relative, and a link to anything outside it, the guide included, is an absolute `https://github.com/gridaco/fx/blob/main/…` URL. `tools/check_examples.py` checks the links. Their node bodies are real code and their routes are the built-in table's, and the plan output in a README is pasted from the engine. An example that needs something FX does not have yet (a capability without an adapter, a planned API) only plans: it may keep an illustrative route of its own and placeholder bodies, and its README says so. A change that alters what an example prints updates its README.
