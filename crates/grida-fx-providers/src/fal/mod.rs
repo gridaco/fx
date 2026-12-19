@@ -90,10 +90,7 @@ pub(crate) fn contract_refusal(
     crate::checks::contract(&call.route, own).err()
 }
 
-/// The route's model as an endpoint id: surrounding whitespace and `/` removed.
-pub(crate) fn endpoint(model: &str) -> &str {
-    model.trim().trim_matches('/')
-}
+pub(crate) use grida_fx_core::routes::fal_endpoint_id as endpoint;
 
 /// The answer's root (src/fal/README.md): the payload's `data` when that is an object, else
 /// the payload.

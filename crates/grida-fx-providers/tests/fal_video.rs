@@ -3,7 +3,7 @@
 //! request; every refusal runs over `NoNetwork`. Clips are the committed facts vectors
 //! (`spec/vectors/facts/mp4/`) and `testing::media::MP4_HEAD`.
 
-use grida_fx_core::money::Usd;
+use grida_fx_core::money::{Units, Usd};
 use grida_fx_providers::adapter::{
     Answer, AnsweredFile, CallRequest, Collected, LongJob, RouteLimits, Submitted,
 };
@@ -60,7 +60,11 @@ fn video(transport: &Arc<ReplayTransport>, clock: &Arc<FakeClock>) -> FalVideo {
 /// A call with a first frame; `request` members replace or add to the defaults (a `null` value
 /// removes the member).
 fn call(request: Value) -> TestCall {
-    let mut builder = CallBuilder::new("video.generate", ROUTE)
+    call_on(ROUTE, request)
+}
+
+fn call_on(route: &str, request: Value) -> TestCall {
+    let mut builder = CallBuilder::new("video.generate", route)
         .contract(json!({"adapter": "fal-queue", "adapter_behavior": 1}));
     let first = builder.file("image/png", &media::png(2, 2, Some(255)));
     let mut base = json!({"prompt": "A lantern sways.", "first_frame": first, "duration": 3,
@@ -250,12 +254,12 @@ fn a_submit_without_a_first_frame_sends_none_on_a_route_that_draws_from_the_prom
     );
 }
 
-/// The built-in route restated in a table of the user's own with other limits: priced per second
-/// up to 15.5, in tiers `480p` and `1080p`, and drawing from the prompt alone.
-fn declared_limits() -> RouteLimits {
+#[test]
+fn an_uncatalogued_route_uses_its_authored_tiers_and_length() {
+    let route = "acme/clip-a/text-to-video@fal";
     let table = grida_fx_core::routes::RouteTable::from_document(
         &json!({"fx": "routes/v1", "routes": [{
-            "capability": "video.generate", "route": ROUTE,
+            "capability": "video.generate", "route": route,
             "price": {"low_usd": 0.05, "high_usd": 0.15, "unit": "second", "max_units": 15.5,
                       "by": "resolution",
                       "tiers": {"480p": {"low_usd": 0.05, "high_usd": 0.06},
@@ -264,16 +268,11 @@ fn declared_limits() -> RouteLimits {
         "routes.yaml",
     )
     .unwrap();
-    RouteLimits::of(&table.entries[0])
-}
-
-#[test]
-fn the_route_s_tiers_and_length_are_what_a_submit_takes() {
-    let limits = declared_limits();
+    let limits = RouteLimits::of(&table.entries[0]);
     assert_eq!(limits.max_whole_seconds(), Some(15));
     assert!(limits.text_to_video);
     let with_limits = |request: Value| {
-        let mut call = call(request);
+        let mut call = call_on(route, request);
         call.call.route.limits = limits.clone();
         call
     };
@@ -281,15 +280,27 @@ fn the_route_s_tiers_and_length_are_what_a_submit_takes() {
     let body = json!({"prompt": "A lantern sways.", "aspect_ratio": "9:16", "resolution": "480p",
                       "duration": 15});
     let transport = Arc::new(ReplayTransport::new(vec![
-        Expect::post_json(SUBMIT_URL, Value::Null)
-            .credential("authorization", "Key test-fal-key")
-            .body(ExpectBody::JsonText(serde_json::to_string(&body).unwrap()))
-            .reply(ok(json!({"request_id": "req-1", "status_url": STATUS_URL,
-                             "response_url": RESPONSE_URL}))),
+        Expect::post_json(
+            "https://queue.fal.run/acme/clip-a/text-to-video",
+            Value::Null,
+        )
+        .credential("authorization", "Key test-fal-key")
+        .body(ExpectBody::JsonText(serde_json::to_string(&body).unwrap()))
+        .reply(ok(json!({
+            "request_id": "req-1",
+            "status_url": "https://queue.fal.run/acme/clip-a/requests/req-1/status",
+            "response_url": "https://queue.fal.run/acme/clip-a/requests/req-1",
+        }))),
     ]));
     assert_eq!(
         submit(&transport, &call),
-        Submitted::Accepted { handle: handle() }
+        Submitted::Accepted {
+            handle: json!({
+                "request_id": "req-1",
+                "status_path": "acme/clip-a/requests/req-1/status",
+                "response_path": "acme/clip-a/requests/req-1",
+            }),
+        }
     );
     for (request, sentence) in [
         (
@@ -321,20 +332,47 @@ fn the_route_s_tiers_and_length_are_what_a_submit_takes() {
         ),
         "last_frame needs first_frame"
     );
-    // The built-in route's limits are the adapter's own, and it draws from a first frame.
+}
+
+#[test]
+fn the_catalogued_duration_and_the_priced_duration_are_checked_separately() {
     let built_in = grida_fx_providers::routes::default_table().unwrap();
-    let route = &built_in.entries[&("video.generate".to_string(), ROUTE.to_string())];
+    let route = built_in.resolve("video.generate", ROUTE).unwrap();
     let limits = RouteLimits::of(route);
     assert!(!limits.text_to_video);
-    assert_eq!(limits.max_whole_seconds(), Some(video::MAX_SECONDS));
     let mut tiers = limits.tiers_by("resolution").unwrap().to_vec();
     tiers.sort();
-    let mut own: Vec<String> = video::RESOLUTIONS
+    let mut adapter_tiers: Vec<String> = video::RESOLUTIONS
         .iter()
         .map(|(name, _)| name.to_string())
         .collect();
-    own.sort();
-    assert_eq!(tiers, own);
+    adapter_tiers.sort();
+    assert_eq!(tiers, adapter_tiers);
+    for (selector, duration, priced_seconds, reason) in [
+        (
+            ROUTE,
+            12,
+            15.5,
+            "Gemini Omni 1.1 Flash supports durations from 3 to 10 seconds.",
+        ),
+        (
+            " /google/gemini-omni-flash/v1.1/image-to-video/ @fal",
+            12,
+            15.5,
+            "Gemini Omni 1.1 Flash supports durations from 3 to 10 seconds.",
+        ),
+        (
+            ROUTE,
+            6,
+            5.0,
+            "the route's pricing does not cover a 6-second request",
+        ),
+    ] {
+        let mut call = call_on(selector, json!({"duration": duration}));
+        call.call.route.limits = limits.clone();
+        call.call.route.limits.max_seconds = Some(Units::from_f64(priced_seconds));
+        assert_eq!(refused(&call, test_keys()), reason);
+    }
 }
 
 #[test]
@@ -370,19 +408,19 @@ fn submit_refusals_send_nothing() {
         ),
         (
             json!({"duration": 12}),
-            "this route draws whole seconds from 3 to 10, not 12".into(),
+            "Gemini Omni 1.1 Flash supports durations from 3 to 10 seconds.".into(),
         ),
         (
             json!({"duration": 3.5}),
-            "this route draws whole seconds from 3 to 10, not 3.5".into(),
+            "Gemini Omni 1.1 Flash requires a whole number of seconds.".into(),
         ),
         (
             json!({"duration": 2}),
-            "this route draws whole seconds from 3 to 10, not 2".into(),
+            "Gemini Omni 1.1 Flash supports durations from 3 to 10 seconds.".into(),
         ),
         (
             json!({"duration": null}),
-            "this route draws whole seconds from 3 to 10, not null".into(),
+            "Gemini Omni 1.1 Flash requires a duration in whole seconds.".into(),
         ),
         (
             json!({"resolution": "8k"}),
@@ -444,7 +482,7 @@ fn submit_refusals_send_nothing() {
             &call(json!({"duration": 12, "first_frame": unknown})),
             test_keys()
         ),
-        "this route draws whole seconds from 3 to 10, not 12"
+        "Gemini Omni 1.1 Flash supports durations from 3 to 10 seconds."
     );
 }
 
@@ -1420,9 +1458,9 @@ fn the_check_compares_size_and_duration() {
 fn a_job_is_checked_whatever_its_route_now_declares() {
     // adapters.md §4: a route's limits are not identity, so a job sent at a tier, a length or
     // without a frame its route then took is checked against its request alone.
-    let mut call = call(json!({"first_frame": null, "resolution": "720p", "duration": 5}));
+    let mut call = call(json!({"first_frame": null, "resolution": "720p", "duration": 12}));
     call.call.route.limits = RouteLimits {
-        max_seconds: Some(grida_fx_core::money::Units::from_f64(4.0)),
+        max_seconds: Some(Units::from_f64(4.0)),
         tiers: Some(("resolution".into(), vec!["480p".into()])),
         ..RouteLimits::default()
     };
@@ -1440,14 +1478,14 @@ fn a_job_is_checked_whatever_its_route_now_declares() {
         answer
     };
     assert_eq!(
-        adapter.check(&call, &answer(media::mp4(720, 1280, 24, 120))),
+        adapter.check(&call, &answer(media::mp4(720, 1280, 24, 288))),
         Ok(())
     );
     assert_eq!(
         adapter
             .check(&call, &answer(media::mp4(720, 1280, 24, 72)))
             .unwrap_err(),
-        "the clip runs 3.000 s, not 5 s"
+        "the clip runs 3.000 s, not 12 s"
     );
 }
 

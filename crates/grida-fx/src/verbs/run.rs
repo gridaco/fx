@@ -239,6 +239,15 @@ fn execute(args: &RunArgs, cwd: PathBuf, resume: Option<ResumeContext<'_>>) -> R
     } else {
         args.run.as_ref().map(|folder| cwd.join(folder))
     };
+    let resuming_saved_plan = recorded_folder
+        .as_ref()
+        .is_some_and(|folder| folder.join("plan.json").is_file())
+        && resume
+            .as_ref()
+            .is_none_or(|context| context.rerun.is_none());
+    if resuming_saved_plan {
+        planner.routes.check_video_durations(false);
+    }
     #[cfg(unix)]
     if recorded_folder
         .as_deref()
@@ -291,6 +300,7 @@ fn execute(args: &RunArgs, cwd: PathBuf, resume: Option<ResumeContext<'_>>) -> R
             deliveries: &deliveries,
             resolved_models: prepared.facts,
             recorded_folder,
+            resuming_saved_plan,
             rerun,
             viewer_receipt,
         },
@@ -336,6 +346,7 @@ struct RunPreparation<'a> {
     deliveries: &'a [Delivery],
     resolved_models: serde_json::Value,
     recorded_folder: Option<PathBuf>,
+    resuming_saved_plan: bool,
     rerun: Option<Rerun<'a>>,
     viewer_receipt: Option<&'a super::viewer_run::Receipt>,
 }
@@ -354,6 +365,7 @@ fn plan_and_run(
         deliveries,
         resolved_models,
         recorded_folder,
+        resuming_saved_plan,
         rerun,
         viewer_receipt,
     } = prepared;
@@ -465,7 +477,10 @@ fn plan_and_run(
         yes_up_to,
         takes_file: super::takes_file(planner),
         existing: allocation.is_none()
-            && (args.resume.is_some() || args.recover || expected_invocation.is_some()),
+            && (resuming_saved_plan
+                || args.resume.is_some()
+                || args.recover
+                || expected_invocation.is_some()),
         attempt: allocation
             .as_ref()
             .map(|allocation| allocation.start.clone()),

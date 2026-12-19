@@ -356,7 +356,7 @@ impl Expander<'_> {
                 );
             }
             if own
-                && self.env.routes.validate_host_video_durations
+                && self.env.routes.validate_video_durations
                 && let Some(Val::Number(seconds)) = with.get("duration")
                 && let Err(message) = crate::video_duration::validate(&route, Some(*seconds))
             {

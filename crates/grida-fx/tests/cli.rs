@@ -3796,6 +3796,108 @@ fn integrated_a_live_run_needs_a_ceiling() {
 const BUILT_IN: &str = "fx: project/v1\nroutes:\n  image.generate: gpt-image-2.5-sunburst@openai\n";
 
 #[test]
+fn fal_video_plans_check_the_endpoint_before_pricing() {
+    let project = empty_project();
+    let root = project.path();
+    let endpoint = "google/gemini-omni-flash/v1.1/image-to-video@fal";
+    std::fs::write(
+        root.join("frame.png"),
+        grida_fx_providers::testing::media::png(2, 2, Some(255)),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("clip.yaml"),
+        format!(
+            r#"fx: workflow/v1
+id: clip
+title: Clip
+inputs:
+  frame: {{type: file, kind: image}}
+  seconds: {{type: integer}}
+steps:
+  clip:
+    uses: fx/video.generate@1
+    route: {endpoint}
+    with:
+      prompt: A paper kite
+      first_frame: ${{{{ inputs.frame }}}}
+      duration: ${{{{ inputs.seconds }}}}
+"#
+        ),
+    )
+    .unwrap();
+    let args = |verb, seconds| {
+        vec![
+            verb,
+            "clip.yaml",
+            "--frame",
+            "frame.png",
+            "--seconds",
+            seconds,
+        ]
+    };
+    let valid = grida_fx(root, &[args("plan", "6"), vec!["--check"]].concat());
+    assert_eq!(status(&valid), 0, "{}", stderr(&valid));
+    assert!(stdout(&valid).contains("estimate  $0.18 – $2.25"));
+
+    for (seconds, priced, reason) in [
+        (
+            "12",
+            20,
+            "Gemini Omni 1.1 Flash supports durations from 3 to 10 seconds.",
+        ),
+        (
+            "6",
+            5,
+            "the route's pricing does not cover a 6-second request",
+        ),
+    ] {
+        std::fs::write(
+            root.join("routes.yaml"),
+            format!(
+                r#"fx: routes/v1
+routes:
+- capability: video.generate
+  route: {endpoint}
+  price: {{usd: 0.1, unit: second, max_units: {priced}}}
+  features: [first_last_frame]
+"#
+            ),
+        )
+        .unwrap();
+        let routes = vec!["--routes", "routes.yaml"];
+        let checked = grida_fx(
+            root,
+            &[
+                args("plan", seconds),
+                routes.clone(),
+                vec!["--check", "--json"],
+            ]
+            .concat(),
+        );
+        assert_eq!(status(&checked), 1, "{}", stderr(&checked));
+        let plan = parse(&stdout(&checked));
+        assert_eq!(
+            plan["problems"],
+            json!([{"where": "clip.with.duration", "message": reason}])
+        );
+        assert_eq!(plan["estimate"]["high_usd"], 0);
+        let run = grida_fx(
+            root,
+            &[
+                args("run", seconds),
+                routes,
+                vec!["--live", "--no-view", "--run", "fresh"],
+            ]
+            .concat(),
+        );
+        assert_eq!(status(&run), 1, "{}", stderr(&run));
+        assert!(stdout(&run).contains(reason), "{}", stdout(&run));
+        assert!(!root.join("fresh").exists());
+    }
+}
+
+#[test]
 fn integrated_a_plan_without_routes_files_is_priced_from_the_built_in_table() {
     let project = drawing_project(BUILT_IN);
     let output = grida_fx(project.path(), &["price", "case"]);

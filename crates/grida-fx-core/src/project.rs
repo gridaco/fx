@@ -473,7 +473,9 @@ pub(crate) fn read_lock_at(root: &Path) -> Result<LockFile> {
 
 /// Sets up a plan (module doc).
 pub fn make_planner(request: &PlanRequest, host: &mut dyn NodeHost) -> Result<Planner> {
-    make_planner_with_routes(request, host, None)
+    let mut planner = make_planner_with_routes(request, host, None)?;
+    planner.routes.check_video_durations(true);
+    Ok(planner)
 }
 
 /// Resolve a run's workflow ID and source without requiring its original input options.
@@ -645,14 +647,16 @@ pub fn make_call_planner(
     call: GenerationCall<'_>,
     host: &mut dyn NodeHost,
 ) -> Result<Planner> {
-    call_planner(
+    let mut planner = call_planner(
         request,
         call,
         Project::find(&request.cwd)?,
         host,
         true,
         None,
-    )
+    )?;
+    planner.routes.check_video_durations(true);
+    Ok(planner)
 }
 
 /// Plan a one-shot CLI call using normal project selector defaults and admitted host routes.

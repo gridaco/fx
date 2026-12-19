@@ -51,7 +51,9 @@ grida fx call video.generate --route alibaba/wan-3.0@gg \
   --live --max-usd "$APPROVED_USD" --out compass.mp4
 ```
 
-To animate an existing illustration, see the [image-to-video example](../../examples/movie-sprite/README.md).
+The built-in fal route checks duration against its pinned Models facts before a
+new plan prices the clip. To animate an existing illustration, see the
+[image-to-video example](../../examples/movie-sprite/README.md).
 
 When an application supplies an OpenRouter video binding, FX can check the
 duration against its pinned Models facts. An invalid duration shows the allowed

@@ -229,11 +229,15 @@ adapters. A route advertises the formats its binding serves. The documented fal 
 configuration uses a project provider to select the dedicated SVG and decomposition
 endpoints. [Image formats and layers](../docs/guide/13-providers.md#image-formats-and-layers)
 
-The same pin supplies a separate projection of structured OpenRouter text-video
-endpoint duration facts. FX uses the exact admitted application binding to look
-up its duration range or enum. The facts do not admit routes, set prices or
-defaults, or enter route identity. A binding without a published structured
-duration keeps its existing checks.
+The same pin supplies structured duration facts for admitted OpenRouter
+application bindings and the built-in fal image-to-video endpoint. FX selects
+the range or enum by exact endpoint and adapter and checks explicit durations
+before pricing new plans. The projection supplies duration facts. Route admission,
+prices, defaults and identity retain their existing sources. Routes without a
+projected duration keep their existing checks. The fal route's per-second
+`price.max_units` caps pricing coverage independently of the endpoint's supported
+durations. Retained fal jobs
+collect against the saved request. [fal adapter reference](../crates/grida-fx-providers/src/fal/README.md)
 
 ## 4. Renamed features
 
