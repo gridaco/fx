@@ -723,6 +723,12 @@ recovers with the selected route's admitted facts, and distinguishes a
 provider-confirmed failure from a lost reply. The Node SDK tests check scoped
 list, estimate and start requests with a host catalog larger than the wire limit.
 
+The [installed launcher fixture](fixtures/host/session/check.mjs) exercises the
+same application-supplied Omni binding before and after duration preflight. A
+one-second dry run or live call reports the Models limit before a forecast or
+approval. A three-second call reaches the existing adapter. The direct Node
+estimate and start check the same declared binding.
+
 For AR-35, the [installed launcher fixture](tools/check_host_session.py) runs
 ordinary commands with and without an attachment. It covers a shell with two
 operation IDs, callbacks and delivery across disconnect, same-scope recovery,

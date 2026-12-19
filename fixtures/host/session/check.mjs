@@ -11,7 +11,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { adapter, Fx } from "@grida/fx";
 
 const self = fileURLToPath(import.meta.url);
@@ -1532,10 +1532,103 @@ async function callerPublication(grida) {
   }
 }
 
+async function videoDurationGate(grida) {
+  const capability = "video.generate";
+  const route = "google/gemini-omni-1.2-flash@openrouter";
+  const inputs = (duration) => ({ prompt: "A brass ball rolls once", duration });
+  const message = /Gemini Omni 1\.2 Flash supports durations from 3 to 15 seconds/;
+  async function run(sdk, engine, before) {
+    const cwd = project("video-duration");
+    const publicVideo = join(cwd, "video.mp4");
+    let approvals = 0;
+    const submitted = [];
+    const state = directory("video-duration-state");
+    const client = new sdk.Fx({ host: {
+      directory: state, authority,
+      defaults: { [capability]: route },
+      bindings: [{
+        route: { capability, route, features: ["text_to_video"], price: { usd: 0.25 } },
+        adapter: sdk.adapter({
+          version: 1, jobs: [capability],
+          submit: async (call) => {
+            submitted.push(call.request.duration);
+            if (call.request.duration === 1) {
+              return { outcome: "refused", reason: "The original media funding is unavailable" };
+            }
+            return { outcome: "accepted", handle: { key: call.key } };
+          },
+          collect: async () => ({ outcome: "answered", files: { video }, costUsd: 0.25 }),
+        }),
+      }],
+      env: { GRIDA_FX_BIN: engine, GRIDA_FX_NETWORK: "off" },
+    } });
+    const session = await client.listen(makeCallbacks(state, cwd, {
+      authorize: () => { approvals++; return { maxUsd: 0.25 }; },
+    }));
+    const call = (duration, ...args) => launch(grida, cwd, [
+      "call", capability, "--prompt", inputs(duration).prompt, "--duration", String(duration), ...args,
+    ], { ...session.env, GRIDA_FX_BIN: engine });
+    try {
+      const preview = await call(1, "--dry-run");
+      const live = refused(await call(1, "--live"));
+      if (before) {
+        assert.match(succeeded(preview).stdout, /forecast/);
+        assert.match(live.stdout, /The original media funding is unavailable/);
+        assert.equal(approvals, 1);
+        assert.deepEqual(submitted, [1]);
+      } else {
+        assert.match(refused(preview).stdout, message);
+        assert.match(live.stdout, message);
+        for (const flag of ["--dry-run", "--live"]) {
+          const denied = JSON.parse(refused(await call(1, flag, "--json")).stdout);
+          assert.equal(denied.status, "refused");
+          assert.equal(denied.error.code, "invalid_input");
+          assert.match(denied.error.message, message);
+          assert.equal(denied.forecast, null);
+        }
+        const request = { capability, route, inputs: inputs(1) };
+        for (const denied of [await client.calls.estimate(request), await client.calls.start(request, {
+          requestId: "a".repeat(32), maxUsd: 0.25,
+        })]) {
+          assert.equal(denied.status, "refused");
+          assert.equal(denied.error.code, "invalid_input");
+          assert.match(denied.error.message, message);
+          assert.equal(denied.forecast, null);
+        }
+        assert.equal(approvals, 0);
+        assert.deepEqual(submitted, []);
+      }
+      const valid = JSON.parse(succeeded(await call(3, "--live", "--json", "--out", "video.mp4")).stdout);
+      assert.equal(valid.route, route);
+      assert.equal(resolve(cwd, valid.output), publicVideo);
+      assert.deepEqual(readFileSync(publicVideo), video);
+      assert.deepEqual(submitted, before ? [1, 3] : [3]);
+      assert.equal(approvals, before ? 2 : 1);
+      for (const [flag, result] of [["--dry-run", preview], ["--live", live]]) {
+        console.log(`${before ? "FX 0.15.0" : "Candidate"} · attached --duration 1 ${flag} (exit ${result.status})\n${result.stdout.trimEnd()}`);
+      }
+    } finally {
+      await session.close();
+    }
+  }
+
+  const legacyEngine = process.env.FX_TEST_LEGACY_ENGINE;
+  const legacySdk = process.env.FX_TEST_LEGACY_SDK;
+  if (legacyEngine !== undefined || legacySdk !== undefined) {
+    assert.ok(legacyEngine && legacySdk, "provide both the released FX engine and SDK");
+    await run(await import(pathToFileURL(legacySdk).href), legacyEngine, true);
+  }
+  await run({ Fx, adapter }, process.env.GRIDA_FX_BIN, false);
+  console.log("Omni duration gate → one second refused before forecast or approval · three seconds reached the same adapter");
+}
+
 const [, , grida, mode, state, cwd, kind] = process.argv;
 if (mode === "--detached") {
   await detachedLauncher(grida, state, cwd, kind);
+} else if (mode === "--video-duration-gate") {
+  await videoDurationGate(grida);
 } else {
+  await videoDurationGate(grida);
   await scopedDiscovery(grida);
   await direct(grida);
   await workflows(grida);

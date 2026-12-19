@@ -863,6 +863,22 @@ impl Lead<'_> {
                 format!("{capability} on {route_id} has no retained provider task to recover"),
             ));
         }
+        if collect.is_none()
+            && let Err(message) = grida_fx_core::video_duration::validate(
+                route,
+                request.get("duration").and_then(Value::as_f64),
+            )
+        {
+            let mut data = known.data();
+            data.insert(
+                "diagnostic".into(),
+                serde_json::to_value(grida_fx_core::video_duration::diagnostic())
+                    .expect("diagnostic is JSON"),
+            );
+            return Err(CallError::Rpc(
+                RpcError::new(ErrorCode::InvalidParams, message).with_data(Value::Object(data)),
+            ));
+        }
 
         if let Some(consent) = services
             .engine

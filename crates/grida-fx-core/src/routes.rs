@@ -540,6 +540,8 @@ pub struct RouteTable {
     pub entries: IndexMap<(String, String), Route>,
     /// Preparation failures, used only when no admitted entry matches. Never identity.
     resolution_errors: BTreeMap<(String, String), String>,
+    /// Apply current video duration facts when planning new hosted work.
+    pub(crate) validate_host_video_durations: bool,
 }
 
 impl RouteTable {
@@ -556,6 +558,14 @@ impl RouteTable {
 
     pub fn new() -> RouteTable {
         RouteTable::default()
+    }
+
+    /// The live catalogue of an application host. Receipt tables are read from their saved facts.
+    pub fn for_host_admission() -> RouteTable {
+        RouteTable {
+            validate_host_video_durations: true,
+            ..RouteTable::default()
+        }
     }
 
     /// Reads one `fx: routes/v1` table (already loaded from YAML) on its own, with FX's own

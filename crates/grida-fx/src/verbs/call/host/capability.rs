@@ -593,6 +593,18 @@ fn prepare(
         reply.refuse("invalid_input", "call inputs must be an object");
         return Ok(None);
     };
+    if let Err(message) = grida_fx_core::video_duration::validate(
+        selected.route(),
+        inputs.get("duration").and_then(Value::as_f64),
+    ) {
+        reply.report.failure(
+            "refused",
+            Some("invalid_input"),
+            &message,
+            json!(grida_fx_core::video_duration::diagnostic()),
+        );
+        return Ok(None);
+    }
     if capability == GenerationCapability::Image
         && let Ok(format) = grida_fx_providers::capabilities::image_output_format(&call.inputs)
         && !format.is_supported(&RouteLimits::of(selected.route()).image_output_features)

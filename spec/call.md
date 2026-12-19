@@ -268,6 +268,12 @@ workflows. Provider-specific inputs use the standard `provider_options` object.
 The adapter defines supported video resolutions. A resolution outside the
 named price tiers uses the route's overall price range.
 
+For an admitted OpenRouter application video binding with bundled
+[duration facts](providers.md#3-the-built-in-route-table), estimation and start
+check a supplied duration before forecasting. An out-of-bounds duration returns
+`invalid_input` with the allowed values. The same check applies to attached
+one-shot calls, including `--dry-run`.
+
 The `bindings` array admits one entry per capability and selector. Listing
 resolves the bindings for the requested capability. Estimation, start and
 collection resolve the exact binding for the call. Duplicate matching bindings

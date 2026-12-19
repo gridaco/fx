@@ -355,6 +355,15 @@ impl Expander<'_> {
                     format!("{} does not support {}", route.id(), missing.join(", ")),
                 );
             }
+            if own
+                && self.env.routes.validate_host_video_durations
+                && let Some(Val::Number(seconds)) = with.get("duration")
+                && let Err(message) = crate::video_duration::validate(&route, Some(*seconds))
+            {
+                self.problem(&format!("{where_}.with.duration"), message);
+                routes.insert(capability.clone(), route);
+                continue;
+            }
             prices.push(call_price(&route, with, count));
             routes.insert(capability.clone(), route);
         }
@@ -508,6 +517,45 @@ mod tests {
             "routes.yaml",
         )
         .unwrap()
+    }
+
+    #[test]
+    fn hosted_video_duration_precedes_pricing_on_new_plans_only() {
+        let selector = "google/gemini-omni-1.2-flash@openrouter";
+        let mut declared = step("fx/video.generate@1");
+        declared.route = Some(selector.into());
+        let mut fixture = Fixture::new(&[("clip", declared.clone())]);
+        let recorded = routes(serde_json::json!([{
+            "capability":"video.generate", "route":selector,
+            "contract":{"adapter":"host#adapter"}, "price":{"usd":0.01},
+        }]));
+        fixture.routes = crate::routes::RouteTable::for_host_admission();
+        fixture.routes.overlay(recorded.clone());
+        let run = |fixture: &mut Fixture, seconds| {
+            let mut expander = fixture.expander();
+            let (_, prices) = expander.bind_routes(
+                &declared,
+                "clip",
+                &paid("video.generate", "video.generate"),
+                &IndexMap::from([("duration".into(), Val::Number(seconds))]),
+            );
+            (prices, expander.problems)
+        };
+        let (prices, problems) = run(&mut fixture, 1.0);
+        assert!(prices.is_empty());
+        assert_eq!(problems[0].where_, "clip.with.duration");
+        assert_eq!(
+            problems[0].message,
+            "Gemini Omni 1.2 Flash supports durations from 3 to 15 seconds."
+        );
+        let (prices, problems) = run(&mut fixture, 3.0);
+        assert_eq!(prices.len(), 1);
+        assert!(problems.is_empty());
+
+        fixture.routes = recorded;
+        let (prices, problems) = run(&mut fixture, 1.0);
+        assert_eq!(prices.len(), 1);
+        assert!(problems.is_empty());
     }
 
     #[test]

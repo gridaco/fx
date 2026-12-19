@@ -1,0 +1,182 @@
+{
+  "alibaba/wan-3.0@openrouter": {
+    "duration": {
+      "enum": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "type": "integer"
+    },
+    "label": "Wan 3.0"
+  },
+  "black-forest-labs/flux-3-video@openrouter": {
+    "duration": {
+      "enum": [
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20
+      ],
+      "type": "integer"
+    },
+    "label": "FLUX 3 Video"
+  },
+  "bytedance/seedance-2.0@openrouter": {
+    "duration": {
+      "enum": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "type": "integer"
+    },
+    "label": "Seedance 2.0"
+  },
+  "bytedance/seedance-2.5@openrouter": {
+    "duration": {
+      "enum": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "type": "integer"
+    },
+    "label": "Seedance 2.5"
+  },
+  "google/gemini-omni-1.2-flash@openrouter": {
+    "duration": {
+      "maximum": 15,
+      "minimum": 3,
+      "type": "integer"
+    },
+    "label": "Gemini Omni 1.2 Flash"
+  },
+  "google/veo-3.1-fast@openrouter": {
+    "duration": {
+      "enum": [
+        4,
+        6,
+        8
+      ],
+      "type": "integer"
+    },
+    "label": "Veo 3.1 Fast"
+  },
+  "google/veo-3.1-lite@openrouter": {
+    "duration": {
+      "enum": [
+        4,
+        6,
+        8
+      ],
+      "type": "integer"
+    },
+    "label": "Veo 3.1 Lite"
+  },
+  "google/veo-3.1@openrouter": {
+    "duration": {
+      "enum": [
+        4,
+        6,
+        8
+      ],
+      "type": "integer"
+    },
+    "label": "Veo 3.1"
+  },
+  "x-ai/grok-imagine-video-1.5@openrouter": {
+    "duration": {
+      "enum": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "type": "integer"
+    },
+    "label": "Grok Imagine Video 1.5"
+  }
+}

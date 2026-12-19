@@ -252,6 +252,8 @@ before using `grida fx jobs --forget KEY`. See
   Preview with `--dry-run` and use `--live`, an authorized ceiling where required,
   and `--out FILE` to execute and deliver. See the
   [media guide](https://github.com/gridaco/fx/blob/main/docs/guide/call.md).
+  An application-supplied OpenRouter video binding with pinned Models duration
+  facts reports unsupported durations before forecasting or approval.
 - A Node.js app can use `new Fx({ host })` with a private durable directory, funding
   authority and exact route bindings. Save a 32-character lowercase hexadecimal
   request ID before calling `fx.calls.start(request, { requestId, maxUsd })`.

@@ -1,4 +1,4 @@
-"""Write and check crates/grida-fx-providers/routes/models.json (spec/providers.md section 3).
+"""Write and check the bundled Models facts (spec/providers.md section 3).
 
 FX pins a Grida Models release (https://github.com/gridaco/models) and stores a projection for
 crates/grida-fx-providers/tests/models.rs to check the built-in route table.
@@ -23,6 +23,9 @@ holds only the members of its schema object that KEEP lists, and of a card or th
 what concerns the route's provider (Grida Models' name for it, PROVIDERS): its
 ``provider_coverage``, its binding under ``providers``, and the card's own ``endpoints`` when the
 provider is the card's ``reference_provider`` (Tripo's cards record Tripo's endpoints there).
+
+The offline video gate reads a separate projection of exact OpenRouter text-video endpoint
+duration parameters from the same release. Only structured bounds and enums are carried.
 
 Writing also holds CARDS to the release: each card must bind its route's model on its provider
 (``binds``), and no card may bind a route CARDS gives none, so a card that appears is not missed.
@@ -53,11 +56,12 @@ import digest  # noqa: E402  (a sibling script, not a package)
 ROUTES_DIR = REPO / "crates" / "grida-fx-providers" / "routes"
 DEFAULT_ROUTES = ROUTES_DIR / "default.yaml"
 OUT = ROUTES_DIR / "models.json"
+VIDEO_DURATIONS = REPO / "crates" / "grida-fx-core" / "src" / "video_durations.json"
 # Section 3 names the pin.
 SPEC = REPO / "spec" / "providers.md"
 
 REPOSITORY = "https://github.com/gridaco/models"
-RELEASE = "v2.20261209.0"
+RELEASE = "v2.20261219.0"
 ASSET = "models.v2.json"
 SCHEMA_ASSET = "models.v2.schema.json"
 SUMS = "SHA256SUMS"
@@ -290,6 +294,76 @@ def text(projection: dict[str, Any]) -> str:
     return json.dumps(projection, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+def duration_limits(parameter: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep the two structured, positive whole-second duration shapes the gate understands."""
+    supported = {"type", "enum", "minimum", "maximum"}
+    if parameter.get("type") != "integer" or parameter.keys() - supported:
+        return None
+
+    def positive_seconds(value: Any) -> bool:
+        return type(value) is int and 1 <= value <= 0xFFFFFFFF
+
+    values = parameter.get("enum")
+    minimum, maximum = parameter.get("minimum"), parameter.get("maximum")
+    if isinstance(values, list) and values and all(map(positive_seconds, values)):
+        if any(bound is not None for bound in (minimum, maximum)):
+            return None
+        return {"type": "integer", "enum": sorted(set(values))}
+    if (
+        values is None
+        and positive_seconds(minimum)
+        and positive_seconds(maximum)
+        and minimum <= maximum
+    ):
+        return {"type": "integer", "minimum": minimum, "maximum": maximum}
+    return None
+
+
+def project_video_durations(models: dict[str, Any]) -> dict[str, Any]:
+    """Project only an unambiguous text endpoint for the exact provider binding."""
+    durations = {}
+    for card in models.get("video.models", {}).values():
+        binding = card.get("providers", {}).get("openrouter", {})
+        selector = binding.get("id")
+        endpoints = [
+            endpoint
+            for endpoint in binding.get("endpoints", [])
+            if endpoint["id"] == selector and endpoint.get("input") in ("text", "text-or-image")
+        ]
+        if len(endpoints) != 1:
+            continue
+        parameter = endpoints[0].get("parameters", {}).get("duration", {})
+        limits = duration_limits(parameter)
+        if limits is not None:
+            route = f"{selector}@openrouter"
+            if route in durations:
+                raise SystemExit(f"make_models: multiple video cards bind {route}")
+            durations[route] = {"label": card["label"], "duration": limits}
+    return durations
+
+
+def check_video_durations() -> list[str]:
+    path = VIDEO_DURATIONS.relative_to(REPO).as_posix()
+    try:
+        written = VIDEO_DURATIONS.read_text(encoding="utf-8")
+        facts = json.loads(written)
+    except (OSError, json.JSONDecodeError) as error:
+        return [f"{path}: {error}"]
+    if not isinstance(facts, dict) or written != text(facts):
+        return [f"{path}: run tools/make_models.py --release {RELEASE}"]
+    return [
+        f"{path}: invalid duration facts for {route}"
+        for route, fields in facts.items()
+        if not route.endswith("@openrouter")
+        or not isinstance(fields, dict)
+        or set(fields) != {"label", "duration"}
+        or not isinstance(fields["label"], str)
+        or not fields["label"].strip()
+        or not isinstance(fields["duration"], dict)
+        or duration_limits(fields["duration"]) != fields["duration"]
+    ]
+
+
 # ---------------------------------------------------------------------------------------------
 # The release
 
@@ -492,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         if args.folder is not None:
             parser.error("--from goes with --release")
-        problems = check()
+        problems = check() + check_video_durations()
         for problem in problems:
             print(problem, file=sys.stderr)
         if problems:
@@ -512,7 +586,8 @@ def main(argv: list[str] | None = None) -> int:
             print(problem, file=sys.stderr)
         return 1
     OUT.write_text(text(project(models, raw, args.release)), encoding="utf-8")
-    problems = check()
+    VIDEO_DURATIONS.write_text(text(project_video_durations(models)), encoding="utf-8")
+    problems = check() + check_video_durations()
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:

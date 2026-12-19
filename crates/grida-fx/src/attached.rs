@@ -222,7 +222,7 @@ pub fn attach(locator: OsString, token: Option<String>) -> Result<(), Error> {
         directory: attachment.directory,
         caller_cwd,
         delivery_available: attachment.delivery_available,
-        routes: RouteTable::new(),
+        routes: RouteTable::for_host_admission(),
         defaults: attachment.defaults,
         bindings: BTreeMap::new(),
     };

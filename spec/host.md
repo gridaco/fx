@@ -87,6 +87,10 @@ verifies artifacts from the caller's scratch area before adopting them.
   A dynamic workflow branch is checked when its step becomes concrete.
   Approval for a plan with deferred steps also binds the effective route defaults
   and provider preferences the engine uses to resolve those steps.
+- For an admitted OpenRouter application video binding with bundled duration
+  facts, check known durations before pricing and approval. Check deferred
+  durations when resolved, before file authorization, reservation or dispatch.
+  Retained provider jobs collect under their original admission.
 - When a concrete paid workflow call references files, `host.authorize_files`
   presents the route, call identity and verified named file digests. The host
   can examine those exact cached bytes. The engine verifies the files again

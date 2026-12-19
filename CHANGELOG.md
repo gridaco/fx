@@ -16,6 +16,10 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 - Save a plain-text response as a UTF-8 file with `fx/text.generate@1` in a workflow or `grida fx call text.generate` from the terminal. Both accept a project adapter or a stand-in.
 
+### Fixed
+
+- Hosted OpenRouter video calls report unsupported durations before forecasting or requesting approval when pinned Models facts cover the binding. [#190](https://github.com/gridaco/fx/issues/190)
+
 ## [0.15.0] - 2026-12-11
 
 ### Added
