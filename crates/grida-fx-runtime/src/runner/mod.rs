@@ -1335,7 +1335,6 @@ impl Scheduler<'_> {
                     self.emit(&Event::Problem {
                         where_: problem.where_.clone(),
                         message: problem.message.clone(),
-                        diagnostic: problem.video_input.as_ref().map(|error| error.diagnostic()),
                     })?;
                     return Ok(Some(problem.to_string()));
                 }
@@ -1347,7 +1346,6 @@ impl Scheduler<'_> {
                     self.emit(&Event::Problem {
                         where_: problem.where_.clone(),
                         message: problem.message.clone(),
-                        diagnostic: problem.video_input.as_ref().map(|error| error.diagnostic()),
                     })?;
                 }
                 return Ok(Some(format!(
@@ -1449,7 +1447,6 @@ impl Scheduler<'_> {
                 self.emit(&Event::Problem {
                     where_: STAND_IN_WHERE.to_string(),
                     message: ANSWERER_EXITED.to_string(),
-                    diagnostic: None,
                 })?;
                 stop = Some(ANSWERER_EXITED.to_string());
             }
@@ -1639,7 +1636,6 @@ impl Scheduler<'_> {
                 self.emit(&Event::Problem {
                     where_: done.id,
                     message: stop.clone(),
-                    diagnostic: None,
                 })?;
                 Ok(Some(stop))
             }
@@ -1692,7 +1688,6 @@ impl Scheduler<'_> {
                 self.emit(&Event::Problem {
                     where_: path,
                     message: never_ran(&waits),
-                    diagnostic: None,
                 })?;
                 incomplete = true;
             }
@@ -1705,7 +1700,6 @@ impl Scheduler<'_> {
                     self.emit(&Event::Problem {
                         where_: format!("outputs.{name}"),
                         message: sentence.clone(),
-                        diagnostic: None,
                     })?;
                     stopped.get_or_insert(sentence);
                     incomplete = true;
@@ -1769,7 +1763,6 @@ impl Scheduler<'_> {
         let _ = self.emit(&Event::Problem {
             where_: self.workflow.clone(),
             message: fault.message.clone(),
-            diagnostic: None,
         });
         if cleanup_verified {
             let _ = self.services.control.begin_finalization();

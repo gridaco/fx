@@ -43,7 +43,7 @@ enable that transport against the supervisor's policy.
 The worker's private callback connection uses [FX's framed JSON-RPC](protocol.md#1-transport).
 The worker authenticates `host.attach` with its connection token and sets
 `requires_publication` for a caller using the relay or broker. The application
-returns `{version, directory, authority, bindings, defaults?, delivery_available?, exchange_directory?, recovery_operation?}`.
+returns `{version, directory, authority, bindings, defaults?, delivery_available?}`.
 It sets `delivery_available` when it can publish files to the caller. A binding is an
 installed `{capability, route, credential?}` or an application
 `{route, adapter_version, adapter_kind}` with a routes/v1 entry and an
@@ -56,9 +56,7 @@ The peer returns the matching version and one capability over the existing
 [adapter protocol](adapters.md#9-project-adapters). FX dispatches each adapter
 operation by capability, exact selector and the binding contract. The peer
 does not receive a project fetch grant. Installed adapters use their own
-request and result mapping. With an explicit `credential`, the worker uses
-its direct transport. An installed `{capability, route, transport: "host"}`
-binding keeps the credential with the application and uses the exchange below.
+mapping, transport and explicitly supplied credential.
 
 The trusted worker reads project files from a private snapshot supplied by the
 caller. A one-shot `call` stages only `fx.yaml`, `fx.lock`, and regular route tables
@@ -77,29 +75,6 @@ original workspace, including any readable `.env` files. They receive no broker
 descriptor, callback token or provider keys from the trusted worker. The worker
 verifies artifacts from the caller's scratch area before adopting them.
 
-### Installed provider exchanges
-
-The first mediated bindings are the installed OpenRouter text-to-video routes.
-The host supplies a private, canonical `exchange_directory` beneath its state
-directory. The worker calls `host.exchange` on the authenticated callback after
-durable acceptance. It sends the operation ID and kind, recovery flag,
-capability, exact route and binding identity, call key and attempt, operation
-stage, HTTP method, URL, lane, headers, authentication intent, timeout, response
-cap and exchange ID. The host checks the accepted operation or retained receipt,
-its route grant and the permitted destination. It checks the current credential
-and starts the exchange in the same custody operation. The worker does not
-receive that credential or any credential echoed by the provider.
-
-The worker and host transfer bodies as private files known to that exchange.
-The control frame carries a basename, byte length and SHA-256 digest. A receiver
-checks ownership, permissions, regular-file type, length and digest before
-using the bytes. The exchange owns cleanup. The host enforces the transport
-rules in [adapters.md](adapters.md#2-the-transport), including bounded transfer,
-deadlines, no redirects, credential-free download lanes and the network switch.
-The authenticated OpenRouter status and content requests use the provider lane.
-Claim `not_sent` only with evidence of a pre-send refusal or failure. A lost
-reply after forwarding leaves a paid submit uncertain. The engine owns retries.
-
 ## 2. Plan, authorize and execute
 
 - `grida-fx nodes CAPABILITY` lists the attachment's admitted routes.
@@ -112,9 +87,10 @@ reply after forwarding leaves a paid submit uncertain. The engine owns retries.
   A dynamic workflow branch is checked when its step becomes concrete.
   Approval for a plan with deferred steps also binds the effective route defaults
   and provider preferences the engine uses to resolve those steps.
-- Validate known options against the exact binding before forecasting or
-  requesting approval. Check deferred options when the call becomes concrete,
-  before file approval, a call hold or dispatch.
+- For an admitted OpenRouter application video binding with bundled duration
+  facts, check known durations before pricing and approval. Check deferred
+  durations when resolved, before file authorization, reservation or dispatch.
+  Retained provider jobs collect under their original admission.
 - When a concrete paid workflow call references files, `host.authorize_files`
   presents the route, call identity and verified named file digests. The host
   can examine those exact cached bytes. The engine verifies the files again
@@ -159,10 +135,6 @@ and route contract before contacting a provider. A different authority, an
 incompatible binding, or a missing attachment refuses provider recovery. The
 engine does not submit a fresh paid job while recovering. An ambiguous submit
 without a retained handle requires reconciliation with the provider.
-
-An isolated host may declare `recovery_operation` with the exact retained
-operation ID in the attachment reply. The worker refuses new approval and
-restricts receipt access and recovery to that operation under the same authority.
 
 The original attachment authority is required for ordinary local inspection
 and control of a managed run. Completed delivery uses recorded output and the

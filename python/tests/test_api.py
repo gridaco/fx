@@ -698,24 +698,6 @@ def test_a_plan_with_problems_is_not_ok(fake: Fake, project: Path) -> None:
     assert planned.phases() == []
 
 
-def test_plan_preserves_validation_diagnostic(fake: Fake, project: Path) -> None:
-    problem = {
-        "where": "clip.with.duration",
-        "message": "Motion supports durations of 4, 6, 8 seconds.",
-        "diagnostic": {
-            "source": "engine",
-            "phase": "validate",
-            "code": "invalid_input",
-            "field": "duration",
-        },
-    }
-    fake.reply(
-        plan={"stdout": json.dumps({**REFUSED_GRAPH, "problems": [problem]})},
-        price={"stdout": json.dumps({**PRICE, "phases": []}), "status": 1},
-    )
-    assert fx.plan("gallery", cwd=project).problems == [problem]
-
-
 def test_an_engine_error_raises_its_message(fake: Fake, project: Path) -> None:
     fake.reply(plan={"stderr": "grida-fx: no workflow nope here\n", "status": 2})
     with pytest.raises(fx.FxError) as raised:

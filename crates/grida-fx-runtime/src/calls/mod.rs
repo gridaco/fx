@@ -51,8 +51,6 @@
 //!    as values), reserved per attempt by the retry owner under the run's ceiling and the
 //!    instance's step budgets. An unpriced route instead holds the remaining applicable
 //!    authorization; temporary occupancy by another attempt is waited for without a route slot.
-//!    Before a new send or submit, the request must fit any declared binding limits. A refusal
-//!    reaches neither file approval nor the ledger, and a retained job can still be collected.
 //! 9. the retry owner ([`retry`]), with the engine's own check of the capability's answers
 //!    ([`engine_check`]: an `agent.turn` reply must be `{"text", "tool_calls"}`, spec/protocol.md
 //!    §6.2), after the adapter's check and the every-route check ([`checked`]); then the answer's
@@ -698,22 +696,6 @@ impl Lead<'_> {
             key: Some(key.clone()),
         };
         let store = &services.engine.store;
-        let members = request
-            .as_object()
-            .expect("capability request is an object");
-        let validate = || {
-            route.validate_video_inputs(members).map_err(|error| {
-                let mut data = known.data();
-                data.insert(
-                    "diagnostic".into(),
-                    serde_json::to_value(error.diagnostic()).expect("diagnostic is JSON"),
-                );
-                CallError::Rpc(
-                    RpcError::new(ErrorCode::InvalidParams, error.to_string())
-                        .with_data(Value::Object(data)),
-                )
-            })
-        };
 
         // 4. The call cache.
         if let Some(record) = store.load_call(&key) {
@@ -733,7 +715,6 @@ impl Lead<'_> {
             .as_ref()
             .filter(|_| services.ledger.is_some())
         {
-            validate()?;
             if let Some(ended) = self.stand_in(stand_in, &request, &route_ref, &known).await {
                 return ended;
             }
@@ -882,9 +863,21 @@ impl Lead<'_> {
                 format!("{capability} on {route_id} has no retained provider task to recover"),
             ));
         }
-
-        if collect.is_none() {
-            validate()?;
+        if collect.is_none()
+            && let Err(message) = grida_fx_core::video_duration::validate(
+                route,
+                request.get("duration").and_then(Value::as_f64),
+            )
+        {
+            let mut data = known.data();
+            data.insert(
+                "diagnostic".into(),
+                serde_json::to_value(grida_fx_core::video_duration::diagnostic())
+                    .expect("diagnostic is JSON"),
+            );
+            return Err(CallError::Rpc(
+                RpcError::new(ErrorCode::InvalidParams, message).with_data(Value::Object(data)),
+            ));
         }
 
         if let Some(consent) = services
@@ -939,6 +932,12 @@ impl Lead<'_> {
         }
 
         // 8. The hold, and what every attempt shares.
+        let Value::Object(members) = &request else {
+            return Err(known.error(
+                ErrorCode::InvalidParams,
+                "a capability request is a JSON object",
+            ));
+        };
         let with: IndexMap<String, Val> = members
             .iter()
             .map(|(name, value)| (name.clone(), Val::from_json(value)))

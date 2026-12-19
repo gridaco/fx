@@ -38,18 +38,13 @@ export interface GraphInstance {
   preview?: PreviewDescriptor;
 }
 export interface PendingRepeat { path: string; step?: string; max: number; phase: number; high_usd: number | null; known_high_usd?: number; unpriced_calls?: number; waiting_on?: string[] }
-interface ValidationDiagnostic {
-  source: "engine"; phase: "validate"; code: "invalid_input";
-  field: "prompt" | "duration" | "resolution" | "aspect_ratio" | "first_frame" | "last_frame" | "provider_options";
-  detail?: "unavailable"; redacted?: false; truncated?: false;
-}
 export interface GraphDocument {
   kind: "fx-graph-v1" | "fx-graph-v2";
   workflow: { id: string; title: string; description?: string; file?: string };
   instances: GraphInstance[];
   pending: PendingRepeat[];
   estimate: Price & { ceiling_usd: number | null };
-  problems?: { where: string; message: string; diagnostic?: ValidationDiagnostic }[];
+  problems?: { where: string; message: string }[];
   plan?: string;
   inputs?: Record<string, unknown>;
   stand_in?: true;
@@ -168,15 +163,6 @@ function typeEntry(value: unknown): boolean {
     && [source.files, source.resources].every((entries) => Object.entries(entries).every(([path, digest]) => isRelative(path) && isDigest(digest)));
 }
 
-function validationDiagnostic(value: unknown): boolean {
-  return isRecord(value) && fields(value, ["source", "phase", "code", "field"], ["detail", "redacted", "truncated"])
-    && value.source === "engine" && value.phase === "validate" && value.code === "invalid_input"
-    && typeof value.field === "string"
-    && ["prompt", "duration", "resolution", "aspect_ratio", "first_frame", "last_frame", "provider_options"].includes(value.field)
-    && optional(value, "detail", (item) => item === "unavailable")
-    && ["redacted", "truncated"].every((key) => optional(value, key, (item) => item === false));
-}
-
 /** Browser validation of the fields defined by spec/schemas/fx-graph-v1.schema.json. */
 export function parseGraph(value: unknown): GraphDocument {
   if (!isRecord(value) || (value.kind !== "fx-graph-v1" && value.kind !== "fx-graph-v2")) throw new Error("This viewer does not support the returned graph format.");
@@ -193,8 +179,7 @@ export function parseGraph(value: unknown): GraphDocument {
     && isPrice(value.estimate) && (incomplete || value.estimate.low_usd !== null)
     && (value.estimate.ceiling_usd === null || isAmount(value.estimate.ceiling_usd))
     && optional(value, "problems", (items) => Array.isArray(items) && items.every((item) => isRecord(item)
-      && fields(item, ["where", "message"], ["diagnostic"]) && isString(item.where) && isString(item.message)
-      && optional(item, "diagnostic", validationDiagnostic)))
+      && fields(item, ["where", "message"]) && isString(item.where) && isString(item.message)))
     && optional(value, "plan", isDigest) && optional(value, "inputs", isRecord)
     && optional(value, "stand_in", (item) => item === true)
     && optional(value, "takes_file", (item) => isString(item) && isRelative(item))

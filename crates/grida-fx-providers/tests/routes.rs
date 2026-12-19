@@ -77,11 +77,6 @@ fn image_contract(adapter: &str, behavior: &str) -> Value {
     json!({"adapter": adapter, "adapter_behavior": behavior})
 }
 
-fn openrouter_video_contract(seconds: u32) -> Value {
-    json!({"adapter": "openrouter-video", "adapter_behavior": 1,
-           "video_defaults": {"duration": seconds, "resolution": "720p", "aspect_ratio": "16:9"}})
-}
-
 /// Every route of the table, in its order. Editing a contract here and in the table is a
 /// deliberate change of every cache key the route serves (spec/identity.md §7).
 fn expected_routes() -> Vec<Expected> {
@@ -272,27 +267,9 @@ fn expected_routes() -> Vec<Expected> {
         ),
         expected(
             "video.generate",
-            "alibaba/wan-3.0@openrouter",
-            openrouter_video_contract(5),
-            ("0.05", "0.2"),
-        ),
-        expected(
-            "video.generate",
-            "google/gemini-omni-1.2-flash@openrouter",
-            openrouter_video_contract(5),
-            ("0.023172", "0.208512"),
-        ),
-        expected(
-            "video.generate",
             "google/gemini-omni-flash/v1.1/image-to-video@fal",
             json!({"adapter": "fal-queue", "adapter_behavior": 1}),
             ("0.03", "0.375"),
-        ),
-        expected(
-            "video.generate",
-            "google/veo-3.1@openrouter",
-            openrouter_video_contract(8),
-            ("0.4", "0.4"),
         ),
     ]
 }
@@ -383,13 +360,13 @@ fn written_rows(families: bool) -> Vec<Written> {
 }
 
 #[test]
-fn the_table_holds_32_routes_over_10_capabilities() {
+fn the_table_holds_29_routes_over_10_capabilities() {
     let table = table();
-    assert_eq!(table.entries.len(), 32);
+    assert_eq!(table.entries.len(), 29);
     let capabilities: BTreeSet<&str> = table.entries.keys().map(|(c, _)| c.as_str()).collect();
     assert_eq!(capabilities.len(), 10);
     assert!(
-        read_spec("providers.md").contains("It holds 32 routes over 10 capabilities."),
+        read_spec("providers.md").contains("It holds 29 routes over 10 capabilities."),
         "spec/providers.md §3 states the table's size"
     );
 }
@@ -444,7 +421,7 @@ fn every_fingerprint_input_is_as_written_down() {
 /// Every built-in route's fingerprint, as literal digests, in the table's order: what every cache
 /// key a built-in route serves is made from. Filling in a contract (spec/identity.md §7) moved
 /// none of them, and nothing else may.
-const FINGERPRINTS: [(&str, &str, &str); 32] = [
+const FINGERPRINTS: [(&str, &str, &str); 29] = [
     (
         "agent.turn",
         "openai/gpt-5.6-sol@gg",
@@ -587,23 +564,8 @@ const FINGERPRINTS: [(&str, &str, &str); 32] = [
     ),
     (
         "video.generate",
-        "alibaba/wan-3.0@openrouter",
-        "01b835330664b2d2d60a8f4ad3076bed8f5ef03cd597b87478a9f66639848c08",
-    ),
-    (
-        "video.generate",
-        "google/gemini-omni-1.2-flash@openrouter",
-        "1d61d21987d8206f7362c96421f492ccf5fa64ca0c5924d75d09d31084d236ea",
-    ),
-    (
-        "video.generate",
         "google/gemini-omni-flash/v1.1/image-to-video@fal",
         "8aed505f280948fe25cc885d9e9dabe770f6b523d7a6b0aa08d74f1b99756226",
-    ),
-    (
-        "video.generate",
-        "google/veo-3.1@openrouter",
-        "a62dc33af5195be970065e4adf05fe229ea93777c78068a93d1f3578d9306a90",
     ),
 ];
 
@@ -1115,34 +1077,18 @@ fn prices_and_tiers_parse() {
                 .iter()
                 .map(|(name, (low, high))| (name.as_str(), *low, *high))
                 .collect();
-            let expected = match (route.provider.as_str(), route.model.as_str()) {
-                ("gg", _) => vec![
+            let expected = match route.provider.as_str() {
+                "gg" => vec![
                     ("1080p", usd("0.2"), usd("0.2")),
                     ("480p", usd("0.05"), usd("0.05")),
                     ("720p", usd("0.1"), usd("0.2")),
                 ],
-                ("fal", _) => vec![
+                _ => vec![
                     ("1080p", usd("0.15"), usd("0.1875")),
                     ("360p", usd("0.03"), usd("0.0375")),
                     ("4k", usd("0.3"), usd("0.375")),
                     ("720p", usd("0.1"), usd("0.125")),
                 ],
-                ("openrouter", "alibaba/wan-3.0") => vec![
-                    ("480p", usd("0.05"), usd("0.05")),
-                    ("720p", usd("0.1"), usd("0.1")),
-                    ("1080p", usd("0.2"), usd("0.2")),
-                ],
-                ("openrouter", "google/gemini-omni-1.2-flash") => vec![
-                    ("360p", usd("0.023172"), usd("0.023172")),
-                    ("720p", usd("0.069504"), usd("0.069504")),
-                    ("1080p", usd("0.104256"), usd("0.104256")),
-                    ("4K", usd("0.208512"), usd("0.208512")),
-                ],
-                ("openrouter", "google/veo-3.1") => vec![
-                    ("720p", usd("0.4"), usd("0.4")),
-                    ("1080p", usd("0.4"), usd("0.4")),
-                ],
-                _ => panic!("unknown built-in video route {}", route.id()),
             };
             assert_eq!(tiers, expected, "{}", route.id());
         } else if plan.contains(&route.provider) {

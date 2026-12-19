@@ -30,12 +30,6 @@ export interface HostedCallAcceptance {
 export interface HostedCallFailure {
   readonly code: string;
   readonly message: string;
-  readonly diagnostic?: {
-    readonly source: "engine";
-    readonly phase: "validate";
-    readonly code: string;
-    readonly field: string;
-  };
 }
 
 export function hostedEnvironment(env: HostedEnvironmentOptions | undefined): Environment {
@@ -204,14 +198,6 @@ function exitCode(status: string, version: 1 | 2): number | undefined {
 export function callFailure(value: unknown): HostedCallFailure {
   if (!isPlainObject(value) || typeof value.code !== "string" || value.code === "" ||
       typeof value.message !== "string" || value.message === "") throw invalidReply();
-  const diagnostic = value.diagnostic;
-  if (isPlainObject(diagnostic) && diagnostic.source === "engine" && diagnostic.phase === "validate" &&
-      typeof diagnostic.code === "string" && typeof diagnostic.field === "string") {
-    return {
-      code: value.code, message: value.message,
-      diagnostic: { source: "engine", phase: "validate", code: diagnostic.code, field: diagnostic.field },
-    };
-  }
   return { code: value.code, message: value.message };
 }
 

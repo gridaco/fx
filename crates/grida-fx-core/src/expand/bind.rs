@@ -31,7 +31,6 @@
 use super::frame::FrameId;
 use super::{CallPrice, Expander};
 use crate::docs::workflow::Step;
-use crate::error::Problem;
 use crate::image_format::ImageFormat;
 use crate::routes::Route;
 use crate::spec::NodeSpec;
@@ -356,35 +355,14 @@ impl Expander<'_> {
                     format!("{} does not support {}", route.id(), missing.join(", ")),
                 );
             }
-            if own && capability == "video.generate" {
-                let known = [
-                    "prompt",
-                    "duration",
-                    "resolution",
-                    "aspect_ratio",
-                    "first_frame",
-                    "last_frame",
-                    "provider_options",
-                ]
-                .into_iter()
-                .filter_map(|field| {
-                    // Planning validates supplied values. An unresolved setting is checked
-                    // once the runtime has the actual request.
-                    match with.get(field)? {
-                        Val::Missing | Val::Failed(_) => None,
-                        value => Some((field.into(), value.plain()?)),
-                    }
-                })
-                .collect();
-                if let Err(error) = route.validate_video_inputs(&known) {
-                    self.problems.push(Problem {
-                        where_: format!("{where_}.with.{}", error.field()),
-                        message: error.to_string(),
-                        video_input: Some(error),
-                    });
-                    routes.insert(capability.clone(), route);
-                    continue;
-                }
+            if own
+                && self.env.routes.validate_host_video_durations
+                && let Some(Val::Number(seconds)) = with.get("duration")
+                && let Err(message) = crate::video_duration::validate(&route, Some(*seconds))
+            {
+                self.problem(&format!("{where_}.with.duration"), message);
+                routes.insert(capability.clone(), route);
+                continue;
             }
             prices.push(call_price(&route, with, count));
             routes.insert(capability.clone(), route);
@@ -542,75 +520,42 @@ mod tests {
     }
 
     #[test]
-    fn video_options_wait_for_unknown_values_and_refuse_known_values_before_pricing() {
+    fn hosted_video_duration_precedes_pricing_on_new_plans_only() {
+        let selector = "google/gemini-omni-1.2-flash@openrouter";
         let mut declared = step("fx/video.generate@1");
-        declared.route = Some("vid-a@acme".into());
+        declared.route = Some(selector.into());
         let mut fixture = Fixture::new(&[("clip", declared.clone())]);
-        fixture.routes = routes(serde_json::json!([{
-            "capability": "video.generate", "route": "vid-a@acme",
-            "video_limits": {"durations": [4, 6, 8], "resolutions": ["720p", "1080p"]},
-            "price": {"usd": 0.1},
+        let recorded = routes(serde_json::json!([{
+            "capability":"video.generate", "route":selector,
+            "contract":{"adapter":"host#adapter"}, "price":{"usd":0.01},
         }]));
-        let spec = paid("video.generate", "video.generate");
-        let mut expander = fixture.expander();
-        let mut with = IndexMap::from([(
-            "duration".to_string(),
-            Val::Pending(Box::new(crate::val::Pending::of("steps.base", None))),
-        )]);
-        let (_, forecast) = expander.bind_routes(&declared, "clip", &spec, &with);
-        assert_eq!(forecast.len(), 1);
-        assert!(expander.problems.is_empty());
-
-        with.insert("duration".into(), Val::Number(5.0));
-        let (_, forecast) = expander.bind_routes(&declared, "clip", &spec, &with);
-        assert!(forecast.is_empty());
-        let [problem] = expander.problems.as_slice() else {
-            panic!("expected one diagnostic: {:?}", expander.problems);
+        fixture.routes = crate::routes::RouteTable::for_host_admission();
+        fixture.routes.overlay(recorded.clone());
+        let run = |fixture: &mut Fixture, seconds| {
+            let mut expander = fixture.expander();
+            let (_, prices) = expander.bind_routes(
+                &declared,
+                "clip",
+                &paid("video.generate", "video.generate"),
+                &IndexMap::from([("duration".into(), Val::Number(seconds))]),
+            );
+            (prices, expander.problems)
         };
-        assert_eq!(problem.where_, "clip.with.duration");
+        let (prices, problems) = run(&mut fixture, 1.0);
+        assert!(prices.is_empty());
+        assert_eq!(problems[0].where_, "clip.with.duration");
         assert_eq!(
-            problem.message,
-            "vid-a@acme supports durations of 4, 6, 8 seconds."
+            problems[0].message,
+            "Gemini Omni 1.2 Flash supports durations from 3 to 15 seconds."
         );
-        let diagnostic = &serde_json::to_value(problem).unwrap()["diagnostic"];
-        assert_eq!(diagnostic["code"], "invalid_input");
-        assert_eq!(diagnostic["field"], "duration");
-    }
+        let (prices, problems) = run(&mut fixture, 3.0);
+        assert_eq!(prices.len(), 1);
+        assert!(problems.is_empty());
 
-    #[test]
-    fn openrouter_video_refuses_known_invalid_prompts_before_pricing() {
-        let mut declared = step("fx/video.generate@1");
-        declared.route = Some("vid-a@openrouter".into());
-        let mut fixture = Fixture::new(&[("clip", declared.clone())]);
-        fixture.routes = routes(serde_json::json!([{
-            "capability": "video.generate", "route": "vid-a@openrouter",
-            "contract": {"adapter": "openrouter-video"}, "price": {"usd": 0.1},
-        }]));
-        let spec = paid("video.generate", "video.generate");
-        let mut expander = fixture.expander();
-        let mut with = IndexMap::from([(
-            "prompt".to_string(),
-            Val::Pending(Box::new(crate::val::Pending::of("steps.brief", None))),
-        )]);
-        let (_, forecast) = expander.bind_routes(&declared, "clip", &spec, &with);
-        assert_eq!(forecast.len(), 1);
-        assert!(expander.problems.is_empty());
-
-        with.insert("prompt".into(), Val::Str("é".repeat(4096)));
-        let (_, forecast) = expander.bind_routes(&declared, "clip", &spec, &with);
-        assert_eq!(forecast.len(), 1);
-        assert!(expander.problems.is_empty());
-
-        for text in [" \n".into(), "é".repeat(4097)] {
-            with.insert("prompt".into(), Val::Str(text));
-            let (_, forecast) = expander.bind_routes(&declared, "clip", &spec, &with);
-            assert!(forecast.is_empty());
-            let problem = expander.problems.pop().unwrap();
-            assert_eq!(problem.where_, "clip.with.prompt");
-            let diagnostic = serde_json::to_value(problem).unwrap()["diagnostic"].clone();
-            assert_eq!(diagnostic["code"], "invalid_input");
-            assert_eq!(diagnostic["field"], "prompt");
-        }
+        fixture.routes = recorded;
+        let (prices, problems) = run(&mut fixture, 1.0);
+        assert_eq!(prices.len(), 1);
+        assert!(problems.is_empty());
     }
 
     #[test]

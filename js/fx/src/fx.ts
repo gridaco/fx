@@ -5,10 +5,9 @@ import { Plan, PlanRefused, plan, type RunResult, runAttachedPlan } from "./api.
 import type { Environment } from "./binary.js";
 import type { Exit } from "./engine.js";
 import { FxError } from "./errors.js";
-import { supportsHostTransport, type FxHostTransport } from "./host-exchange.js";
 import {
   type FxHostOperation, type FxHostOperationResult, type FxHostReceipt, type FxHostSession,
-  type FxHostSessionOptions, type InternalHostSession, openHostSession,
+  type FxHostSessionOptions, openHostSession,
 } from "./host-session.js";
 import { openCapabilityAdapter } from "./hosted-adapter.js";
 import type { HostedCallCredentials, HostedCallStartOptions } from "./hosted-calls.js";
@@ -74,20 +73,10 @@ export interface HostedRouteEntry<Capability extends string = HostedCapability> 
   readonly price?: HostedRoutePrice | null;
   readonly features?: readonly string[];
   readonly max_input_pictures?: number;
-  readonly video_limits?: HostedVideoLimits;
   readonly concurrency?: number;
   readonly requests_per_minute?: number;
   readonly contract?: Readonly<Record<string, JsonInput>>;
   readonly model_id?: string;
-}
-
-export interface HostedVideoLimits {
-  readonly model_label?: string;
-  readonly min_duration?: number;
-  readonly max_duration?: number;
-  readonly durations?: readonly number[];
-  readonly resolutions?: readonly string[];
-  readonly aspect_ratios?: readonly string[];
 }
 
 export type FxHostCredentials = {
@@ -96,13 +85,12 @@ export type FxHostCredentials = {
 };
 
 export type HostedRouteBinding<Capability extends string = HostedCapability> =
-  | ({
+  | {
       readonly capability: Capability;
       readonly route: HostedRouteSelector;
-    } & (
-      | { readonly credentials?: FxHostCredentials; readonly transport?: never }
-      | { readonly transport: FxHostTransport; readonly credentials?: never }
-    ))
+      /** Execution needs an explicitly supplied key. Listing and estimation need none. */
+      readonly credentials?: FxHostCredentials;
+    }
   | {
       readonly route: HostedRouteEntry<Capability>;
       /** An application adapter declared with `adapter()` and an explicit version. */
@@ -133,7 +121,6 @@ export interface HostedRoute {
   readonly maxDurationSeconds: number | null;
   /** Resolution names with explicit price tiers. */
   readonly resolutions: readonly string[] | null;
-  readonly videoLimits?: HostedVideoLimits;
   readonly contract: Readonly<Record<string, JsonValue>>;
 }
 
@@ -258,8 +245,7 @@ export interface FxHostWorkflows {
 }
 
 export type BoundRoute =
-  | { readonly capability: string; readonly route: HostedRouteSelector; readonly key: string | undefined;
-      readonly transport: FxHostTransport | undefined }
+  | { readonly capability: string; readonly route: HostedRouteSelector; readonly key: string | undefined }
   | { readonly route: HostedRouteEntry<string>; readonly adapter: AdapterRecord & { readonly version: number }; readonly kind: CallKind };
 
 type Command =
@@ -420,7 +406,6 @@ export class Fx {
     const requested = command.kind === "collect" ? command.retained
       : "call" in command ? command.call : undefined;
     const operation = command.kind === "collect" ? { kind: command.kind, request_id: command.request_id } : command;
-    let exchangeSession: InternalHostSession | undefined;
     let invocation: Awaited<ReturnType<typeof hostedCommand>>;
     try {
       const bindings: Record<string, unknown>[] = [];
@@ -434,17 +419,7 @@ export class Fx {
           continue;
         }
         if (installed) {
-          if (binding.transport !== undefined && (command.kind === "start" || command.kind === "collect")) {
-            exchangeSession ??= await openHostSession({
-              directory, authority: this.#authority, bindings: [binding], defaults: undefined, environment: this.#env,
-              direct: {
-                id: command.request_id, capability, route: selector, recovery: command.kind === "collect",
-                ceiling: command.kind === "start" ? command.max_usd : null,
-              },
-            }, { authorize: () => null });
-          }
-          bindings.push({ capability, route: selector, credential: live ? binding.key : undefined,
-            transport: binding.transport === undefined ? undefined : "host" });
+          bindings.push({ capability, route: selector, credential: live ? binding.key : undefined });
           continue;
         }
         let socket: string | undefined;
@@ -455,13 +430,12 @@ export class Fx {
         }
         bindings.push({ route: binding.route, adapter_version: binding.adapter.version, adapter_kind: binding.kind, adapter_socket: socket });
       }
-      invocation = await hostedCommand({ ...operation, version: 2, authority: this.#authority, ...(readBindings ? { bindings } : {}) }, directory, { ...this.#env, ...exchangeSession?.engineEnv }, {
+      invocation = await hostedCommand({ ...operation, version: 2, authority: this.#authority, ...(readBindings ? { bindings } : {}) }, directory, this.#env, {
         version: 2, kind: command.kind, id: "request_id" in command ? command.request_id : undefined,
         route: requested?.route, capability: requested?.capability, signal, onAccepted,
       });
     } finally {
       await Promise.all(sockets.map((socket) => socket.close()));
-      await exchangeSession?.close();
     }
     return { reply: await invocation.finish(), done: invocation.done, directory };
   }
@@ -470,17 +444,13 @@ export class Fx {
 function bindRoute(binding: HostedRouteBinding<string>): BoundRoute {
   if ("capability" in binding) {
     if (typeof binding.route !== "string" || "adapter" in binding) throw new TypeError("an installed binding needs a capability and route");
-    const { capability, route, credentials, transport } = binding;
-    if (transport !== undefined && (credentials !== undefined || typeof transport !== "function" ||
-        !supportsHostTransport(capability, route))) {
-      throw new TypeError("host transport needs a supported installed OpenRouter video route and keeps its credential in the host");
-    }
+    const { capability, route, credentials } = binding;
     const key = typeof credentials?.apiKey === "string" ? credentials.apiKey.trim() : undefined;
     if (credentials !== undefined && (!INSTALLED_PROVIDERS.includes(credentials.provider) ||
         route.slice(route.lastIndexOf("@") + 1) !== credentials.provider || !/^[\x21-\x7e]{1,4096}$/.test(key ?? ""))) {
       throw new TypeError("the credential must belong to the installed route's provider");
     }
-    return { capability, route, key, transport };
+    return { capability, route, key };
   }
   if (!isPlainObject(binding.route) || "credentials" in binding) throw new TypeError("an application binding needs a route entry");
   const record = adapterRecordOf(binding.adapter);
@@ -519,35 +489,11 @@ function readRoute(value: unknown, selected: HostedCapability, done: Exit): Host
       (!Array.isArray(resolutions) || !resolutions.every((resolution: unknown) => typeof resolution === "string"))) {
     throw invalidReply(done);
   }
-  const videoLimits = readVideoLimits(value.video_limits, done);
   return {
     capability: selected, route, modelId: nullableText(value.model_id ?? null), features: value.features,
     maxInputPictures: nullableCount(value.max_input_pictures ?? null), concurrency: nullableCount(value.concurrency ?? null),
     requestsPerMinute: nullableCount(value.requests_per_minute ?? null), maxDurationSeconds: nullableMoney(value.max_duration_seconds ?? null),
     resolutions, contract: value.contract as Record<string, JsonValue>,
-    ...(videoLimits === undefined ? {} : { videoLimits }),
-  };
-}
-
-function readVideoLimits(value: unknown, done: Exit): HostedVideoLimits | undefined {
-  if (value === null || value === undefined) return undefined;
-  if (!isPlainObject(value)) throw invalidReply(done);
-  const { model_label, min_duration, max_duration, durations, resolutions, aspect_ratios } = value;
-  const strings = (items: unknown): items is string[] =>
-    Array.isArray(items) && items.every((item: unknown) => typeof item === "string" && item !== "");
-  if (model_label !== undefined && (typeof model_label !== "string" || model_label === "") ||
-      min_duration !== undefined && !positiveInt(min_duration) || max_duration !== undefined && !positiveInt(max_duration) ||
-      durations !== undefined && (!Array.isArray(durations) || !durations.every(positiveInt)) ||
-      resolutions !== undefined && !strings(resolutions) || aspect_ratios !== undefined && !strings(aspect_ratios)) {
-    throw invalidReply(done);
-  }
-  return {
-    ...(model_label === undefined ? {} : { model_label }),
-    ...(min_duration === undefined ? {} : { min_duration }),
-    ...(max_duration === undefined ? {} : { max_duration }),
-    ...(durations === undefined ? {} : { durations }),
-    ...(resolutions === undefined ? {} : { resolutions }),
-    ...(aspect_ratios === undefined ? {} : { aspect_ratios }),
   };
 }
 

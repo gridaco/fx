@@ -13,7 +13,7 @@ use grida_fx_core::routes::Route;
 use grida_fx_providers::capabilities::capability;
 use grida_fx_providers::routes::default_table;
 use grida_fx_providers::{chat, elevenlabs, fal, openrouter, tripo, wire};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 const OPENAI_IMAGE: &str = "gpt-image-2.5-sunburst@openai";
@@ -207,8 +207,6 @@ struct Facts<'a> {
     endpoints: Vec<&'a Value>,
     /// A rig's check: the endpoints of the rig-check operation for the provider.
     check_endpoints: Vec<&'a Value>,
-    /// Additional binding facts retained for the bundled OpenRouter video routes.
-    video: &'a Value,
     /// Whether Grida Models lists the provider for the model (`listed`).
     coverage: Option<&'a str>,
 }
@@ -245,7 +243,6 @@ fn facts<'a>(models: &'a Value, route: &Route) -> Option<Facts<'a>> {
         binding,
         endpoints,
         check_endpoints,
-        video: &entry["video_facts"],
         coverage: card["provider_coverage"][provider]["disposition"].as_str(),
     })
 }
@@ -556,8 +553,7 @@ fn documented(route: &Route, facts: &Facts, feature: &str) -> Option<bool> {
         "structured_output" => flag("structured_output"),
         "tool_use" => flag("tools"),
         // Images: the endpoint's inputs and parameters.
-        "text_to_image" => input(&sent, &["text"]),
-        "text_to_video" => input(&sent, &["text"]) || facts.video["input"] == "text-or-image",
+        "text_to_image" | "text_to_video" => input(&sent, &["text"]),
         "image_input" => {
             input(&sent, &["image", "multi_image"])
                 || has(&sent, "image_urls")
@@ -633,7 +629,7 @@ fn honoured(adapter: &str, capability: &str) -> BTreeSet<&'static str> {
     let own: &[&str] = match adapter {
         "gg-structured" | "openrouter-structured" => &["structured_output", "image_input"],
         "gg-tool-loop" | "openrouter-tool-loop" => &["tool_use", "image_input"],
-        "gg-video" | openrouter::video::ADAPTER => &["text_to_video"],
+        "gg-video" => &["text_to_video"],
         "fal-queue" => &["text_to_video", "first_last_frame"],
         "tripo-multiview" => &["image_input", "multiview", "pbr", "quad", "textured_mesh"],
         "gg-mesh" => &["multiview", "pbr", "quad", "textured_mesh"],
@@ -645,84 +641,6 @@ fn honoured(adapter: &str, capability: &str) -> BTreeSet<&'static str> {
     };
     features.extend(own);
     features
-}
-
-#[test]
-fn openrouter_video_tiers_and_limits_follow_the_pinned_bindings() {
-    let models = models();
-    let mut seen = 0;
-    for route in routes()
-        .into_iter()
-        .filter(|route| route.contract["adapter"] == openrouter::video::ADAPTER)
-    {
-        seen += 1;
-        let facts = facts(&models, &route).expect("pinned video binding");
-        let limits = json!(route.video_limits);
-        assert_eq!(limits["model_label"], facts.video["label"]);
-        let durations = limits["durations"].as_array();
-        let min = durations
-            .and_then(|values| values.first())
-            .unwrap_or(&limits["min_duration"]);
-        let max = durations
-            .and_then(|values| values.last())
-            .unwrap_or(&limits["max_duration"]);
-        assert_eq!(min, &facts.video["min_duration"], "{}", route.id());
-        assert_eq!(max, &facts.video["max_duration"], "{}", route.id());
-        assert_eq!(
-            route.price.max_units.map(|units| units.mantissa),
-            max.as_i64().map(i128::from)
-        );
-        let sizes = limits["resolutions"].as_array().unwrap();
-        assert_eq!(sizes.len(), route.price.tiers.len());
-        for (size, (low, high)) in &route.price.tiers {
-            assert!(sizes.contains(&json!(size)));
-            let pricing = &facts.video["pricing"];
-            let rate = match pricing["type"].as_str() {
-                Some("provider_skus") => pricing["skus"][format!("duration_seconds_{size}")]
-                    .as_str()
-                    .unwrap()
-                    .to_owned(),
-                Some("per_second") => pricing["usd_per_second"][size]["audio"].to_string(),
-                _ => panic!("unknown rate evidence for {}", route.id()),
-            };
-            let published = Usd::parse(&rate).unwrap();
-            assert_eq!(
-                (*low, *high),
-                (published, published),
-                "{} {size}",
-                route.id()
-            );
-        }
-        match route.model.as_str() {
-            "alibaba/wan-3.0" => {
-                let endpoint = &sent_to(&route, &facts)[0];
-                let allowed: Vec<u64> = (min.as_u64().unwrap()..=max.as_u64().unwrap()).collect();
-                assert_eq!(endpoint["parameters"]["duration"]["enum"], json!(allowed));
-                assert_eq!(
-                    endpoint["parameters"]["resolution"]["enum"],
-                    limits["resolutions"]
-                );
-            }
-            "google/veo-3.1" => {
-                // The pin records the envelope. OpenRouter's model page documents the steps.
-                assert_eq!(limits["durations"], json!([4, 6, 8]));
-            }
-            _ => {}
-        }
-        if facts.video["aspect_ratios"].is_array() {
-            assert_eq!(limits["aspect_ratios"], facts.video["aspect_ratios"]);
-        } else {
-            // Omni's binding qualification documents its two aspect ratios.
-            assert_eq!(limits["aspect_ratios"], json!(["16:9", "9:16"]));
-            assert!(
-                facts.video["qualifications"][0]["notes"]
-                    .as_str()
-                    .unwrap()
-                    .contains("16:9 and 9:16")
-            );
-        }
-    }
-    assert_eq!(seen, 3);
 }
 
 /// R10 (docs/wg/provider-contract.md): a route's features are the provider's documented facts

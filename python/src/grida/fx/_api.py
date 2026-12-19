@@ -79,7 +79,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, BinaryIO, NotRequired, TypedDict
+from typing import Any, BinaryIO
 
 from grida.fx._builder import Workflow
 from grida.fx._protocol import (
@@ -173,14 +173,6 @@ class _Request:
         return args
 
 
-class PlanProblem(TypedDict):
-    """A planning refusal and its diagnostic when FX reports one."""
-
-    where: str
-    message: str
-    diagnostic: NotRequired[dict[str, Any]]
-
-
 class Plan:
     """A plan the engine made (module docstring)."""
 
@@ -195,18 +187,12 @@ class Plan:
         return not self.problems
 
     @property
-    def problems(self) -> list[PlanProblem]:
-        """The location, message and optional diagnostic for each planning refusal."""
-        problems: list[PlanProblem] = []
-        for problem in self.document.get("problems") or []:
-            entry = PlanProblem(
-                where=str(problem.get("where", "")), message=str(problem.get("message", ""))
-            )
-            diagnostic = problem.get("diagnostic")
-            if isinstance(diagnostic, dict):
-                entry["diagnostic"] = dict(diagnostic)
-            problems.append(entry)
-        return problems
+    def problems(self) -> list[dict[str, str]]:
+        """Each problem: ``where`` and ``message``."""
+        return [
+            {"where": str(problem.get("where", "")), "message": str(problem.get("message", ""))}
+            for problem in self.document.get("problems") or []
+        ]
 
     def estimate(self) -> tuple[float | None, float | None]:
         """Total forecast in USD; ``(None, None)`` when any paid work is unpriced."""

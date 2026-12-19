@@ -337,7 +337,12 @@ fn declared_steps(steps: &Steps, prefix: &str, found: &mut Map<String, Value>) {
 }
 
 fn problems(problems: &[Problem]) -> Value {
-    json!(problems)
+    Value::Array(
+        problems
+            .iter()
+            .map(|p| json!({"where": p.where_, "message": p.message}))
+            .collect(),
+    )
 }
 
 /// The price document from computed phases.

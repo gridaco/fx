@@ -1,4 +1,4 @@
-"""Write and check crates/grida-fx-providers/routes/models.json (spec/providers.md section 3).
+"""Write and check the bundled Models facts (spec/providers.md section 3).
 
 FX pins a Grida Models release (https://github.com/gridaco/models) and stores a projection for
 crates/grida-fx-providers/tests/models.rs to check the built-in route table.
@@ -23,6 +23,9 @@ holds only the members of its schema object that KEEP lists, and of a card or th
 what concerns the route's provider (Grida Models' name for it, PROVIDERS): its
 ``provider_coverage``, its binding under ``providers``, and the card's own ``endpoints`` when the
 provider is the card's ``reference_provider`` (Tripo's cards record Tripo's endpoints there).
+
+The offline video gate reads a separate projection of exact OpenRouter text-video endpoint
+duration parameters from the same release. Only structured bounds and enums are carried.
 
 Writing also holds CARDS to the release: each card must bind its route's model on its provider
 (``binds``), and no card may bind a route CARDS gives none, so a card that appears is not missed.
@@ -53,11 +56,12 @@ import digest  # noqa: E402  (a sibling script, not a package)
 ROUTES_DIR = REPO / "crates" / "grida-fx-providers" / "routes"
 DEFAULT_ROUTES = ROUTES_DIR / "default.yaml"
 OUT = ROUTES_DIR / "models.json"
+VIDEO_DURATIONS = REPO / "crates" / "grida-fx-core" / "src" / "video_durations.json"
 # Section 3 names the pin.
 SPEC = REPO / "spec" / "providers.md"
 
 REPOSITORY = "https://github.com/gridaco/models"
-RELEASE = "v2.20261209.0"
+RELEASE = "v2.20261219.0"
 ASSET = "models.v2.json"
 SCHEMA_ASSET = "models.v2.schema.json"
 SUMS = "SHA256SUMS"
@@ -92,24 +96,11 @@ CARDS: dict[str, tuple[str, str] | None] = {
     ),
     "eleven_v3@elevenlabs": ("audio.text_to_speech.models", "eleven_v3"),
     "alibaba/wan-3.0@gg": ("video.models", "alibaba/wan-3.0"),
-    "alibaba/wan-3.0@openrouter": ("video.models", "alibaba/wan-3.0"),
-    "google/gemini-omni-1.2-flash@openrouter": ("video.models", "google/gemini-omni-1.2-flash"),
     "google/gemini-omni-flash/v1.1/image-to-video@fal": (
         "video.models",
         "google/gemini-omni-1.1-flash",
     ),
-    "google/veo-3.1@openrouter": ("video.models", "google/veo-3.1"),
 }
-OPENROUTER_VIDEO = {
-    route
-    for route, place in CARDS.items()
-    if route.endswith("@openrouter") and place is not None and place[0] == "video.models"
-}
-# Video-specific facts are additional members in this release's schema. Keep their explicit
-# subset only for the matching bindings. The projection retains the release's rate representation.
-VIDEO_CARD_FIELDS = ("label", "min_duration", "max_duration", "aspect_ratios")
-VIDEO_BINDING_FIELDS = ("input", "pricing", "qualifications")
-VIDEO_PRICING_FIELDS = ("type", "usd_per_second", "skus", "source_url")
 RIGGING = "three_d.rigging.models"
 RIG_CHECK = "three_d.rig_check.operation"
 # FX's provider names that Grida Models spells otherwise.
@@ -263,21 +254,6 @@ def binds(card: dict[str, Any], route: str) -> bool:
     return False
 
 
-def project_video_facts(card: dict[str, Any]) -> dict[str, Any]:
-    """The duration envelope and exact OpenRouter video pricing evidence in the release."""
-
-    binding = card["providers"]["openrouter"]
-    out = {key: card[key] for key in VIDEO_CARD_FIELDS if key in card}
-    for key in VIDEO_BINDING_FIELDS:
-        if key in binding:
-            out[key] = binding[key]
-    if "pricing" in out:
-        out["pricing"] = {
-            key: out["pricing"][key] for key in VIDEO_PRICING_FIELDS if key in out["pricing"]
-        }
-    return out
-
-
 def project(models: dict[str, Any], raw: bytes, release: str) -> dict[str, Any]:
     routes: dict[str, Any] = {}
     for route, place in CARDS.items():
@@ -299,8 +275,6 @@ def project(models: dict[str, Any], raw: bytes, release: str) -> dict[str, Any]:
             raise SystemExit(f"make_models: {release} has no card {section} {card_id} for {route}")
         provider = models_provider(route)
         entry: dict[str, Any] = {"section": section, "card": project_card(card, provider, "card")}
-        if route in OPENROUTER_VIDEO:
-            entry["video_facts"] = project_video_facts(card)
         if section == RIGGING:
             entry["rig_check"] = project_card(models[RIG_CHECK], provider, "rig_check")
         routes[route] = entry
@@ -318,6 +292,76 @@ def project(models: dict[str, Any], raw: bytes, release: str) -> dict[str, Any]:
 
 def text(projection: dict[str, Any]) -> str:
     return json.dumps(projection, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def duration_limits(parameter: dict[str, Any]) -> dict[str, Any] | None:
+    """Keep the two structured, positive whole-second duration shapes the gate understands."""
+    supported = {"type", "enum", "minimum", "maximum"}
+    if parameter.get("type") != "integer" or parameter.keys() - supported:
+        return None
+
+    def positive_seconds(value: Any) -> bool:
+        return type(value) is int and 1 <= value <= 0xFFFFFFFF
+
+    values = parameter.get("enum")
+    minimum, maximum = parameter.get("minimum"), parameter.get("maximum")
+    if isinstance(values, list) and values and all(map(positive_seconds, values)):
+        if any(bound is not None for bound in (minimum, maximum)):
+            return None
+        return {"type": "integer", "enum": sorted(set(values))}
+    if (
+        values is None
+        and positive_seconds(minimum)
+        and positive_seconds(maximum)
+        and minimum <= maximum
+    ):
+        return {"type": "integer", "minimum": minimum, "maximum": maximum}
+    return None
+
+
+def project_video_durations(models: dict[str, Any]) -> dict[str, Any]:
+    """Project only an unambiguous text endpoint for the exact provider binding."""
+    durations = {}
+    for card in models.get("video.models", {}).values():
+        binding = card.get("providers", {}).get("openrouter", {})
+        selector = binding.get("id")
+        endpoints = [
+            endpoint
+            for endpoint in binding.get("endpoints", [])
+            if endpoint["id"] == selector and endpoint.get("input") in ("text", "text-or-image")
+        ]
+        if len(endpoints) != 1:
+            continue
+        parameter = endpoints[0].get("parameters", {}).get("duration", {})
+        limits = duration_limits(parameter)
+        if limits is not None:
+            route = f"{selector}@openrouter"
+            if route in durations:
+                raise SystemExit(f"make_models: multiple video cards bind {route}")
+            durations[route] = {"label": card["label"], "duration": limits}
+    return durations
+
+
+def check_video_durations() -> list[str]:
+    path = VIDEO_DURATIONS.relative_to(REPO).as_posix()
+    try:
+        written = VIDEO_DURATIONS.read_text(encoding="utf-8")
+        facts = json.loads(written)
+    except (OSError, json.JSONDecodeError) as error:
+        return [f"{path}: {error}"]
+    if not isinstance(facts, dict) or written != text(facts):
+        return [f"{path}: run tools/make_models.py --release {RELEASE}"]
+    return [
+        f"{path}: invalid duration facts for {route}"
+        for route, fields in facts.items()
+        if not route.endswith("@openrouter")
+        or not isinstance(fields, dict)
+        or set(fields) != {"label", "duration"}
+        or not isinstance(fields["label"], str)
+        or not fields["label"].strip()
+        or not isinstance(fields["duration"], dict)
+        or duration_limits(fields["duration"]) != fields["duration"]
+    ]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -485,8 +529,6 @@ def check() -> list[str]:
             continue
         section, card_id = place
         keys = {"section", "card"} | ({"rig_check"} if section == RIGGING else set())
-        if route in OPENROUTER_VIDEO:
-            keys.add("video_facts")
         if not isinstance(entry, dict) or set(entry) != keys:
             problems.append(f"{at}: holds exactly {', '.join(sorted(keys))}")
             continue
@@ -494,18 +536,6 @@ def check() -> list[str]:
         if entry["section"] != section or not isinstance(card, dict) or card.get("id") != card_id:
             problems.append(f"{at}: is not {section} {card_id}")
             continue
-        if route in OPENROUTER_VIDEO:
-            video = entry["video_facts"]
-            if not isinstance(video, dict) or set(video) - {
-                *VIDEO_CARD_FIELDS,
-                *VIDEO_BINDING_FIELDS,
-            }:
-                problems.append(f"{at}.video_facts: unexpected video facts")
-            elif "pricing" in video and (
-                not isinstance(video["pricing"], dict)
-                or set(video["pricing"]) - set(VIDEO_PRICING_FIELDS)
-            ):
-                problems.append(f"{at}.video_facts.pricing: unexpected pricing facts")
         provider = models_provider(route)
         for part, kind in (("card", "card"), ("rig_check", "rig_check")):
             if part not in entry:
@@ -536,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         if args.folder is not None:
             parser.error("--from goes with --release")
-        problems = check()
+        problems = check() + check_video_durations()
         for problem in problems:
             print(problem, file=sys.stderr)
         if problems:
@@ -556,7 +586,8 @@ def main(argv: list[str] | None = None) -> int:
             print(problem, file=sys.stderr)
         return 1
     OUT.write_text(text(project(models, raw, args.release)), encoding="utf-8")
-    problems = check()
+    VIDEO_DURATIONS.write_text(text(project_video_durations(models)), encoding="utf-8")
+    problems = check() + check_video_durations()
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:

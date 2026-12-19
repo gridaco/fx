@@ -846,7 +846,6 @@ fn calling_job(identity: &str) -> InstanceJob {
         concurrency: None,
         requests_per_minute: None,
         max_input_pictures: None,
-        video_limits: None,
         contract: json!({}),
         drift: None,
     };

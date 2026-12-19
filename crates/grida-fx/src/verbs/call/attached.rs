@@ -79,8 +79,16 @@ pub(super) fn execute(
     };
     let selector = route.id();
     report.route = Some(selector.clone());
-    if let Err(error) = route.validate_video_inputs(inputs) {
-        report.invalid_video_input(&error);
+    if let Err(message) = grida_fx_core::video_duration::validate(
+        route,
+        inputs.get("duration").and_then(Value::as_f64),
+    ) {
+        report.failure(
+            "refused",
+            Some("invalid_input"),
+            &message,
+            json!(grida_fx_core::video_duration::diagnostic()),
+        );
         return Ok(1);
     }
     if !host::valid_generation_inputs(capability, &Value::Object(inputs.clone()), route) {

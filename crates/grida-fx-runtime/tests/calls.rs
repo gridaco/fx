@@ -69,7 +69,6 @@ fn route(capability: &str, model: &str, provider: &str, high_micros: i64) -> Rou
         concurrency: None,
         requests_per_minute: None,
         max_input_pictures: None,
-        video_limits: None,
         contract: json!({}),
         drift: None,
     }
@@ -1777,6 +1776,75 @@ fn job_record(state: JobState, handle: Option<Value>) -> JobRecord {
 }
 
 #[tokio::test]
+async fn hosted_video_duration_rejects_new_calls_and_can_collect_an_old_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let capability = "video.generate";
+    let mut route = route(
+        capability,
+        "google/gemini-omni-1.2-flash",
+        "openrouter",
+        20_000,
+    );
+    route.contract = json!({"adapter":"host#adapter", "adapter_behavior":1});
+    let request = json!({"prompt":"A paper kite", "duration":1});
+    let fingerprint = route.fingerprint();
+    let key = call_key(capability, &fingerprint, &request, &[1]);
+    let handle = json!({"id":"clip-a"});
+    let job = JobRecord {
+        key: key.clone(),
+        capability: capability.into(),
+        route: RouteEntry {
+            id: route.id(),
+            fingerprint,
+        },
+        request: request.clone(),
+        ..job_record(JobState::Submitted, Some(handle.clone()))
+    };
+    let site = site(vec![route], &[(capability, 1)]);
+    let mp4 = media::mp4(640, 360, 24, 24);
+    let fake = FakeAdapter::long_job(
+        Vec::new(),
+        vec![Collected::Answered(
+            Answer::new(Value::Null, None).with_file("video", "video/mp4", mp4),
+        )],
+    );
+    let mut adapters = Adapters::new();
+    adapters.register_exact(capability, &job.route.id, fake.as_job());
+    let engine = engine(dir.path(), adapters, true);
+    let attempt = |services: Arc<Services>| {
+        let site = &site;
+        let request = request.clone();
+        async move {
+            call(
+                &services,
+                site,
+                &CallCounter::new(),
+                &RunFiles::new(),
+                capability,
+                request,
+            )
+            .await
+        }
+    };
+
+    let services = live(engine.clone(), Some(Usd(1_000_000)));
+    let refusal = rpc(attempt(services.clone()).await);
+    assert_eq!(refusal.code, ErrorCode::InvalidParams.code());
+    assert_eq!(refusal.data.unwrap()["diagnostic"]["field"], "duration");
+    assert_eq!(services.holds.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(fake.log().is_empty());
+
+    engine.store.save_job(&job).unwrap();
+    let mut recovery = live(engine, Some(Usd::ZERO));
+    let options = Arc::get_mut(&mut recovery).unwrap();
+    options.recover = true;
+    options.recovery_calls = Some([key].into());
+    let answer = attempt(recovery).await.unwrap();
+    assert_eq!(answer.charged, Usd::ZERO);
+    assert!(matches!(fake.log().as_slice(), [FakeCall::Collect(_, h)] if *h == handle));
+}
+
+#[tokio::test]
 async fn an_uncertain_submit_s_reason_is_kept_for_the_next_run() {
     let reason = "submit for [redacted] may have succeeded (request req-7) at [redacted path]";
     let dir = tempfile::tempdir().unwrap();
@@ -3090,35 +3158,6 @@ async fn a_clips_data_is_taken_from_its_file() {
         "video.generate on vid-a@acme failed: video.generate's data is taken from its file: \
          answer null"
     );
-}
-
-#[tokio::test]
-async fn a_resolved_invalid_video_prompt_is_refused_before_any_attempt() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut route = route("video.generate", "vid-a", "openrouter", 100_000);
-    let identity = grida_fx_providers::openrouter::video::IDENTITY;
-    route.contract = json!({"adapter": identity.adapter, "adapter_behavior": 1});
-    let fake = FakeAdapter::long_job(Vec::new(), Vec::new()).with_identity(identity);
-    let mut adapters = Adapters::new();
-    adapters.register("video.generate", "openrouter", fake.as_job());
-    let engine = engine(dir.path(), adapters, true);
-    let services = live(engine, Some(Usd(1_000_000)));
-    let site = site(vec![route], &[("video.generate", 1)]);
-    let error = rpc(call(
-        &services,
-        &site,
-        &CallCounter::new(),
-        &RunFiles::new(),
-        "video.generate",
-        json!({"prompt": "é".repeat(4097)}),
-    )
-    .await);
-    assert_eq!(error.kind(), Some(ErrorCode::InvalidParams));
-    let data = error.data.unwrap();
-    assert_eq!(data["diagnostic"]["code"], "invalid_input");
-    assert_eq!(data["diagnostic"]["field"], "prompt");
-    assert!(fake.log().is_empty());
-    assert_eq!(services.ledger.as_ref().unwrap().charged(), Usd::ZERO);
 }
 
 #[tokio::test]

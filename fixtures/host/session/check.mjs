@@ -1532,261 +1532,103 @@ async function callerPublication(grida) {
   }
 }
 
-async function mediatedVideo(grida) {
-  const state = directory("mediated-video-state");
-  const cwd = project("mediated-video");
-  const model = "google/gemini-omni-1.2-flash";
-  const route = `${model}@openrouter`;
-  const path = join(cwd, "mediated.mp4");
-  const exchanges = [];
-  const padding = Buffer.alloc(17 * 1024 * 1024);
-  padding.writeUInt32BE(padding.length);
-  padding.write("free", 4);
-  const clip = Buffer.concat([readFileSync(join(fixture, "synthetic-720p.mp4")), padding]);
-  let credentialVersion = 1;
-  let rotate = false;
-  let publish = false;
-  const fx = new Fx({ host: {
-    directory: state, authority, defaults: { "video.generate": route },
-    bindings: [{
-      capability: "video.generate", route,
-      transport: async ({ headers, url, method, body, stage, operationId, signal }) => {
-        if (credentialVersion !== 1) return { phase: "not_sent", kind: "refused" };
-        assert.equal(Object.hasOwn(headers, "authorization"), false);
-        assert.equal(signal.aborted, false);
-        exchanges.push({ stage, method, operationId, url });
-        if (method === "POST") {
-          assert.equal(url, "https://openrouter.ai/api/v1/videos");
-          assert.deepEqual(JSON.parse(Buffer.from(body)), {
-            model, prompt: "A brass ball rolls once", duration: 3, resolution: "720p", aspect_ratio: "16:9",
-          });
-          return Response.json({ id: "clip-acme", status: "pending" }, { status: 202 });
-        }
-        assert.equal(body, null);
-        if (url.endsWith("/content?index=0")) return new Response(clip, { headers: { "content-type": "video/mp4" } });
-        assert.equal(url, "https://openrouter.ai/api/v1/videos/clip-acme");
-        return Response.json({ id: "clip-acme", status: "completed", usage: { cost: 0.21 } });
-      },
-    }],
-    env: { GRIDA_FX_BIN: process.env.GRIDA_FX_BIN, GRIDA_FX_NETWORK: "on" },
-  } });
-  let approvals = 0;
-  const session = await fx.listen({
-    authorize: () => {
-      approvals++;
-      if (rotate) credentialVersion++;
-      return { maxUsd: 0.50 };
-    },
-    deliver: ({ outputs: [output] }) => {
-      if (!publish) throw new Error("synthetic placement failed");
-      copyFileSync(output.localPath, path);
-      return { video: path };
-    },
-  });
-  const run = (options, network = "on", prompt = "A brass ball rolls once") => launch(grida, cwd, [
-    "call", "video.generate", "--prompt", prompt, "--json", ...options,
-  ], { ...session.env, GRIDA_FX_NETWORK: network });
-  const request = { capability: "video.generate", route, inputs: { prompt: "A brass ball rolls once", duration: 3 } };
-  try {
-    const [listed] = await fx.routes.list("video.generate");
-    assert.equal(listed.videoLimits.min_duration, 3);
-    assert.equal(listed.videoLimits.max_duration, 15);
-    const invalid = await fx.calls.estimate({ ...request, inputs: { ...request.inputs, duration: 1 } });
-    assert.equal(invalid.status, "refused");
-    assert.equal(invalid.forecast, null);
-    assert.equal(invalid.error.diagnostic.field, "duration");
-    for (const mode of ["--dry-run", "--live"]) {
-      const result = JSON.parse(refused(await run(["--duration", "1", mode])).stdout);
-      assert.equal(result.status, "refused");
-      assert.equal(result.error.code, "invalid_input");
-      assert.match(result.error.message, /supports durations from 3 to 15 seconds/);
-      assert.equal(result.error.diagnostic.field, "duration");
-      assert.equal(result.forecast, null);
-    }
-    const oversized = "é".repeat(4097);
-    const invalidPrompt = await fx.calls.estimate({ ...request, inputs: { ...request.inputs, prompt: oversized } });
-    assert.equal(invalidPrompt.status, "refused");
-    assert.equal(invalidPrompt.forecast, null);
-    assert.equal(invalidPrompt.error.diagnostic.field, "prompt");
-    const attachedPrompt = JSON.parse(refused(await run(["--live"], "on", oversized)).stdout);
-    assert.equal(attachedPrompt.status, "refused");
-    assert.equal(attachedPrompt.forecast, null);
-    assert.equal(attachedPrompt.error.diagnostic.field, "prompt");
-    assert.equal(approvals, 0);
-    assert.deepEqual(exchanges, []);
-
-    const id = "f".repeat(32);
-    const direct = await fx.calls.start(request, { requestId: id, maxUsd: 0.50 });
-    assert.equal(direct.status, "ok", JSON.stringify(direct));
-    assert.equal(direct.data.facts.duration_seconds, 3);
-    assert.equal(direct.chargedUsd, 0.21);
-    const resolved = await fx.calls.resolveFile(id, direct.outputs.video);
-    assert.equal(digest(readFileSync(resolved.localPath)), digest(clip));
-    assert.deepEqual(exchanges.map(({ method }) => method), ["POST", "GET", "GET"]);
-    assert.ok(exchanges.every(({ operationId }) => operationId === id));
-
-    const placed = JSON.parse(refused(await run(["--duration", "3", "--live", "--fresh"])).stdout);
-    assert.equal(placed.error.code, "delivery_failed", JSON.stringify(placed));
-    assert.deepEqual(exchanges.map(({ method }) => method), ["POST", "GET", "GET", "POST", "GET", "GET"]);
-    assert.ok(exchanges.slice(3).every(({ operationId }) => operationId === placed.operation_id));
-
-    const workflow = join(cwd, "mediated.yaml");
-    const workflowSource = [
-      "fx: workflow/v1",
-      "id: mediated",
-      "title: A mediated video",
-      "steps:",
-      "  gen:",
-      "    uses: fx/video.generate@1",
-      "    with: {prompt: A brass ball rolls once, duration: 3}",
-      "outputs:",
-      "  video: ${{ steps.gen.outputs.video }}",
-      "",
-    ].join("\n");
-    writeFileSync(workflow, workflowSource.replace("duration: 3", "duration: 1"));
-    const refusedPlan = await fx.workflows.prepare("mediated.yaml", { cwd });
-    assert.equal(refusedPlan.ok, false);
-    assert.equal(refusedPlan.problems[0].diagnostic.field, "duration");
-    assert.equal(exchanges.length, 6);
-    writeFileSync(workflow, workflowSource);
-    const prepared = await fx.workflows.prepare("mediated.yaml", { cwd });
-    const result = await fx.workflows.run(prepared, { name: "mediated", live: true, maxUsd: 0.50 });
-    assert.equal(result.ok, true, result.stdout);
-    assert.equal(digest(await result.outputs.video.read()), digest(clip));
-    assert.deepEqual(exchanges.slice(6).map(({ method }) => method), ["POST", "GET", "GET"]);
-
-    rotate = true;
-    const revoked = JSON.parse(refused(await run(["--duration", "3", "--live", "--fresh"])).stdout);
-    assert.equal(revoked.status, "failed", JSON.stringify(revoked));
-    assert.equal(exchanges.length, 9);
-    const offline = JSON.parse(refused(await run(["--duration", "3", "--live", "--fresh"], "off")).stdout);
-    assert.equal(offline.status, "failed", JSON.stringify(offline));
-    assert.equal(exchanges.length, 9);
-
-    publish = true;
-    const redelivery = await session.deliver(placed.operation_id);
-    assert.equal(redelivery.status, "ok");
-    assert.equal(digest(readFileSync(redelivery.paths.video)), digest(clip));
-    assert.equal(exchanges.length, 9);
-    console.log("Mediated video → early typed refusal · exact installed adapter exchanges · bounded large MP4 · rotation and offline refusal · saved redelivery");
-  } finally {
-    await session.close();
-  }
-}
-
-async function legacyVideoCutover(grida) {
-  const state = directory("legacy-video-state");
-  const cwd = project("legacy-video");
+async function videoDurationGate(grida) {
+  const capability = "video.generate";
   const route = "google/gemini-omni-1.2-flash@openrouter";
-  const declaration = { capability: "video.generate", route, price: { usd: 0.25 }, features: ["text_to_video"] };
-  const clip = readFileSync(join(fixture, "synthetic-720p.mp4"));
-  const output = join(cwd, "recovered.mp4");
-  const oldEngine = process.env.FX_TEST_LEGACY_ENGINE ?? process.env.GRIDA_FX_BIN;
-  const oldSdk = process.env.FX_TEST_LEGACY_SDK;
-  const old = oldSdk === undefined ? { Fx, adapter } : await import(pathToFileURL(oldSdk).href);
-  let ready = false;
-  let submissions = 0;
-  let collections = 0;
-  let currentExchanges = 0;
-  let publishAttempts = 0;
-  const host = (bindings, engine = process.env.GRIDA_FX_BIN, scope = authority) => ({
-    directory: state, authority: scope, bindings,
-    ...(bindings.length === 0 ? {} : { defaults: { "video.generate": route } }),
-    env: { GRIDA_FX_BIN: engine, GRIDA_FX_NETWORK: "off" },
-  });
-  const legacyBinding = (define) => ({ route: declaration, adapter: define({
-    version: 1, jobs: ["video.generate"],
-    submit: () => ({ outcome: "accepted", handle: { job: `legacy-${++submissions}` } }),
-    collect: ({ handle }) => {
-      assert.match(handle.job, /^legacy-[12]$/);
-      collections++;
-      return ready ? { outcome: "answered", files: { video: clip }, costUsd: 0.25 }
-        : { outcome: "unreachable", reason: "synthetic job remains available for collection" };
-    },
-  }) });
-  const previous = new old.Fx({ host: host([legacyBinding(old.adapter)], oldEngine) });
-  const request = { capability: "video.generate", route, inputs: { prompt: "A retained clip", duration: 3 } };
-  const directId = "a".repeat(32);
-  const direct = await previous.calls.start(request, { requestId: directId, maxUsd: 0.50 });
-  assert.equal(direct.status, "recoverable", JSON.stringify(direct));
-  const prior = await previous.listen({ authorize: () => ({ maxUsd: 0.50 }), deliver: () => ({ video: output }) });
-  let attachedId;
-  const args = ["call", "video.generate", "--prompt", "A retained clip", "--duration", "3", "--live", "--json"];
-  try {
-    const result = JSON.parse(refused(await launch(grida, cwd, args, { ...prior.env, GRIDA_FX_BIN: oldEngine })).stdout);
-    attachedId = result.operation_id;
-    assert.match(attachedId, /^[a-f0-9]{32}$/);
-    assert.equal((await prior.status(attachedId)).status, "recoverable");
-  } finally {
-    await prior.close();
+  const inputs = (duration) => ({ prompt: "A brass ball rolls once", duration });
+  const message = /Gemini Omni 1\.2 Flash supports durations from 3 to 15 seconds/;
+  async function run(sdk, engine, before) {
+    const cwd = project("video-duration");
+    const publicVideo = join(cwd, "video.mp4");
+    let approvals = 0;
+    const submitted = [];
+    const state = directory("video-duration-state");
+    const client = new sdk.Fx({ host: {
+      directory: state, authority,
+      defaults: { [capability]: route },
+      bindings: [{
+        route: { capability, route, features: ["text_to_video"], price: { usd: 0.25 } },
+        adapter: sdk.adapter({
+          version: 1, jobs: [capability],
+          submit: async (call) => {
+            submitted.push(call.request.duration);
+            if (call.request.duration === 1) {
+              return { outcome: "refused", reason: "The original media funding is unavailable" };
+            }
+            return { outcome: "accepted", handle: { key: call.key } };
+          },
+          collect: async () => ({ outcome: "answered", files: { video }, costUsd: 0.25 }),
+        }),
+      }],
+      env: { GRIDA_FX_BIN: engine, GRIDA_FX_NETWORK: "off" },
+    } });
+    const session = await client.listen(makeCallbacks(state, cwd, {
+      authorize: () => { approvals++; return { maxUsd: 0.25 }; },
+    }));
+    const call = (duration, ...args) => launch(grida, cwd, [
+      "call", capability, "--prompt", inputs(duration).prompt, "--duration", String(duration), ...args,
+    ], { ...session.env, GRIDA_FX_BIN: engine });
+    try {
+      const preview = await call(1, "--dry-run");
+      const live = refused(await call(1, "--live"));
+      if (before) {
+        assert.match(succeeded(preview).stdout, /forecast/);
+        assert.match(live.stdout, /The original media funding is unavailable/);
+        assert.equal(approvals, 1);
+        assert.deepEqual(submitted, [1]);
+      } else {
+        assert.match(refused(preview).stdout, message);
+        assert.match(live.stdout, message);
+        for (const flag of ["--dry-run", "--live"]) {
+          const denied = JSON.parse(refused(await call(1, flag, "--json")).stdout);
+          assert.equal(denied.status, "refused");
+          assert.equal(denied.error.code, "invalid_input");
+          assert.match(denied.error.message, message);
+          assert.equal(denied.forecast, null);
+        }
+        const request = { capability, route, inputs: inputs(1) };
+        for (const denied of [await client.calls.estimate(request), await client.calls.start(request, {
+          requestId: "a".repeat(32), maxUsd: 0.25,
+        })]) {
+          assert.equal(denied.status, "refused");
+          assert.equal(denied.error.code, "invalid_input");
+          assert.match(denied.error.message, message);
+          assert.equal(denied.forecast, null);
+        }
+        assert.equal(approvals, 0);
+        assert.deepEqual(submitted, []);
+      }
+      const valid = JSON.parse(succeeded(await call(3, "--live", "--json", "--out", "video.mp4")).stdout);
+      assert.equal(valid.route, route);
+      assert.equal(resolve(cwd, valid.output), publicVideo);
+      assert.deepEqual(readFileSync(publicVideo), video);
+      assert.deepEqual(submitted, before ? [1, 3] : [3]);
+      assert.equal(approvals, before ? 2 : 1);
+      for (const [flag, result] of [["--dry-run", preview], ["--live", live]]) {
+        console.log(`${before ? "FX 0.15.0" : "Candidate"} · attached --duration 1 ${flag} (exit ${result.status})\n${result.stdout.trimEnd()}`);
+      }
+    } finally {
+      await session.close();
+    }
   }
-  assert.equal(submissions, 2);
-  assert.equal(collections, 2);
-  const current = new Fx({ host: host([{
-    capability: "video.generate", route, transport: () => {
-      currentExchanges++;
-      return { phase: "not_sent", kind: "refused" };
-    },
-  }]) });
-  const changed = await current.calls.collect(directId);
-  assert.equal(changed.error.code, "binding_changed", JSON.stringify(changed));
-  const changedSession = await current.listen({ authorize: () => null });
-  try {
-    await assert.rejects(changedSession.collect(attachedId), /compatible route binding/);
-  } finally {
-    await changedSession.close();
-  }
-  assert.equal(currentExchanges, 0);
-  assert.equal(collections, 2);
 
-  ready = true;
-  const compatible = new Fx({ host: host([legacyBinding(adapter)]) });
-  const exact = await compatible.listen({
-    recoveryOperation: attachedId,
-    authorize: () => assert.fail("a recovery-only attachment cannot authorize new work"),
-    deliver: () => {
-      publishAttempts++;
-      throw new Error("synthetic publication failure");
-    },
-  });
-  try {
-    assert.equal((await exact.collect(attachedId)).status, "ok");
-    await assert.rejects(exact.deliver(attachedId), (error) => error.args?.[1] === "deliver");
-    assert.equal(publishAttempts, 1);
-    await assert.rejects(exact.status("b".repeat(32)), fundingRefusal);
-    refused(await launch(grida, cwd, [...args, "--fresh"], exact.env));
-  } finally {
-    await exact.close();
+  const legacyEngine = process.env.FX_TEST_LEGACY_ENGINE;
+  const legacySdk = process.env.FX_TEST_LEGACY_SDK;
+  if (legacyEngine !== undefined || legacySdk !== undefined) {
+    assert.ok(legacyEngine && legacySdk, "provide both the released FX engine and SDK");
+    await run(await import(pathToFileURL(legacySdk).href), legacyEngine, true);
   }
-  const recovered = await compatible.calls.collect(directId);
-  assert.equal(recovered.status, "ok", JSON.stringify(recovered));
-  const resolved = await current.calls.resolveFile(directId, recovered.outputs.video);
-  assert.equal(digest(readFileSync(resolved.localPath)), digest(clip));
-  const publisher = await new Fx({ host: host([]) }).listen({ authorize: () => null, deliver: ({ outputs: [file] }) => {
-    copyFileSync(file.localPath, output);
-    return { video: output };
-  } });
-  try {
-    assert.equal((await publisher.deliver(attachedId)).paths.video, output);
-    assert.equal(digest(readFileSync(output)), digest(clip));
-  } finally {
-    await publisher.close();
-  }
-  assert.equal(submissions, 2, "each original operation submitted once in its lifetime");
-  assert.equal(collections, 4);
-  assert.equal(currentExchanges, 0);
-  console.log("Legacy video cutover → incompatible installed binding refused · one lifetime submit per original receipt · saved bytes redelivered without a binding");
+  await run({ Fx, adapter }, process.env.GRIDA_FX_BIN, false);
+  console.log("Omni duration gate → one second refused before forecast or approval · three seconds reached the same adapter");
 }
 
 const [, , grida, mode, state, cwd, kind] = process.argv;
 if (mode === "--detached") {
   await detachedLauncher(grida, state, cwd, kind);
-} else if (mode === "--mediated") {
-  await mediatedVideo(grida);
-  await legacyVideoCutover(grida);
+} else if (mode === "--video-duration-gate") {
+  await videoDurationGate(grida);
 } else {
-  await mediatedVideo(grida);
-  await legacyVideoCutover(grida);
+  await videoDurationGate(grida);
   await scopedDiscovery(grida);
   await direct(grida);
   await workflows(grida);

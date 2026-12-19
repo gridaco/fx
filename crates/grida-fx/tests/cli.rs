@@ -334,7 +334,7 @@ fn integrated_doctor_without_a_target() {
     let lines: Vec<&str> = text.lines().collect();
     // engine, python, node, a key per provider, a program per installed provider, a route per
     // built-in route, then current viewer defaults.
-    assert_eq!(lines.len(), 3 + 6 + 2 + 32 + 1, "{text}");
+    assert_eq!(lines.len(), 3 + 6 + 2 + 29 + 1, "{text}");
     assert_eq!(
         lines[0],
         format!("engine    grida-fx {}", env!("CARGO_PKG_VERSION"))
@@ -533,7 +533,7 @@ fn integrated_doctor_lists_the_projects_routes() {
             ],
             "{argv:?}"
         );
-        assert_eq!(text.lines().filter(|l| l.starts_with("route ")).count(), 33);
+        assert_eq!(text.lines().filter(|l| l.starts_with("route ")).count(), 30);
     }
 }
 
@@ -4596,34 +4596,6 @@ fn call_result(output: &Output, exit: i32, result_status: &str) -> Value {
     assert_eq!(result["capability"], "image.generate", "{result}");
     assert_eq!(result["status"], result_status, "{result}");
     result
-}
-
-#[test]
-fn standalone_openrouter_video_refuses_an_oversized_prompt_before_forecast() {
-    let project = empty_project();
-    let prompt = "é".repeat(4097);
-    for mode in ["--dry-run", "--live"] {
-        let output = grida_fx(
-            project.path(),
-            &[
-                "call",
-                "video.generate",
-                "--route",
-                "google/gemini-omni-1.2-flash@openrouter",
-                "--prompt",
-                &prompt,
-                mode,
-                "--json",
-            ],
-        );
-        assert_eq!(status(&output), 1, "{}{}", stdout(&output), stderr(&output));
-        let result = parse(&stdout(&output));
-        assert_eq!(result["status"], "refused");
-        assert_eq!(result["error"]["code"], "invalid_input");
-        assert_eq!(result["error"]["diagnostic"]["field"], "prompt");
-        assert!(result["forecast"].is_null());
-        assert!(result["run"].is_null());
-    }
 }
 
 #[test]

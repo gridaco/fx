@@ -174,9 +174,7 @@ export {
   type HostedRoutes,
   type HostedVideoFacts,
   type HostedVideoInputs,
-  type HostedVideoLimits,
 } from "./fx.js";
-export { supportsHostTransport, type FxHostProviderExchange, type FxHostTransport } from "./host-exchange.js";
 export type {
   FxHostApproval,
   FxHostConnection,

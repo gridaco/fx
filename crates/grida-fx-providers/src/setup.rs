@@ -179,7 +179,6 @@ pub struct Setup {
     pub grok: Result<std::path::PathBuf, String>,
     pub(crate) stored: Option<Arc<StoredCredentials>>,
     pub(crate) openrouter_without_key: BTreeMap<String, BTreeSet<String>>,
-    pub(crate) host_credential: Option<KeyName>,
 }
 
 impl Setup {
@@ -196,14 +195,7 @@ impl Setup {
             grok: Err(crate::grok::NOT_INSTALLED.into()),
             stored: None,
             openrouter_without_key: BTreeMap::new(),
-            host_credential: None,
         }
-    }
-
-    /// Limit host-mediated credential requests to this installed provider.
-    pub fn with_host_credential(mut self, provider: KeyName) -> Setup {
-        self.host_credential = Some(provider);
-        self
     }
 
     /// OpenRouter image bindings whose metadata was resolved without a provider key, grouped by
@@ -331,9 +323,6 @@ impl Setup {
             redactor: self.redactor(),
             configured,
             stored,
-            host_credential: self.host_credential.is_some_and(|key| {
-                key.provider() == declaration.name && trusted_base == Some(base)
-            }),
         }
     }
 }
@@ -365,7 +354,6 @@ pub struct Client {
     pub redactor: Redactor,
     configured: Option<ConfiguredBase>,
     stored: Option<Arc<StoredCredentials>>,
-    host_credential: bool,
 }
 
 impl Client {
@@ -418,17 +406,6 @@ impl Client {
         match &self.declared {
             None => Ok(None),
             Some(_) => self.credential().map(Some),
-        }
-    }
-
-    /// Authenticate locally or request authentication by the trusted transport.
-    pub(crate) fn authenticate(&self, mut request: HttpRequest) -> Result<HttpRequest, String> {
-        if self.host_credential {
-            request.host_credential = true;
-            Ok(request)
-        } else {
-            self.credential()
-                .map(|credential| request.credential(credential))
         }
     }
 

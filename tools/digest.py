@@ -475,7 +475,6 @@ BUILT_IN_ADAPTERS: dict[tuple[str, str, str], tuple[Any, bool]] = {
     ("image.edit", "openrouter", "openrouter-image-discovered-v1"): ("1", False),
     ("image.generate", "fal", "fx-fal-image-v1"): ("1", False),
     ("image.edit", "fal", "fx-fal-image-v1"): ("1", False),
-    ("video.generate", "openrouter", "openrouter-video"): (1, False),
 }
 
 # spec/providers.md section 2, its third table: the adapters of each family a declaration may
@@ -529,7 +528,9 @@ def complete_contract(
         default = declared[0]
         if declared[1] is not UNKNOWN:
             behaviors[default] = declared[1]
-    if default is not None and completed.get("adapter") is None:
+    if default is None:
+        return completed
+    if completed.get("adapter") is None:
         completed["adapter"] = default
     adapter = completed.get("adapter")
     if (

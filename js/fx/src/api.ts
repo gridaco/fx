@@ -87,7 +87,6 @@ export class Plan {
     return (this.graph.problems ?? []).map((problem) => ({
       where: String(problem.where ?? ""),
       message: String(problem.message ?? ""),
-      ...(problem.diagnostic === undefined ? {} : { diagnostic: { ...problem.diagnostic } }),
     }));
   }
 

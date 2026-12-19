@@ -215,18 +215,9 @@ A clip from a prompt and frames. A long job.
 | `first_frame` | file | optional | the opening frame; a route may require it, unless it declares `text_to_video` |
 | `last_frame` | file | optional | the closing frame; needs `first_frame` |
 
-An entry can publish binding-specific `video_limits` in [routes/v1](schemas/fx-routes-v1.schema.json).
-It may declare an inclusive `min_duration` and `max_duration` or a discrete `durations` list,
-all in whole seconds, plus supported `resolutions` and `aspect_ratios`. FX validates known
-options before pricing and approval. Deferred options are checked once resolved, before file
-approval or provider dispatch. A refusal identifies the field and the binding's allowed values.
-An `openrouter-video` binding can name `contract.video_defaults` for absent or null options. The adapter and
-forecast use those defaults. Unknown settings in pending work keep the applicable price range.
-OpenRouter text-to-video requires a nonblank prompt of at most 8192 UTF-8 bytes.
-
 **Answer:** the file `video` (`video/mp4`). `data` is `{"facts": {"width", "height", "duration_seconds", "fps"}}`, with numbers from the clip's file facts ([facts.md](facts.md)).
 
-**A route's check:** the clip's size and duration against the request. The OpenRouter adapter also verifies portrait, landscape, or square output according to the effective aspect ratio. [fal](../crates/grida-fx-providers/src/fal/README.md) · [GG](../crates/grida-fx-providers/src/gg/README.md) · [OpenRouter](../crates/grida-fx-providers/src/openrouter/README.md#text-to-video)
+**A route's check:** the clip's size and duration against the request ([fal](../crates/grida-fx-providers/src/fal/README.md), [GG](../crates/grida-fx-providers/src/gg/README.md)).
 
 **Features:**
 

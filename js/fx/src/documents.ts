@@ -30,7 +30,6 @@ export interface RecordedDiagnostic {
 export interface Problem {
   where: string;
   message: string;
-  diagnostic?: RecordedDiagnostic;
 }
 
 /** An amount range in US dollars. */

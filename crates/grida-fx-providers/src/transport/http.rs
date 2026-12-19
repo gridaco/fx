@@ -159,12 +159,6 @@ fn direct(url: &reqwest::Url) -> bool {
 /// The exchange (module doc).
 async fn exchange(clients: &Clients, request: HttpRequest) -> Result<HttpResponse, TransportError> {
     super::check_request(&request)?;
-    if request.host_credential {
-        return Err(TransportError::not_sent(
-            TransportErrorKind::Refused,
-            "the request needs the FX host's provider transport",
-        ));
-    }
     let prepared = prepare(&request)?;
     let origin = request.origin();
     let url = reqwest::Url::parse(&request.url).map_err(|_| {

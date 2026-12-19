@@ -20,9 +20,6 @@ validates the snapshot and current authored configuration. SDKs compute no route
 or synchronization API. Preparing a new plan still resolves current configuration and
 provider metadata under the normal freshness policy.
 
-Python and JavaScript plans expose the optional diagnostic alongside each
-planning problem. Route input diagnostics identify the refused field.
-
 ## Execute and resume
 
 Python `run`/`run_async` and JavaScript `run` accept `name` and `resume` as run
@@ -146,16 +143,6 @@ one exact selector, using `{ capability, route, credentials? }` for an
 installed adapter or `{ route, adapter }` with a routes/v1 declaration and
 a versioned `adapter()` for application-owned execution.
 
-Supported installed OpenRouter video bindings also accept
-`{ capability, route, transport }`. `supportsHostTransport(capability, route)`
-reports SDK support for that form. The `transport` callback receives the
-FX-built exchange, abort signal, and response cap. The application checks its
-current credential and starts the exchange within that check, using one HTTP
-exchange with redirects disabled. Return its `Response`, or a `not_sent`
-failure when there is affirmative evidence the provider could not receive it.
-FX uses the same callback for `Fx.calls` and `Fx.listen`. Normal hosted results
-expose route validation as `invalid_input` with a credential-free field diagnostic.
-
 The SDK sends bindings for the requested capability on list and the exact
 selector on estimate and start. Collection uses the configured bindings to
 reattach the original route by request ID. The engine's 32 KiB request limit
@@ -215,9 +202,6 @@ Use `session.status(id)` to read its receipt, `session.collect(id)` to continue 
 retained job with a compatible binding, and `session.deliver(id)` to repeat
 publication of a recorded result. Collection records the recovered result.
 Delivery publishes its original verified output separately.
-When re-entering a historical binding, set `recoveryOperation` to the exact
-retained operation ID in the isolated session. That attachment admits collection
-and delivery of the recorded operation only.
 To recover an unfinished CLI-relayed workflow, launch ordinary `grida fx resume`
 with `--live --recover` under the original caller workspace and confinement.
 Use `grida fx inspect OPERATION_ID --standalone` to open a scoped viewer.

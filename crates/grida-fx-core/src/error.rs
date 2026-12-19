@@ -6,8 +6,7 @@
 //! - a [`Problem`] is collected into the plan: something the workflow author must fix. The plan is
 //!   still produced and printed; the planning verbs exit 1 (`plan` only with `--check`).
 
-use crate::routes::VideoInputError;
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use std::fmt;
 
 /// What class of error an [`Error`] is. Every kind exits 2; the kind only helps callers and tests.
@@ -117,18 +116,12 @@ impl From<crate::value::Refused> for Error {
     }
 }
 
-/// A planning problem. Its optional diagnostic names the invalid member of a video request.
+/// A planning problem: where in the workflow, and what is wrong. Rendered `"{where}: {message}"`; serialized `{"where", "message"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct Problem {
     #[serde(rename = "where")]
     pub where_: String,
     pub message: String,
-    #[serde(
-        rename = "diagnostic",
-        skip_serializing_if = "Option::is_none",
-        serialize_with = "video_diagnostic"
-    )]
-    pub video_input: Option<VideoInputError>,
 }
 
 impl Problem {
@@ -136,19 +129,8 @@ impl Problem {
         Self {
             where_: where_.into(),
             message: message.into(),
-            video_input: None,
         }
     }
-}
-
-fn video_diagnostic<S: Serializer>(
-    error: &Option<VideoInputError>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    error
-        .as_ref()
-        .map(VideoInputError::diagnostic)
-        .serialize(serializer)
 }
 
 impl fmt::Display for Problem {

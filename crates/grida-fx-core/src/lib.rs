@@ -29,6 +29,7 @@ pub mod spec;
 pub mod text;
 pub mod val;
 pub mod value;
+pub mod video_duration;
 pub mod yaml;
 
 pub use error::{Error, ErrorKind, Problem, Result};

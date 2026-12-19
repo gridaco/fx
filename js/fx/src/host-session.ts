@@ -12,7 +12,6 @@ import { binary, mergeEnvironment, type Environment } from "./binary.js";
 import { call, failure, hostVariables } from "./engine.js";
 import { FxError } from "./errors.js";
 import type { BoundRoute, HostedCapabilityForecast, HostedRouteSelector } from "./fx.js";
-import { providerExchange, readExchange, type DirectOperation, verifyAttachedExchange, verifyDirectExchange } from "./host-exchange.js";
 import { INVOCATION_ID, isMoney, positiveInt, privateDirectory, requestId } from "./hosted-command.js";
 import {
   frame, FrameReader, type Id, INTERNAL, INVALID_PARAMS, isPlainObject, METHOD_NOT_FOUND,
@@ -93,8 +92,6 @@ export interface FxHostFileTransfer {
 export interface FxHostSessionOptions {
   /** Journal the operation ID before returning an authorization. Return null to decline. */
   readonly authorize: (operation: FxHostOperation) => FxHostApproval | null | Promise<FxHostApproval | null>;
-  /** Restrict an isolated attachment to an existing operation's inspection, collection and delivery. */
-  readonly recoveryOperation?: string;
   /** Authorize the exact files for one managed provider call. Missing consent declines transfer. */
   readonly authorizeFiles?: ((transfer: FxHostFileTransfer) => boolean | Promise<boolean>) | undefined;
   /** The engine has recorded the receipt before calling this observer. */
@@ -140,7 +137,6 @@ interface Context {
   readonly bindings: readonly BoundRoute[];
   readonly defaults: Readonly<Record<string, HostedRouteSelector>> | undefined;
   readonly environment: Environment;
-  readonly direct?: DirectOperation;
 }
 
 export interface InternalHostSession extends FxHostSession {
@@ -154,7 +150,6 @@ export async function openHostSession(context: Context, options: FxHostSessionOp
       options.deliver !== undefined && typeof options.deliver !== "function") {
     throw new TypeError("a host session needs an authorize callback and accepts authorizeFiles, onAccepted and deliver callbacks");
   }
-  if (options.recoveryOperation !== undefined) requestId(options.recoveryOperation);
   const directory = await privateDirectory(context.directory);
   const supervisorBinary = binary({ cwd: directory, env: context.environment });
   const scope = authorityScope(directory, context.authority);
@@ -262,8 +257,6 @@ export async function openHostSession(context: Context, options: FxHostSessionOp
 function servePeer(socket: Socket, context: Context, scope: string, token: string, options: FxHostSessionOptions): void {
   const frames = new FrameReader(MAX_FRAME_BYTES);
   const adapters = new AdapterServer({ errorText: () => "the application adapter could not answer" });
-  const exchanges = new Map<Id, AbortController>();
-  let exchangeDirectory: string | undefined;
   let attached = false;
   let requiresPublication = false;
   let requested = false;
@@ -281,66 +274,19 @@ function servePeer(socket: Socket, context: Context, scope: string, token: strin
             (params.requires_publication !== undefined && typeof params.requires_publication !== "boolean")) throw new TypeError();
         attached = true;
         requiresPublication = params.requires_publication === true;
-        if (context.bindings.some((binding) => "key" in binding && binding.transport !== undefined)) {
-          const directory = await mkdtemp(join(context.directory, ".fx-exchanges-"));
-          if (socket.destroyed) {
-            await rm(directory, { recursive: true, force: true });
-            return;
-          }
-          exchangeDirectory = directory;
-        }
         reply(id, { result: {
           version: 1, directory: context.directory, authority: context.authority,
           delivery_available: options.deliver !== undefined,
           bindings: context.bindings.map((binding) => "key" in binding
-            ? { capability: binding.capability, route: binding.route, credential: binding.key,
-                transport: binding.transport === undefined ? undefined : "host" }
+            ? { capability: binding.capability, route: binding.route, credential: binding.key }
             : { route: binding.route, adapter_version: binding.adapter.version, adapter_kind: binding.kind }),
           defaults: context.defaults,
-          exchange_directory: exchangeDirectory,
-          recovery_operation: options.recoveryOperation,
         } });
         return;
-      case "host.exchange": {
-        const exchange = readExchange(params);
-        const bindings = context.bindings.filter((binding) => "key" in binding &&
-          binding.capability === exchange.capability && binding.route === exchange.route);
-        const binding = bindings[0];
-        const refused = { error: { phase: "not_sent", kind: "refused", reason: "the host did not admit this exchange" } };
-        if (bindings.length !== 1 || binding === undefined || !("key" in binding) || binding.transport === undefined ||
-            exchangeDirectory === undefined || exchanges.has(id) || context.environment.GRIDA_FX_NETWORK === "off") {
-          reply(id, { result: refused });
-          return;
-        }
-        const controller = new AbortController();
-        exchanges.set(id, controller);
-        try {
-          try {
-            if (context.direct !== undefined) {
-              await verifyDirectExchange(context.directory, context.authority, context.direct, exchange);
-            } else {
-              if (receipt === undefined || receipt.id !== exchange.operationId || receipt.kind !== exchange.operationKind ||
-                  exchange.recovery !== (approval === undefined)) throw new TypeError();
-              await verifyAttachedExchange(scope, exchange);
-            }
-          } catch {
-            reply(id, { result: refused });
-            return;
-          }
-          reply(id, { result: await providerExchange(exchange, exchangeDirectory, binding.transport, controller.signal) });
-        } finally {
-          exchanges.delete(id);
-        }
-        return;
-      }
       case "host.authorize": {
         if (requested || receipt !== undefined) throw new TypeError();
         const operation = readOperation(params);
         requested = true;
-        if (options.recoveryOperation !== undefined) {
-          reply(id, { result: null });
-          return;
-        }
         const decision = await options.authorize(operation);
         if (decision === null) {
           reply(id, { result: null });
@@ -354,8 +300,7 @@ function servePeer(socket: Socket, context: Context, scope: string, token: strin
       }
       case "host.accepted": {
         const given = readReceipt(params, scope);
-        if (receipt !== undefined || (options.recoveryOperation !== undefined && given.id !== options.recoveryOperation) ||
-            (requested && approval === undefined) || (approval !== undefined &&
+        if (receipt !== undefined || (requested && approval === undefined) || (approval !== undefined &&
             (given.id !== approval.operation.id || given.kind !== approval.operation.kind ||
              given.planId !== approval.operation.planId || given.ceilingUsd > approval.maxUsd))) {
           throw new TypeError();
@@ -370,7 +315,6 @@ function servePeer(socket: Socket, context: Context, scope: string, token: strin
       }
       case "host.deliver": {
         if (!isPlainObject(params) || typeof params.id !== "string" || !REQUEST_ID.test(params.id) ||
-            (options.recoveryOperation !== undefined && params.id !== options.recoveryOperation) ||
             (receipt !== undefined && params.id !== receipt.id)) throw new TypeError();
         const durable = await durableReceipt(scope, params.id);
         const outputs = await readOutputs(params.outputs, durable.run);
@@ -443,7 +387,6 @@ function servePeer(socket: Socket, context: Context, scope: string, token: strin
             (!attached && message.method !== "host.attach")) throw new TypeError();
         if (message.method === "$/cancel" && isPlainObject(message.params) && validId(message.params.id)) {
           adapters.cancel(message.params.id);
-          exchanges.get(message.params.id)?.abort();
         } else if (message.method === "exit") {
           socket.end();
         } else if (validId(message.id)) {
@@ -463,11 +406,7 @@ function servePeer(socket: Socket, context: Context, scope: string, token: strin
     }
   });
   socket.on("error", () => socket.destroy());
-  socket.once("close", () => {
-    adapters.close();
-    for (const controller of exchanges.values()) controller.abort();
-    if (exchangeDirectory !== undefined) void rm(exchangeDirectory, { recursive: true, force: true }).catch(() => undefined);
-  });
+  socket.once("close", () => adapters.close());
 }
 
 function adapterAttribute(binding: Extract<BoundRoute, { adapter: unknown }>): string {
