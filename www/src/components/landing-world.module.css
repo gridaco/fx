@@ -24,7 +24,7 @@
   color: #f6f6f6;
 }
 .section[data-animated="true"] { height: 370svh; }
-.stage { position: relative; height: 100lvh; min-height: 480px; overflow: clip; isolation: isolate; }
+.stage { position: relative; height: 100lvh; min-height: 320px; overflow: clip; isolation: isolate; }
 .section[data-animated="true"] .stage { position: sticky; top: 0; }
 
 /* The opening's words, in the sky. */

@@ -39,6 +39,8 @@ export class LandingWorldController {
       : position < 0.78 ? "assemble" : "playback";
     return {
       phase,
+      /** The world is in one piece, so it moves and answers to the hand. */
+      whole: open === 1 || phase === "playback",
       open,
       heroOpacity: this.ease(open, 0.55, 0.95),
       introOpacity: 1 - this.ease(open, 0, 0.3),
@@ -171,7 +173,7 @@ export class LandingWorldController {
     this.open = state.phase === "opening" ? state.open : 1;
     // While only the picture shows, the layers behind it start again from where it has them.
     if (state.phase === "reference" && state.layersReveal === 0) for (const layer of this.layers) layer.phase = 0;
-    this.whole = state.phase === "opening" ? state.open === 1 : state.resultOpacity >= 0.98;
+    this.whole = state.whole;
     this.scene.inert = !this.whole;
     this.controls.inert = !this.whole;
     this.hero.inert = state.heroOpacity < 0.5;

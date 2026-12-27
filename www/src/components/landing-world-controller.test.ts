@@ -39,6 +39,14 @@ describe("evaluate", () => {
     expect(World.evaluate(1)).toMatchObject({ phase: "playback", scene: 1, resultOpacity: 1, referenceOpacity: 0, guideOpacity: 0 });
   });
 
+  test("moves only while the world is in one piece, and whenever the controls show", () => {
+    expect([0, 0.2, World.opening, story(0.3), story(0.77)].map(position => World.evaluate(position).whole)).toEqual([true, false, false, false, false]);
+    for (let step = 0; step <= 1000; step++) {
+      const { whole, resultOpacity } = World.evaluate(step / 1000);
+      if (resultOpacity > 0) expect(whole).toBe(true);
+    }
+  });
+
   test("runs the same way back", () => {
     const positions = [0.1, story(0.05), story(0.3), story(0.65), story(0.9)];
     const forward = positions.map(position => World.evaluate(position));
@@ -48,12 +56,12 @@ describe("evaluate", () => {
 
   test("never jumps, and stays within bounds for any input", () => {
     for (let step = 0; step < 1000; step++) {
-      const { phase: _before, ...before } = World.evaluate(step / 1000);
-      const { phase: _after, ...after } = World.evaluate((step + 1) / 1000);
+      const { phase: _before, whole: _wasWhole, ...before } = World.evaluate(step / 1000);
+      const { phase: _after, whole: _isWhole, ...after } = World.evaluate((step + 1) / 1000);
       for (const key of Object.keys(before) as (keyof typeof before)[]) expect(Math.abs(after[key] - before[key])).toBeLessThan(0.03);
     }
     for (const input of [NaN, -Infinity, -20, 20, Infinity]) {
-      const { phase: _phase, ...values } = World.evaluate(input);
+      const { phase: _phase, whole: _whole, ...values } = World.evaluate(input);
       for (const value of Object.values(values)) { expect(value).toBeGreaterThanOrEqual(0); expect(value).toBeLessThanOrEqual(1); }
     }
   });
