@@ -542,7 +542,7 @@ fn seconds(duration: f64, scale: u64) -> Option<f64> {
 /// the smaller denominator); `None` when that fraction is 0.
 fn frame_rate(nanoseconds: u64) -> Option<f64> {
     let (p, q) = nearest_fraction(1_000_000_000, u128::from(nanoseconds), RATE_DENOMINATOR);
-    (p != 0).then(|| p as f64 / q as f64)
+    (p != 0).then_some(p as f64 / q as f64)
 }
 
 /// The fraction `p / q` closest to `n / d` (`d > 0`) with `1 <= q <= limit`, by its continued

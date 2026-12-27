@@ -1,0 +1,211 @@
+/*
+ * The controller moves the variables with the scroll. Their defaults are the opening, which is
+ * also the whole section without JavaScript, with reduced motion or in a short window.
+ */
+.section {
+  --world-open: 1;
+  --world-hero-opacity: 1;
+  --world-intro-opacity: 0;
+  --world-breakout: 0;
+  --world-layer-reveal: 0;
+  --world-scene: 0;
+  --world-reference-opacity: 1;
+  --world-guide-opacity: 0;
+  --world-result-opacity: 0;
+
+  --middle: 57%;
+  --reference-width: min(38vw, 520px);
+  --preview-height: min(22vw, 32svh, 300px);
+  --scene-height: min(49.5vw, 54svh, 560px);
+  /* What a phone's address bar covers of the tallest viewport. */
+  --bars: calc(100lvh - 100svh);
+  position: relative;
+  background: #111;
+  color: #f6f6f6;
+}
+.section[data-animated="true"] { height: 370svh; }
+.stage { position: relative; height: 100lvh; min-height: 320px; overflow: clip; isolation: isolate; }
+.section[data-animated="true"] .stage { position: sticky; top: 0; }
+
+/* The opening's words, in the sky. */
+.hero {
+  position: absolute;
+  z-index: 2;
+  top: clamp(100px, 15svh, 168px);
+  left: 0;
+  right: 0;
+  padding-inline: 16px;
+  text-align: center;
+  color: #0b1524;
+  opacity: var(--world-hero-opacity);
+  translate: 0 calc((1 - var(--world-hero-opacity)) * -32px);
+  pointer-events: none;
+}
+.hero a { pointer-events: auto; }
+.hero[inert] a { pointer-events: none; }
+
+.intro { position: absolute; z-index: 2; top: clamp(40px, 6svh, 72px); left: 0; right: 0; opacity: var(--world-intro-opacity); pointer-events: none; }
+.intro h2 { font-size: clamp(36px, 3.6vw, 56px); font-weight: 600; line-height: 1.04; letter-spacing: -0.05em; }
+.intro h2 span { display: block; }
+.intro p { margin-top: 18px; color: #999; font-size: 15px; letter-spacing: -0.02em; }
+
+.visual { position: absolute; inset: 0; user-select: none; -webkit-user-select: none; pointer-events: none; }
+
+/* The picture waits exactly where the camera stops, behind the world it becomes. */
+.reference {
+  position: absolute;
+  left: calc(50% - var(--world-layer-reveal) * 30%);
+  top: var(--middle);
+  width: var(--reference-width);
+  aspect-ratio: 16 / 9;
+  translate: -50% -50%;
+  transform: scale(calc(1 - var(--world-layer-reveal) * 0.4));
+  opacity: var(--world-reference-opacity);
+}
+.reference img { width: 100%; height: 100%; border-radius: 16px; }
+.reference figcaption { margin-top: 18px; text-align: center; color: #93969c; font-size: 16px; opacity: var(--world-intro-opacity); }
+
+.connection {
+  position: absolute;
+  left: 38%;
+  top: var(--middle);
+  translate: -50% -50%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: #c3c6cb;
+  opacity: calc((var(--world-layer-reveal) - 0.6) * 2.5 * var(--world-reference-opacity));
+}
+.connection span { font: italic 24px Georgia, "Times New Roman", serif; letter-spacing: -0.06em; }
+.connection i { width: clamp(12px, 2vw, 28px); height: 1px; background: #41444a; }
+
+/* The camera: from the whole stage back to the picture's own frame. */
+.world {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--middle) + var(--world-open) * (50% - var(--middle)));
+  width: calc(var(--reference-width) + var(--world-open) * (100% - var(--reference-width)));
+  height: calc(var(--reference-width) * 9 / 16 + var(--world-open) * (100% - var(--reference-width) * 9 / 16));
+  translate: -50% -50%;
+  perspective: 1600px;
+  --radius: calc((1 - var(--world-open)) * 16px);
+}
+/* Then the layers, beside the picture they came from. */
+.section[data-phase]:not([data-phase="opening"]) .world {
+  --radius: 16px;
+  left: calc(65% - var(--world-scene) * 15%);
+  top: var(--middle);
+  width: auto;
+  height: calc(var(--preview-height) + var(--world-scene) * (var(--scene-height) - var(--preview-height)));
+  aspect-ratio: 16 / 9;
+  opacity: var(--world-layer-reveal);
+}
+.section[data-phase="opening"] .world, .section[data-phase="playback"] .world { pointer-events: auto; touch-action: pan-y; cursor: grab; }
+.section[data-dragging="true"] .world { cursor: grabbing; }
+.world:focus-visible { outline: 2px solid #aaaeb8; outline-offset: 6px; border-radius: var(--radius); }
+.section[data-phase="opening"] .world:focus-visible { outline-offset: -6px; }
+
+.plane {
+  --step-x: 28px;
+  --step-y: 42px;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: translate(calc(var(--world-breakout) * var(--layer-offset) * var(--step-x)), calc(var(--world-breakout) * var(--layer-offset) * var(--step-y))) rotateY(calc(var(--world-breakout) * -24deg));
+}
+.artwork {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+  background: var(--layer-image) calc(var(--layer-travel, 0px) * -1) 100% / auto var(--layer-fit, 70%) repeat-x;
+}
+.plane:first-child .artwork { background-size: auto var(--layer-fit, 100%); }
+.name { position: absolute; top: 50%; right: -14px; translate: 100% -50%; color: #a2a7af; font-size: 12px; opacity: var(--world-breakout); }
+
+.steps {
+  position: absolute;
+  bottom: calc(60px + var(--bars));
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  color: #696d73;
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: var(--world-guide-opacity);
+}
+.steps span:not(:first-child)::before { content: ""; display: inline-block; width: 24px; height: 1px; margin-right: 16px; vertical-align: middle; background: #34373c; }
+.section[data-phase="reference"] [data-step="reference"],
+.section[data-phase="layers"] [data-step="layers"],
+.section[data-phase="assemble"] [data-step="assemble"],
+.section[data-phase="playback"] [data-step="playback"] { color: #e3e5e9; }
+
+.controls {
+  position: absolute;
+  z-index: 3;
+  bottom: calc(44px + var(--bars));
+  left: 50%;
+  translate: -50% 0;
+  display: none;
+  align-items: center;
+  gap: 24px;
+  opacity: var(--world-result-opacity);
+}
+.section[data-phase="playback"] .controls { display: flex; }
+.play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-width: 136px;
+  height: 44px;
+  padding-inline: 18px;
+  border-radius: 999px;
+  background: #25272b;
+  color: #eee;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+.play:hover { background: #373a40; }
+.play:focus-visible, .speed input:focus-visible { outline: 2px solid #aaaeb8; outline-offset: 4px; }
+.pauseIcon, .section[data-playback="playing"] .playIcon { display: none; }
+.section[data-playback="playing"] .pauseIcon { display: block; }
+.speed { display: flex; align-items: center; gap: 12px; color: #969ba3; font-size: 12px; }
+.speed input { width: 100px; height: 4px; accent-color: #cccfd5; cursor: pointer; }
+
+/* In the opening only the button, out of the way in the corner. */
+.section[data-phase="opening"] .controls { display: flex; left: auto; right: 24px; bottom: calc(24px + var(--bars)); translate: none; opacity: calc((var(--world-open) - 0.9) * 10); }
+.section[data-phase="opening"] .play { min-width: 0; width: 40px; height: 40px; padding: 0; background: rgb(17 17 17 / 0.55); backdrop-filter: blur(12px); }
+.section[data-phase="opening"] :is(.playLabel, .speed) { display: none; }
+
+/* Phones run the same story from top to bottom. */
+@media (max-width: 900px) and (orientation: portrait) {
+  .section {
+    --middle: 54%;
+    --reference-width: min(84vw, 560px);
+    --preview-height: calc(min(58vw, 460px) * 9 / 16);
+    --scene-height: calc(min(100vw - 32px, 720px) * 9 / 16);
+  }
+  .reference {
+    left: 50%;
+    top: calc(var(--middle) - var(--world-layer-reveal) * 20%);
+    transform: scale(calc(1 - var(--world-layer-reveal) * 0.45));
+  }
+  .reference figcaption { opacity: calc(var(--world-intro-opacity) - var(--world-layer-reveal)); }
+  .connection { left: 50%; top: 46%; flex-direction: column; gap: 6px; }
+  .connection i { width: 1px; height: 14px; }
+  .section[data-phase]:not([data-phase="opening"]) .world {
+    left: calc(42% + var(--world-scene) * 8%);
+    top: calc(66% + var(--world-scene) * (var(--middle) - 66%));
+  }
+  .plane { --step-x: 13px; --step-y: 24px; }
+  .name { right: -8px; font-size: 11px; }
+  .steps { gap: 10px; }
+  .steps span:not(:first-child)::before { width: 14px; margin-right: 10px; }
+  .section[data-phase="opening"] .controls { right: 16px; bottom: calc(16px + var(--bars)); }
+}
+
+@media (prefers-reduced-motion: reduce) { .play { transition: none; } }

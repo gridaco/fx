@@ -21,6 +21,7 @@ const config: NextConfig = {
   },
   // Repository rules already live at the FX root.
   agentRules: false,
+  experimental: { agentUpgrade: "security" },
 };
 
 export default config;
