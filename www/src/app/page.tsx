@@ -4,6 +4,7 @@ import { site } from "../../site.config";
 import { GettingStarted } from "../components/getting-started";
 import { LandingReel } from "../components/landing-reel";
 import { LandingMotion } from "../components/landing-motion";
+import { LandingWorld } from "../components/landing-world";
 import { fx_description, pageMetadata } from "../lib/metadata";
 import { coverRecording, workflowCover } from "../lib/showcases/covers";
 import { workflows } from "../lib/workflows";
@@ -31,26 +32,27 @@ const reel = workflows.map(workflow => ({
 }));
 
 export default function HomePage() {
-  return <LandingMotion className="fx-site-container flex flex-1 flex-col pt-10 pb-12 sm:pt-12">
+  return <LandingMotion className="-mt-[68px] flex flex-1 flex-col xl:-mt-[100px]">
     <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(software).replace(/</g, "\\u003c") }} />
-    <div className="grid grid-cols-1 gap-8 md:gap-10">
-      <section aria-labelledby="hero-title">
-        <p className="sr-only">Grida FX</p>
-        <h1 id="hero-title" className="text-5xl leading-[1.05] font-semibold tracking-[-0.05em] text-balance sm:text-[3.5rem]">Go with the flow.</h1>
-        <p className="mt-4 max-w-md text-base leading-7 text-balance text-muted-foreground">Reusable workflows for images, audio, and more.</p>
-      </section>
-      <div className="grid grid-cols-1 gap-16 md:gap-24">
-        <LandingReel items={reel} />
-        {/* The reel's grid, mirrored: both calls to action stacked in the 3 of a 3:7 row, never narrower than the command. */}
-        <section id="start" aria-label="Get started" className="grid grid-cols-1 sm:grid-cols-[minmax(20rem,3fr)_minmax(0,7fr)] sm:gap-4">
-          <div className="grid gap-3">
-            <Link href="/workflows" className="inline-flex h-11 items-center justify-between gap-2 rounded-full bg-primary pr-4 pl-5 text-sm font-medium text-white transition-colors hover:bg-primary/90 motion-reduce:transition-none">
-              Explore workflows <ArrowRight size={16} aria-hidden="true" />
-            </Link>
-            <GettingStarted />
-          </div>
-        </section>
+    <LandingWorld>
+      <h1 className="text-[clamp(3.25rem,8vw,7rem)] leading-none font-semibold tracking-[-0.055em] text-balance">Go with the flow.</h1>
+      <p className="mx-auto mt-5 max-w-xs text-base leading-7 text-balance sm:max-w-none sm:text-lg">Reusable workflows for images, audio, and more.</p>
+      <a href="#start" className="mt-6 inline-flex h-11 items-center rounded-full bg-primary px-6 text-sm font-medium text-white transition-colors hover:bg-primary/90 motion-reduce:transition-none">Get started</a>
+    </LandingWorld>
+
+    <section aria-labelledby="made-title" className="fx-site-container grid grid-cols-1 gap-8 pt-24 md:gap-12 md:pt-36">
+      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+        <h2 id="made-title" className="text-4xl leading-[1.05] font-semibold tracking-[-0.05em] text-balance sm:text-5xl">See how each one was made.</h2>
+        <Link href="/workflows" className="inline-flex items-center gap-1.5 pb-1 text-sm font-medium">
+          All workflows <ArrowRight size={14} aria-hidden="true" />
+        </Link>
       </div>
-    </div>
+      <LandingReel items={reel} />
+    </section>
+
+    <section id="start" aria-labelledby="start-title" className="fx-site-container py-28 text-center md:py-44">
+      <h2 id="start-title" className="text-5xl leading-none font-semibold tracking-[-0.055em] sm:text-7xl">Make your own.</h2>
+      <div className="mx-auto mt-10 max-w-xs"><GettingStarted /></div>
+    </section>
   </LandingMotion>;
 }

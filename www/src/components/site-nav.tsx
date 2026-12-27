@@ -29,7 +29,7 @@ export function SiteNav() {
             Workflows
           </Link>
         </div>
-        <a href={site.guide_url} className="col-start-3 flex h-9 items-center justify-self-end rounded-sm text-sm text-muted-foreground hover:text-foreground">Docs</a>
+        <a href={site.guide_url} className={`col-start-3 flex h-9 items-center justify-self-end rounded-sm text-sm hover:text-foreground ${segment === null ? "text-foreground" : "text-muted-foreground"}`}>Docs</a>
       </div>
     </nav>
   </header>;

@@ -29,3 +29,13 @@ Lighting/mood: warm diffuse daylight, quiet, inviting.
 Color palette: muted sage and moss greens, creamy stone, pale blue water, soft warm highlights; enough separation between surfaces for recoloring to remain readable.
 Constraints: no text, letters, labels, logos, watermark, interface, arrows, collage, before/after split, or recognizable protected characters. Single standalone landscape image. Opaque full-frame background.
 ```
+
+## Wind Garden
+
+`wind-garden/` is the world the landing opens in: one picture (`source.webp`) and the
+five layers it is shown as, each repeating without a seam. It comes from the Grida home
+page, where the scene was first made (`gridaco/grida`,
+`editor/public/www/2026-10/wind-garden-repaint`). `sky.webp` differs from that one: its
+edges were a shade off the middle, which showed as a band at full size, and were matched.
+This repository holds no recorded run of it, so do not present it as one; the workflow
+pages show recorded runs.
