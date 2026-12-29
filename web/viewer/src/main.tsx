@@ -2,7 +2,7 @@ import { StrictMode, useCallback, useEffect, useMemo, useRef, useState, useSyncE
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { ArrowLeft, ArrowUpRight, Check, ChevronRight, Copy, Download, Ellipsis, FileText, History, List, RefreshCw, Square, Workflow, X } from "lucide-react";
-import { ExternalFileController, FileInventoryController, OutputArchiveController, RunActionsController, RunHistoryController, ServiceIndexProjection, ViewerController, ViewerPage, ViewerPresentation, ViewerPresentationError, WaitingReviewController, elapsedLabel, outputFiles, ownsKeys, priceLabel, readFileInventory, skipExplanation, skipSourceScopes, ViewerEntryController, type Artifact, type CanvasPreview, type CanvasStep, type GraphDocument, type GraphInstance, type PendingRepeat, type RunHistory, type ServiceEntry, type ServiceIndex, type ViewerRun, type WorkflowNote, type ValueView, valueArtifacts, valueInspectionData, valueKindLabel, valueStateLabel, withReviewCards } from "@grida/fx-web";
+import { ExternalFileController, FileInventoryController, OutputArchiveController, RunActionsController, RunHistoryController, ServiceIndexProjection, StepNavigation, ViewerController, ViewerPage, ViewerPresentation, ViewerPresentationError, WaitingReviewController, elapsedLabel, outputFiles, ownsKeys, priceLabel, readFileInventory, skipExplanation, skipSourceScopes, ViewerEntryController, type Artifact, type CanvasPreview, type CanvasStep, type GraphDocument, type GraphInstance, type PendingRepeat, type RunHistory, type ServiceEntry, type ServiceIndex, type ViewerRun, type WorkflowNote, type ValueView, valueArtifacts, valueInspectionData, valueKindLabel, valueStateLabel, withReviewCards } from "@grida/fx-web";
 import { ArtifactPreview, ExternalFileLink, NoteContent, StateIcon, StateLabel, Status, Value, Values, WorkflowCanvas, money, type WorkflowCanvasHandle } from "@grida/fx-react";
 import { RunFavicon } from "./run-favicon";
 import { RunActionsPanel } from "./run-actions";
@@ -381,7 +381,7 @@ function WorkflowView() {
   // The workflow's own details, opened from its name; a selection or another workflow closes them.
   const [about, setAbout] = useState(false);
   useEffect(() => { setAbout(false); setHistoryOpen(false); setActionsOpen(false); reviews.close(); }, [scope, reviews]);
-  const select = (id: string | null) => { reviews.close(); setAbout(false); setHistoryOpen(false); setActionsOpen(false); controller.select(id); };
+  const select = useCallback((id: string | null) => { reviews.close(); setAbout(false); setHistoryOpen(false); setActionsOpen(false); controller.select(id); }, [reviews]);
   const plan = view && view.kind !== "fx-viewer-run-v1" ? view : null;
   const run = view?.kind === "fx-viewer-run-v1"
     ? view.state === "pausing" && !runActive ? { ...view, state: "unfinished" } : view
@@ -409,7 +409,8 @@ function WorkflowView() {
   usePageMetadata([run ? runTitle : plan ? "Plan" : undefined, workflowTitle, run?.run_name], description);
   const selectedNote = graph.notes?.find((note) => note.id === selected);
   const selectedNode = graph.nodes.find((node) => node.id === selected);
-  const stepNodes = graph.nodes.filter((node) => node.kind !== "value");
+  const navigation = useMemo(() => new StepNavigation(graph.nodes), [graph.nodes]);
+  const stepNodes = navigation.steps;
   const instance = plan?.instances.find((node) => !selectedNode?.pending && node.id === selectedNode?.source_id);
   const pending = plan?.pending.find((node) => selectedNode?.pending && node.path === selectedNode.source_id);
   const runNode = run?.nodes.find((node) => node.id === selectedNode?.source_id);
@@ -461,7 +462,7 @@ function WorkflowView() {
       canvas.current.present(graph, next.layout, next.selected, next.scope, focus, canvasInset(pane.current));
     });
   }, [canvasLoaded, hasReviews, reviews]);
-  const [reveal, setReveal] = useState<{ id: string } | null>(null);
+  const [reveal, setReveal] = useState<{ id: string; mode?: "if-needed" } | null>(null);
   const inspectSource = (id: string) => {
     if (!run?.nodes.some((node) => node.id === id)) return;
     controller.goToScope(null);
@@ -472,8 +473,29 @@ function WorkflowView() {
   };
   useEffect(() => {
     if (!reveal || !pane.current) return;
-    canvas.current?.reveal(reveal.id, canvasInset(pane.current));
+    canvas.current?.reveal(reveal.id, canvasInset(pane.current), reveal.mode);
   }, [reveal]);
+  // Listen after widgets. Only the viewer background, cards and Steps list share
+  // these arrows. Focus stays where Tab or the pointer put it.
+  useEffect(() => {
+    if (!view || reviewOpen || historyOpen || actionsOpen) return;
+    const browse = (event: KeyboardEvent) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+        || document.fullscreenElement || document.querySelector("dialog:modal") || ownsKeys(event.target)
+        || window.getSelection()?.isCollapsed === false) return;
+      if (!(event.target instanceof Element) || !event.target.matches(
+        "body, html, .fx-canvas, .fx-canvas-node, .fx-canvas-note, .fx-details, .fx-steps-toggle, .fx-steps-list, .fx-step-row",
+      )) return;
+      const id = navigation.adjacent(controller.getSnapshot().selected, event.key);
+      if (!id) return;
+      event.preventDefault();
+      select(id);
+      setReveal({ id, mode: "if-needed" });
+    };
+    document.addEventListener("keydown", browse);
+    return () => document.removeEventListener("keydown", browse);
+  }, [view, reviewOpen, historyOpen, actionsOpen, navigation, select]);
   // Esc closes the right-hand panel before the step list. Interactive content can handle it first.
   useEffect(() => {
     if (!reviewOpen && !historyOpen && !actionsOpen && !open && !steps) return;
@@ -495,7 +517,8 @@ function WorkflowView() {
     {external.error && <p role="alert" className="fx-error">{external.error}{external.failedReference?.target.kind === "artifact" && external.failedReference.target.artifact.url && <>{" "}<a href={external.failedReference.target.artifact.url} target="_blank" rel="noopener noreferrer" className="underline">Open in browser</a></>}{" "}<button type="button" className="underline" onClick={externalFiles.clearError}>Dismiss</button></p>}
     {external.available && inventory.error && <p role="alert" className="fx-error">{inventory.error}{" "}<button type="button" className="underline" onClick={() => void fileInventory.refresh()}>Retry source files</button></p>}
     {!view ? <main className="fx-unavailable"><h2>{loading ? "Opening the workflow…" : "Workflow unavailable"}</h2><p>{loading ? "Reading the selected graph or run." : "Check that the local viewer server is running."}</p>{!loading && <button onClick={() => void controller.refresh()} className="fx-action">Try again</button>}</main>
-      : <main ref={pane} aria-label="Workflow canvas" className="fx-canvas-pane">
+      : <main ref={pane} aria-label="Workflow canvas" aria-keyshortcuts="ArrowLeft ArrowRight" className="fx-canvas-pane">
+        <span className="sr-only" role="status">{selectedNode && `${selectedNode.title}, ${selectedNode.source_id}`}</span>
         <WorkflowCanvas ref={canvas} graph={liveGraph} layout={layout} selected={selected} scope={scope} onSelect={select}
           onOpenScope={controller.openScope} onBack={controller.back} onReview={hasReviews ? step => { setHistoryOpen(false); setActionsOpen(false); reviews.open(step); } : undefined} />
         <nav aria-label="Workflow location" className="fx-bar">
@@ -520,9 +543,9 @@ function WorkflowView() {
               else { select(null); actionController.setOpen(true); setActionsOpen(true); }
             }}><Ellipsis {...iconProps} /></button>}
         </nav>
-        <button ref={toggle} onClick={() => setSteps(!steps)} className="fx-steps-toggle" aria-expanded={steps} aria-controls="fx-steps" aria-label="Steps" title="Steps"><List {...iconProps} size={16} /></button>
+        <button ref={toggle} onClick={() => setSteps(!steps)} className="fx-steps-toggle" aria-expanded={steps} aria-controls="fx-steps" aria-label="Steps" title="Steps (← previous, → next)"><List {...iconProps} size={16} /></button>
         {steps && <nav ref={popover} id="fx-steps" aria-label="Workflow steps" className="fx-steps">
-          <p className="fx-steps-heading"><span>Steps</span><span>{stepNodes.length}</span></p>
+          <p className="fx-steps-heading"><span>Steps ({stepNodes.length})</span><span>← Previous · Next →</span></p>
           <div ref={list} className="fx-steps-list">{stepNodes.map((node) => <button key={node.id} onClick={() => { select(node.id); setReveal({ id: node.id }); }} aria-current={selected === node.id ? "page" : undefined} data-state={node.state} aria-label={`${node.title}, ${node.state}`} title={node.source_id} className="fx-step-row">
             <span className="fx-step-label">{node.title}</span><StateIcon state={node.state} />
           </button>)}</div>

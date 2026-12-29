@@ -1,3 +1,22 @@
+import type { CanvasStep } from "./graph";
+
+/** The current workflow's Steps list is also the inspection order. A deck's takes
+ * keep their own entries regardless of which card is in front or how it is laid out. */
+export class StepNavigation {
+  readonly steps: CanvasStep[];
+
+  constructor(nodes: readonly CanvasStep[]) {
+    this.steps = nodes.filter((node) => node.kind !== "value");
+  }
+
+  adjacent(selected: string | null, key: string): string | null {
+    if (key !== "ArrowLeft" && key !== "ArrowRight") return null;
+    const at = this.steps.findIndex((step) => step.id === selected);
+    const next = key === "ArrowRight" ? at + 1 : (at < 0 ? this.steps.length : at) - 1;
+    return this.steps[next]?.id ?? null;
+  }
+}
+
 /** Navigation identities are recorded scope occurrences, not parsed step paths. */
 export interface NavigationScope { id: string; title: string; parent: string | null }
 export interface Breadcrumb { id: string | null; title: string }

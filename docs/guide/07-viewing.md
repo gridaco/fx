@@ -188,6 +188,17 @@ focus, so Tab and Enter select without a pointer. The list button in the bottom-
 corner opens the steps as a list; choosing one selects its card and moves the camera
 to it. A press anywhere outside the list closes it.
 
+Press **→** for the next step or **←** for the previous one. Hold the key to keep
+going. With no step selected, **→** starts at the first step and **←** at the last.
+Each stops at the end of the list. The details panel follows the selection, and
+the camera stays put while the whole card is visible.
+
+The order follows **Steps** in the current workflow, independent of where cards
+sit on the canvas. Each take has its own entry, even in a closed deck. Open an
+imported workflow to browse its steps. Tab keeps moving keyboard focus, and
+fields, media and 3D controls keep their own keys. Browsing leaves the execution
+pick unchanged and makes no generation requests.
+
 Select a card to see its details over the canvas: its outputs, inputs and settings
 as values and previews, whether it was cached, how long it took, and any error.
 Structured values read as name/value rows, and deeper JSON stays folded until you

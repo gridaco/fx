@@ -355,12 +355,18 @@ including those that leave the deck.
 | Esc | leave native fullscreen first, then close an active media preview; otherwise with focus in the canvas, go back a scope | collapse one level, wherever focus is except in a text field or an active media preview; consumed only then |
 | × | — | collapse one level |
 | Tab | one stop per deck (the front card); back cards have `tabindex=-1` | each card, in grid order |
+| Left / Right Arrow in the viewer | inspect the previous / next step in the current workflow's Steps list, raising its take without expanding | stay expanded for a member, collapse when leaving the deck |
 | Enter or Space | expand | select |
 | Drag past 4 px | pan, from anywhere | pan, from anywhere, the veil included |
 | Touch, first tap | expand | select |
 | Select from the step list | raise the target to the front and glide the camera to it, centred where the open panels leave room, zooming in only as far as 100 % when titles do not read; no expand | collapse first if the target is outside; a member of the open deck is already in view, so the camera stays |
 | Scope change | — | collapse at once; keep the pre-expand camera |
 | A deck inside an expanded card | — | a click expands it one level deeper. Only the innermost level is interactive; the levels around it are its veil, so a click on them collapses one level and selects nothing |
+
+Arrow inspection starts at the last / first step when no step is selected and stops at
+either end. It preserves the camera when the whole card is visible between panels.
+Focused widgets and fullscreen content keep their own keys. The selection changes
+only inspection, leaving keyboard focus and execution picks independent.
 
 A video plays over its card's preview, following the card as the camera and the deck move it, and
 selects nothing. Once its first frame has been captured, resting on it plays it muted, without

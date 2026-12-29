@@ -1,5 +1,34 @@
 import { describe, expect, test } from "bun:test";
-import { WorkflowNavigation } from "../src/navigation";
+import type { CanvasStep } from "../src/graph";
+import { StepNavigation, WorkflowNavigation } from "../src/navigation";
+
+describe("step inspection", () => {
+  const step = (id: string, kind?: CanvasStep["kind"]): CanvasStep =>
+    ({ id, source_id: id, title: "Repeated title", subtitle: "", state: "planned", pending: false, kind });
+
+  test("follows the current Steps list, including repeated takes and imported workflows", () => {
+    const nodes = [step("draw#2"), step("image", "value"), step("draw#10"), step("child", "workflow")];
+    const navigation = new StepNavigation(nodes);
+    expect(navigation.steps.map((node) => node.id)).toEqual(["draw#2", "draw#10", "child"]);
+    expect(navigation.adjacent("draw#2", "ArrowRight")).toBe("draw#10");
+    expect(navigation.adjacent("child", "ArrowLeft")).toBe("draw#10");
+    expect(navigation.adjacent("draw#10", "ArrowRight")).toBe("child");
+    expect(navigation.adjacent("draw#10", "Tab")).toBeNull();
+    expect(nodes[1].id).toBe("image");
+  });
+
+  test("starts at the matching end without a step selected and never wraps", () => {
+    const navigation = new StepNavigation([step("first"), step("last")]);
+    for (const selected of [null, "note", "another scope"]) {
+      expect(navigation.adjacent(selected, "ArrowRight")).toBe("first");
+      expect(navigation.adjacent(selected, "ArrowLeft")).toBe("last");
+    }
+    expect(navigation.adjacent("last", "ArrowRight")).toBeNull();
+    expect(navigation.adjacent("first", "ArrowLeft")).toBeNull();
+    expect(new StepNavigation([]).adjacent(null, "ArrowRight")).toBeNull();
+    expect(new StepNavigation([step("value", "value")]).adjacent(null, "ArrowLeft")).toBeNull();
+  });
+});
 
 describe("workflow navigation", () => {
   test("keeps repeated occurrences distinct and restores selection at every level", () => {

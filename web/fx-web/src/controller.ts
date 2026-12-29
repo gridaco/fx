@@ -224,6 +224,12 @@ export class CanvasViewport {
   private state: ViewportState = { x: 0, y: 0, zoom: 1 };
   private minimumZoom = 0.01;
   getSnapshot() { return { ...this.state }; }
+  /** Use the destination camera even while a previous reveal is still animating. */
+  visible(box: { x: number; y: number; width: number; height: number }, size: { width: number; height: number }, inset: CanvasInset) {
+    const { x, y, zoom } = this.state;
+    return x + box.x * zoom >= inset.left && x + (box.x + box.width) * zoom <= size.width - inset.right
+      && y + box.y * zoom >= inset.top && y + (box.y + box.height) * zoom <= size.height - inset.bottom;
+  }
   restore(snapshot: ViewportState) {
     if (![snapshot.x, snapshot.y, snapshot.zoom].every(Number.isFinite) || snapshot.zoom <= 0 || snapshot.zoom > 3) return;
     this.minimumZoom = Math.min(0.01, snapshot.zoom / 10);

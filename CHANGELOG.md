@@ -12,6 +12,10 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 
 ## [Unreleased]
 
+### Added
+
+- Use the left and right arrows in the viewer to inspect consecutive steps and takes in the current workflow ([#131](https://github.com/gridaco/fx/issues/131)).
+
 ## [0.16.0] - 2026-12-20
 
 ### Added
