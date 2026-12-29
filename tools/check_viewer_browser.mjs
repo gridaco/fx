@@ -203,6 +203,7 @@ try {
   await page.keyboard.down("ArrowRight");
   assert.deepEqual(await take(), [1, 2]);
   await page.keyboard.down("ArrowRight"); // Held key.
+  assert.deepEqual(await take(), [1, 3]);
   await page.keyboard.up("ArrowRight");
   await page.keyboard.press("ArrowRight");
   assert.deepEqual(await take(), [1, 3]);
