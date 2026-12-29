@@ -784,7 +784,7 @@ export class CanvasController {
 
   setSelection(id: string | null) {
     if (id === this.selected) return;
-    const cardFocused = this.focusedNode !== null && this.nodes.get(this.focusedNode) === document.activeElement;
+    const restoringFocus = this.content.contains(document.activeElement);
     const previous = this.selected;
     this.selected = id;
     for (const key of [previous, id]) {
@@ -804,9 +804,9 @@ export class CanvasController {
       if (key && this.noteCards.has(key)) for (const [index, deck] of this.decks.entries()) if (this.holding(deck, key) >= 0) affected.add(index);
     }
     for (const index of affected) this.restDeck(index);
-    // Reparenting the focused card can drop focus to the page. Keep Tab in the
-    // canvas in that case, without moving focus to every inspected card.
-    if (cardFocused && document.activeElement === document.body) this.container.focus({ preventScroll: true });
+    // Restacking a card or a whole frame (including notes) can drop focus to the
+    // page. Keep Tab in the canvas only if the focused element was displaced.
+    if (restoringFocus && document.activeElement === document.body) this.container.focus({ preventScroll: true });
     this.highlightConnections(this.hoveredNode, this.hoveredEdge);
   }
   /**

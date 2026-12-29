@@ -227,6 +227,24 @@ try {
   await page.setViewportSize({ width: 600, height: 650 });
   console.log("ok   arrows inspect collapsed takes in both directions, preserving camera and widget keys");
 
+  // Restacking repeated groups also reparents their notes.
+  const grouped = await context.newPage();
+  const scopes = instances.map((node, index) => ({ ...plan.scopes[0], id: `scope:sub#${index + 1}`,
+    kind: "group", take: [index + 1], nodes: [node.id] }));
+  const notes = scopes.map(({ id }) => ({ id: `note:${id}:guide`, name: "guide", scope_id: id, about: null, format: "text", text: "Guide" }));
+  const view = { ...run, scopes, notes };
+  await grouped.route("**/api/view", route => route.fulfill({ json: view }));
+  await grouped.route("**/api/snapshot", route => route.fulfill({ json: { kind: "fx-run-snapshot-v1", cursor: "fixture", plan: { ...plan, scopes, notes }, events: [], view } }));
+  await grouped.goto(origin);
+  await ready(grouped);
+  await grouped.locator('[data-note-id="note:scope:sub#3:guide"]').focus();
+  assert.equal(await grouped.locator(".fx-canvas-note:focus").count(), 1);
+  await grouped.keyboard.press("ArrowRight");
+  assert.deepEqual(await grouped.evaluate(() => window.fx_viewer.getContext().selection?.take), [1, 1]);
+  assert.equal(await grouped.locator(".fx-canvas:focus-within").count(), 1);
+  await grouped.close();
+  console.log("ok   inspecting another group keeps focus in the canvas when its notes are restacked");
+
   await page.locator(".fx-deck-badge").click();
   assert.equal(await page.locator(".fx-deck-bar").isVisible(), true);
   await page.mouse.move(50, 500);
