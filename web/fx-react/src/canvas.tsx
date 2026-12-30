@@ -4,7 +4,7 @@ import "@grida/fx-web/canvas.css";
 
 /** What a host may ask of the canvas besides its props. */
 export interface WorkflowCanvasHandle {
-  reveal(id: string, inset?: CanvasInset): void;
+  reveal(id: string, inset?: CanvasInset, mode?: "center" | "if-needed"): void;
   /** Apply imperative presentation before acknowledging an external page request. */
   present(graph: CanvasGraph, layout: LayoutReport | null, selected: string | null, scope: string | null, focus: string | "fit" | null, inset?: CanvasInset): void;
 }
@@ -28,7 +28,7 @@ export function WorkflowCanvas({ graph, layout = null, selected, scope = null, o
   const back = useRef(onBack);
   const review = useRef(onReview);
   useImperativeHandle(ref, () => ({
-    reveal: (id, inset) => controller.current?.reveal(id, inset),
+    reveal: (id, inset, mode) => controller.current?.reveal(id, inset, mode),
     present: (graph, layout, selected, scope, focus, inset) => {
       if (!controller.current) throw new Error("The workflow canvas is not mounted.");
       controller.current.setGraph(graph, scope, layout);

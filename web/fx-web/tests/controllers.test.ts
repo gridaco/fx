@@ -74,6 +74,19 @@ describe("vanilla canvas viewport", () => {
     viewport.zoomAt(10, { x: 400, y: 250 });
     expect(viewport.getSnapshot().zoom).toBeCloseTo(fitted.zoom);
   });
+  test("keyboard inspection can keep a visible card still but reveals one under any panel", () => {
+    const viewport = new CanvasViewport();
+    const size = { width: 800, height: 600 };
+    const inset = { left: 150, right: 300, top: 50, bottom: 30 };
+    viewport.restore({ x: -50, y: -100, zoom: 0.5 });
+    const visible = (x: number, y: number) => viewport.visible({ x, y, width: 320, height: 100 }, size, inset);
+    expect(visible(400, 300)).toBe(true);
+    expect(visible(399, 300)).toBe(false);
+    expect(visible(400, 299)).toBe(false);
+    expect(visible(780, 1240)).toBe(true);
+    expect(visible(781, 1240)).toBe(false);
+    expect(visible(780, 1241)).toBe(false);
+  });
   test("reveal centres a card in the area the panels leave free, zooming in only to read it", () => {
     const size = { width: 1294, height: 1205 };
     const inset = { left: 300, right: 380, top: 50, bottom: 0 };

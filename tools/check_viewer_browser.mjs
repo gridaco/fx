@@ -191,6 +191,61 @@ try {
   // A person's selection updates the host; an open grid remains open when a member is revealed.
   await page.getByRole("button", { name: "Close details", exact: true }).click();
   await host.waitForFunction(() => window.updates.length >= 3 && window.updates.at(-1).selection === null);
+  // Arrow keys inspect the exact takes of the current workflow, even in a closed deck.
+  const take = () => page.evaluate(() => window.fx_viewer.getContext().selection?.take);
+  const camera = () => page.locator(".fx-canvas > svg > g").evaluate((node) => node.style.transform);
+  await page.keyboard.press("ArrowRight");
+  assert.deepEqual(await take(), [1, 1]);
+  await visibleCard(page, "prepare#1");
+  // Leave room for all three offsets of the stack to fit beside the panel.
+  await page.setViewportSize({ width: 1024, height: 650 });
+  const firstCamera = await camera();
+  await page.keyboard.down("ArrowRight");
+  assert.deepEqual(await take(), [1, 2]);
+  await page.keyboard.down("ArrowRight"); // Held key.
+  assert.deepEqual(await take(), [1, 3]);
+  await page.keyboard.up("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  assert.deepEqual(await take(), [1, 3]);
+  assert.equal(await camera(), firstCamera);
+  assert.equal(await page.locator(".fx-deck-bar").isVisible(), false);
+  assert.equal(await page.locator(".fx-details h2").innerText(), "Prepare 3");
+  await page.locator('[data-node-id="instance:prepare#3"]').focus();
+  await page.keyboard.press("ArrowLeft");
+  assert.deepEqual(await take(), [1, 2]);
+  assert.equal(await page.locator(".fx-canvas:focus-within").count(), 1);
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.locator(".fx-details-close").focus();
+  await page.keyboard.press("ArrowLeft");
+  assert.deepEqual(await take(), [1, 2]);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ArrowLeft");
+  assert.deepEqual(await take(), [1, 3]);
+  await page.keyboard.press("ArrowLeft");
+  assert.deepEqual(await take(), [1, 2]);
+  await page.keyboard.press("Escape");
+  assert.equal(await take(), undefined);
+  await page.setViewportSize({ width: 600, height: 650 });
+  console.log("ok   arrows inspect collapsed takes in both directions, preserving camera and widget keys");
+
+  // Restacking repeated groups also reparents their notes.
+  const grouped = await context.newPage();
+  const scopes = instances.map((node, index) => ({ ...plan.scopes[0], id: `scope:sub#${index + 1}`,
+    kind: "group", take: [index + 1], nodes: [node.id] }));
+  const notes = scopes.map(({ id }) => ({ id: `note:${id}:guide`, name: "guide", scope_id: id, about: null, format: "text", text: "Guide" }));
+  const view = { ...run, scopes, notes };
+  await grouped.route("**/api/view", route => route.fulfill({ json: view }));
+  await grouped.route("**/api/snapshot", route => route.fulfill({ json: { kind: "fx-run-snapshot-v1", cursor: "fixture", plan: { ...plan, scopes, notes }, events: [], view } }));
+  await grouped.goto(origin);
+  await ready(grouped);
+  await grouped.locator('[data-note-id="note:scope:sub#3:guide"]').focus();
+  assert.equal(await grouped.locator(".fx-canvas-note:focus").count(), 1);
+  await grouped.keyboard.press("ArrowRight");
+  assert.deepEqual(await grouped.evaluate(() => window.fx_viewer.getContext().selection?.take), [1, 1]);
+  assert.equal(await grouped.locator(".fx-canvas:focus-within").count(), 1);
+  await grouped.close();
+  console.log("ok   inspecting another group keeps focus in the canvas when its notes are restacked");
+
   await page.locator(".fx-deck-badge").click();
   assert.equal(await page.locator(".fx-deck-bar").isVisible(), true);
   await page.mouse.move(50, 500);
@@ -201,7 +256,12 @@ try {
   assert.equal(await page.locator(".fx-deck-bar").isVisible(), true);
   console.log("ok   an expanded-deck member is revealed at its grid position after panning away");
 
-  const camera = () => page.locator(".fx-canvas > svg > g").evaluate((node) => node.style.transform);
+  await page.locator(".fx-canvas").focus();
+  await page.keyboard.press("ArrowLeft");
+  assert.deepEqual(await take(), [1, 2]);
+  await visibleCard(page, "prepare#2");
+  assert.equal(await page.locator(".fx-deck-bar").isVisible(), true);
+  assert.equal(await page.locator(".fx-canvas:focus").count(), 1);
   const before = await camera();
   await host.evaluate(() => window.client.present({ action: "clear_selection" }));
   assert.equal(await camera(), before);

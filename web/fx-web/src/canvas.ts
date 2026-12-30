@@ -784,6 +784,7 @@ export class CanvasController {
 
   setSelection(id: string | null) {
     if (id === this.selected) return;
+    const restoringFocus = this.content.contains(document.activeElement);
     const previous = this.selected;
     this.selected = id;
     for (const key of [previous, id]) {
@@ -803,13 +804,16 @@ export class CanvasController {
       if (key && this.noteCards.has(key)) for (const [index, deck] of this.decks.entries()) if (this.holding(deck, key) >= 0) affected.add(index);
     }
     for (const index of affected) this.restDeck(index);
+    // Restacking a card or a whole frame (including notes) can drop focus to the
+    // page. Keep Tab in the canvas only if the focused element was displaced.
+    if (restoringFocus && document.activeElement === document.body) this.container.focus({ preventScroll: true });
     this.highlightConnections(this.hoveredNode, this.hoveredEdge);
   }
   /**
    * A card chosen outside the canvas, from a list: the camera glides to it, in the area the
    * caller's panels leave free. Use its displayed position, including open grids and stack shifts.
    */
-  reveal(id: string, inset: CanvasInset = { left: 0, right: 0, top: 0, bottom: 0 }) {
+  reveal(id: string, inset: CanvasInset = { left: 0, right: 0, top: 0, bottom: 0 }, mode: "center" | "if-needed" = "center") {
     const node = this.layout.nodes.find((item) => item.id === id) ?? this.layout.notes?.find((item) => item.id === id);
     if (!node) return;
     if (this.open && this.holding(this.open.deck, id) < 0) this.collapse(true);
@@ -828,6 +832,7 @@ export class CanvasController {
       }
     }
     const bounds = this.container.getBoundingClientRect();
+    if (mode === "if-needed" && this.viewport.visible(box, bounds, inset)) return;
     this.animateCamera(() => this.viewport.reveal(box, bounds, inset, LEGIBLE_ZOOM));
   }
   private highlightConnections(nodeId: string | null, edgeId: string | null = null) {
