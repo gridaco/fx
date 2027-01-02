@@ -1,0 +1,6 @@
+fx: routes/v1
+routes:
+  - capability: image.generate
+    route: img-a@acme
+    features: [png_output, alpha]
+    price: {usd: 0.02}

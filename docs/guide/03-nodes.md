@@ -56,9 +56,10 @@ ones are local and run on Python):
 | `structured.review@1` | **planned:** `subject` (json), a `rubric` file, a `question` or `criteria`, and optional `context` files → a verdict, with per-criterion reasons |
 | `audio.check_duration@1` | **planned:** is the clip between `min_s` and `max_s` |
 
-**Media** (local, free; they run on Python, see
-[Getting started](01-getting-started.md#when-fx-needs-python)):
-- image: `resize` (`longest_side`, or `width` and `height`), `crop` (`box`, `padding`, or a
+**Media** (local and free)
+
+- [`image.encode@1`](#export-a-still-png-as-webp) runs in the engine. It takes a still PNG and returns a WebP.
+- Image processing with [Python](01-getting-started.md#when-fx-needs-python) includes `resize` (`longest_side`, or `width` and `height`), `crop` (`box`, `padding`, or a
   `region` from annotations), `pad` (`width`, `height`), `mirror_repeat` (`axis`: `x`, `y` or
   `xy`);
 - **planned:** image `compose`, `key` (chroma), `sheet`, `contact_sheet`; video `probe`, `frames`,
@@ -73,6 +74,50 @@ ones are local and run on Python):
 
 `grida fx nodes` lists every type. `grida fx nodes speech.generate` shows one type's settings,
 outputs and the routes that can serve it.
+
+### Export a still PNG as WebP
+
+Use `fx/image.encode@1` after a generation or edit. Choose `format: webp`
+for lossless color. Add `quality: 85` for lossy color, with any whole number
+from 0 to 100. Even 100 selects lossy compression. Both modes preserve
+dimensions and transparency. You can use the WebP as another step's input.
+
+This complete workflow also works with a PNG you already have. Save it as
+`export.yaml` in your project.
+
+```yaml
+fx: workflow/v1
+id: export
+title: Export a still
+inputs:
+  source: {type: file, kind: image/png}
+steps:
+  encode:
+    uses: fx/image.encode@1
+    with:
+      image: ${{ inputs.source }}
+      format: webp
+outputs:
+  image: ${{ steps.encode.outputs.image }}
+```
+
+```sh
+grida fx run export.yaml --source kite.png --run runs/kite --no-view
+grida fx inspect runs/kite --verify
+```
+
+The file is at `runs/kite/outputs/image.webp`. From Python or JavaScript,
+run the same workflow with a `source` input and read `result.outputs.image`
+(`result.outputs["image"]` in Python). Its kind is `image/webp`.
+
+In a workflow that already produces a PNG, replace `${{ inputs.source }}`
+with `${{ steps.draw.outputs.image }}` and use your step name in place of
+`draw`. Changing only the quality lets FX reuse the original generation.
+[Try a complete example with a stand-in.](../../conformance/image-encode/in/)
+
+Use a single PNG still with up to 8 bits per sample. FX refuses animation,
+16-bit samples and images over the [size limits](../../spec/image-encode.md).
+The WebP omits metadata such as orientation and color profiles.
 
 ### Generate a text file
 

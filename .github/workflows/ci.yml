@@ -198,6 +198,10 @@ jobs:
       - run: cargo build --locked --bin grida-fx
       - run: python3 tools/check_viewer.py --command "$PWD/target/debug/grida-fx"
       - run: uv sync --locked --project python
+      - name: Decode image outputs from the built engine
+        run: >-
+          GRIDA_FX_BIN="$PWD/target/debug/grida-fx"
+          uv run --locked --project python pytest python/tests/test_image_outputs_engine.py
       - name: Local service and browser command integration
         run: >-
           GRIDA_FX_PYTHON="$PWD/python/.venv/bin/python"

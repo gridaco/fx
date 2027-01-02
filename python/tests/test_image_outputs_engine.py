@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -37,6 +38,180 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     media = runpy.run_path(str(root / "stand_in.py"))
     (root / "source.png").write_bytes(media["png"]((43, 167, 170, 255)))
     return root, media
+
+
+ENCODE = """\
+fx: workflow/v1
+id: encode
+title: Local WebP
+inputs:
+  source: {type: file, kind: image}
+steps:
+  encode:
+    uses: fx/image.encode@1
+    with:
+      image: ${{ inputs.source }}
+      format: webp
+outputs:
+  image: ${{ steps.encode.outputs.image }}
+"""
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L", "LA", "P", "1"])
+def test_webp_pixels_and_receipt(project, mode) -> None:
+    root, _ = project
+    # Odd width, fully transparent nonblack pixels and all 256 alpha levels.
+    rgba = Image.frombytes(
+        "RGBA", (257, 3), b"".join(bytes((43, i % 256, 170, i % 256)) for i in range(771))
+    )
+    original = rgba.convert(mode)
+    if mode == "P":
+        original = Image.frombytes("P", rgba.size, rgba.getchannel("G").tobytes())
+        original.putpalette(bytes(range(256)) * 3)
+        original.info["transparency"] = bytes(range(256))
+    source = root / "source.png"
+    original.save(source, bits=8)
+    expected = original.convert("RGBA")
+    for quality in (None, 0, 85, 100):
+        settings = "" if quality is None else f"      quality: {quality}\n"
+        (root / "local.yaml").write_text(ENCODE.replace("outputs:", settings + "outputs:"))
+        run = fx.run(
+            "local.yaml", cwd=root, inputs={"source": "source.png"}, run_dir=f"runs/{quality}"
+        )
+        assert run.ok, run.failures
+        image = run.outputs["image"]
+        assert isinstance(image, RunFile) and image.kind == "image/webp"
+        data = image.read_bytes()
+        assert data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+        assert (b"VP8L" if quality is None else b"VP8 ") in data
+        assert image.size == len(data) and image.digest == hashlib.sha256(data).hexdigest()
+        assert (run.run_dir / "outputs/image.webp").read_bytes() == data
+        assert (run.run_dir / "files/encode/image.webp").read_bytes() == data
+        facts = run.steps["encode"].facts
+        assert facts["source_digest"] == hashlib.sha256(source.read_bytes()).hexdigest()
+        assert facts["format"] == "webp" and facts["lossless"] is (quality is None)
+        assert facts.get("quality") == quality
+        with Image.open(io.BytesIO(data)) as decoded:
+            assert decoded.size == original.size and decoded.format == "WEBP"
+            actual = decoded.convert("RGBA")
+            assert actual.getchannel("A").tobytes() == expected.getchannel("A").tobytes()
+            if quality is None:
+                assert actual.tobytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("animation", "animated PNG"),
+        ("16bit", "16-bit"),
+        ("truncated", "valid still PNG"),
+        ("oversize", "pixels per side"),
+    ],
+)
+def test_webp_refuses_unsupported_pngs(project, case, reason) -> None:
+    root, _ = project
+    source = root / "source.png"
+    if case == "animation":
+        Image.new("RGB", (1, 1), "red").save(
+            source, save_all=True, append_images=[Image.new("RGB", (1, 1), "blue")]
+        )
+    elif case == "16bit":
+        Image.new("I;16", (1, 1), 513).save(source)
+    elif case == "oversize":
+        Image.new("L", (16384, 1)).save(source)
+    else:
+        source.write_bytes(source.read_bytes()[:-18])
+    (root / "local.yaml").write_text(ENCODE)
+    run = fx.run("local.yaml", cwd=root, inputs={"source": "source.png"}, run_dir="runs/bad")
+    assert not run.ok and reason in run.failures["encode#1"].message
+    assert not list(run.run_dir.rglob("*.webp"))
+
+
+def test_webp_retry_after_encoding_timeout_reuses_generation(project) -> None:
+    root, media = project
+    calls = []
+
+    def answer(call):
+        calls.append(call.request)
+        return fx.Answer(files={"image": media["png"]((53, 21, 11, 127), (1024, 1024))})
+
+    workflow = (root / "webp.yaml").read_text()
+    (root / "partial.yaml").write_text(
+        workflow.replace("  encode:\n", "  encode:\n    timeout: 0.001\n")
+    )
+    failed = fx.run("partial.yaml", cwd=root, run_dir="runs/partial", stand_in=answer)
+    assert not failed.ok and "ran past" in failed.failures["encode#1"].message
+    assert (failed.run_dir / "files/draw/image.png").is_file()
+    assert not list(failed.run_dir.rglob("*.webp"))
+    for i, quality in enumerate((85, 50, 85)):
+        run = fx.run(
+            "webp.yaml", cwd=root, run_dir=f"runs/{i}", inputs={"quality": quality}, stand_in=answer
+        )
+        assert run.ok, run.failures
+        assert run.steps["draw"].cache == "hit"
+        assert run.steps["encode"].cache == ("hit" if i == 2 else "miss")
+        assert run.steps["encode"].facts["quality"] == quality
+    assert len(calls) == 1
+    assert "quality" not in calls[0] and "export" not in calls[0] and "format" not in calls[0]
+
+
+@pytest.mark.parametrize(
+    ("replacement", "message"),
+    [
+        ("format: jpeg", "format must be webp"),
+        ("format: webp\n      quality: 101", "integer from 0 to 100"),
+        ("format: webp\n      quality: -1", "integer from 0 to 100"),
+        ("format: webp\n      quality: 2.5", "integer from 0 to 100"),
+        ("format: webp\n      quality: true", "integer from 0 to 100"),
+    ],
+)
+def test_webp_invalid_plan(project, replacement, message) -> None:
+    root, _ = project
+    (root / "local.yaml").write_text(ENCODE.replace("format: webp", replacement))
+    plan = fx.plan("local.yaml", cwd=root, inputs={"source": "source.png"})
+    assert any(message in problem["message"] for problem in plan.problems), plan.problems
+
+
+@pytest.mark.parametrize("kind", ["gif", "svg"])
+def test_webp_rejects_incompatible_generation_before_dispatch(project, kind) -> None:
+    root, _ = project
+    workflow = (root / "webp.yaml").read_text().replace("generate@1", "generate@2")
+    (root / "wrong.yaml").write_text(
+        workflow.replace("Draw a kite}", "Draw a kite, output_format: " + kind + "}")
+    )
+    plan = fx.plan("wrong.yaml", cwd=root)
+    assert any(f"expects image/png, got image/{kind}" in p["message"] for p in plan.problems)
+
+
+def test_webp_rejects_known_non_image_and_reencoding(project) -> None:
+    root, _ = project
+    second = """\
+  second:
+    uses: fx/image.encode@1
+    with:
+      image: ${{ steps.encode.outputs.image }}
+      format: webp
+"""
+    (root / "two.yaml").write_text(ENCODE.replace("\noutputs:", "\n" + second + "outputs:"))
+    plan = fx.plan("two.yaml", cwd=root, inputs={"source": "source.png"})
+    assert any("expects image/png, got image/webp" in p["message"] for p in plan.problems)
+    (root / "local.yaml").write_text(ENCODE)
+    (root / "other.jpg").write_bytes(b"wrong kind")
+    plan = fx.plan("local.yaml", cwd=root, inputs={"source": "other.jpg"})
+    assert any("needs image/png, got image/jpeg" in p["message"] for p in plan.problems)
+    text = """\
+  text:
+    uses: fx/text.generate@1
+    with: {prompt: Write a caption}
+"""
+    workflow = ENCODE.replace("  encode:\n", text + "  encode:\n").replace(
+        "inputs.source", "steps.text.outputs.text"
+    )
+    (root / "text.yaml").write_text(workflow)
+    plan = fx.plan("text.yaml", cwd=root, inputs={"source": "source.png"})
+    assert any("needs image/png, got text/plain" in p["message"] for p in plan.problems), (
+        plan.problems
+    )
 
 
 @pytest.mark.parametrize("prompt", ["with preview", "svg only"])

@@ -9,7 +9,7 @@
 # object would put `2` and `10` first): in run_finished's collection, and in `listing`, which
 # reads it as a keyed input and writes the keys as it sees them (keys.txt). Every output and step
 # file the two cases share is byte for byte run-local's: the engine writes them. `inspect
-# --verify` rehashes the 11 files the steps placed. The same plan run into runs/two is answered
+# --verify` rehashes 11 step files and 11 named outputs. The same plan run into runs/two is answered
 # by the result cache: every instance in project-two.json is a `hit`, no body runs, and the
 # outputs are the same bytes.
 steps:

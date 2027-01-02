@@ -3,8 +3,9 @@
 `grida-fx call` invokes one standard capability from the command line. It
 validates and routes the request, admits it against a budget, manages caching,
 retries and cancellation, and records the run through the execution path of a
-one-step workflow. The command takes its request from arguments and starts no
-viewer. It supports `text.generate` and text-initiated `image.generate` and
+workflow with one generation step and an optional local export. The command
+takes its request from arguments and starts no viewer. It supports
+`text.generate` and text-initiated `image.generate` and
 `video.generate`.
 
 ## 1. Arguments and planning
@@ -13,6 +14,7 @@ viewer. It supports `text.generate` and text-initiated `image.generate` and
 grida-fx call image.generate --prompt TEXT [--route SELECTOR]
   [--background auto|opaque|transparent] [--size auto|WIDTHxHEIGHT]
   [--output-format png|svg|gif]
+  [--export-format webp [--export-quality 0..100]]
   [--live | --stand-in FILE#FUNCTION] [--max-usd USD]
   [--out FILE] [--dry-run] [--fresh] [--json]
 
@@ -37,6 +39,15 @@ Image generation produces one `image`, defaulting to PNG. For SVG and GIF,
 select a route that declares the corresponding output feature. Video generation
 selects a route with `text_to_video` and produces one MP4 called `video`. It
 uses the standard [video settings](capabilities.md#6-videogenerate).
+
+`--export-format webp` on `image.generate` appends a local
+[`fx/image.encode@1`](image-encode.md) step named `encode` after `generate`
+and binds the workflow's `image` to its output. Omit `--export-quality` for
+lossless WebP. A quality requires the export format and selects lossy WebP.
+The provider output must be PNG (implicit or explicit). FX rejects incompatible
+options before dispatch. A dry run identifies the local conversion. The
+provider receives only generation inputs. With export omitted the inline
+workflow stays unchanged. A filename extension never selects a format.
 
 FX finds the nearest `fx.yaml` at or above the working directory, as for other
 project commands. It reads that project's route defaults, provider preferences,
@@ -84,10 +95,15 @@ For a long-job adapter, a matching ordinary call can collect a job recorded
 under its call key. Each `--fresh` invocation requests new work under a
 different key. Pending or uncertain jobs remain visible in `jobs`.
 
+Changing export settings alone permits ordinary generation cache reuse. A
+failed encode leaves the completed PNG in `files/generate/image.png`. The
+caller can pass that file to an encode-only workflow, including after
+`--fresh`. Repeating `--fresh` requests a new generation.
+
 ## 3. Delivery and results
 
 The engine saves the generated file in the run folder as
-`outputs/image.png`, `outputs/image.svg`, `outputs/image.gif`,
+`outputs/image.png`, `outputs/image.webp`, `outputs/image.svg`, `outputs/image.gif`,
 `outputs/video.mp4` or `outputs/text.txt`. With no `--out`, the command reports the path to this saved
 artifact. `--out` additionally delivers a copy to the named UTF-8 file path,
 resolving relative paths from the working directory. Its parent directory
@@ -123,6 +139,7 @@ errors use stderr and exit 2. The document always includes:
 | `charged_usd`, `ceiling_usd` | The booked amount and applicable ceiling in USD, each `null` when unavailable |
 | `forecast` | `{low_usd, high_usd, unpriced_calls}` when planning produced a forecast, otherwise `null`. With unpriced calls, the overall bounds are `null` and `known_low_usd` and `known_high_usd` give the known subtotal. |
 | `media_kind`, `data` | If present, the saved media kind and, for video, `data.facts` with its probed width, height, duration in seconds and frame rate. |
+| `export` | Only for requested local conversion, including a dry run. The object is `{format: "webp", quality?}`. The top-level `cache` describes generation independently of the encoder's cache. |
 | `stand_in` | Whether the invocation uses a stand-in |
 | `error` | `null` or `{code, message, diagnostic}`. `code` and the structured adapter `diagnostic` are `null` when unavailable. |
 
@@ -259,7 +276,9 @@ and model metadata discovery are outside this operation.
 
 Run `grida-fx call-host` on Unix and send one UTF-8 JSON object of at most 32 KiB
 on stdin, then close stdin. Requests use `version: 2`, `kind` and `authority`.
-A `call` is `{capability, route, inputs}`. The selector is an exact
+A `call` is `{capability, route, inputs, export?}`. An image call may include
+`export` as in §4, separate from provider inputs. It participates in request
+ID matching and is retained for collection. The selector is an exact
 `model@provider`, and `inputs` contains a nonblank literal prompt of at most
 8 KiB and optional standard settings. The first supported request shapes are
 text-initiated [image](capabilities.md#2-imagegenerate) and
@@ -328,6 +347,11 @@ request reply where FX booked the allowance without a provider-reported cost.
 Neither uncertainty nor a lookup miss confirms that replacement is safe.
 `dispatch` is `dispatched`, `not_dispatched`, `unknown` or null. Only
 `not_dispatched` affirms that the old ID is closed to dispatch.
+
+A completed generation followed by a failed encode reports `failed` with
+`export_failed`, `dispatch: "dispatched"` and the actual charge. The caller
+may retry the local step with `collect` under the same ID. Recovery uses the
+retained generation and cannot start another one.
 
 A successful call returns `outputs.image` or `outputs.video` as
 `{request_id, target}`, where `target` is the standard artifact target

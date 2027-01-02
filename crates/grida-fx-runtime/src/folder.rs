@@ -821,11 +821,17 @@ pub fn step_files(
     placed
 }
 
+/// Where a named workflow output goes. A collection keeps its label even with one file.
+pub fn output_file_path(name: &str, label: Option<&str>, kind: &str) -> String {
+    let name = label.map_or_else(|| name.to_string(), |label| format!("{name}/{label}"));
+    capped(&format!("outputs/{}", named(&name, kind)), kind)
+}
+
 /// The files of one declared workflow output and where they go: `(relative path, digest)`.
 pub fn output_files(name: &str, value: &Val) -> Vec<(String, String)> {
     if let Val::File(file) = value {
         return vec![(
-            capped(&format!("outputs/{}", named(name, &file.kind)), &file.kind),
+            output_file_path(name, None, &file.kind),
             file.digest.clone(),
         )];
     }
@@ -835,10 +841,7 @@ pub fn output_files(name: &str, value: &Val) -> Vec<(String, String)> {
         .map(|(index, (file, key))| {
             let label = label_of(key, index);
             (
-                capped(
-                    &format!("outputs/{}", named(&format!("{name}/{label}"), &file.kind)),
-                    &file.kind,
-                ),
+                output_file_path(name, Some(&label), &file.kind),
                 file.digest.clone(),
             )
         })

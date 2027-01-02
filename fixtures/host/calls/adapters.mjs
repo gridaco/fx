@@ -40,7 +40,8 @@ export function fixtureAdapters(directory = here, version = 1, options = {}) {
         mark("send", call);
         const format = call.request.output_format ?? "png";
         if (format !== "png" && format !== "gif") throw new Error("wrong fixture output format");
-        return { outcome: "answered", files: { image: media(`source.${format}`) }, costUsd: 0.01 };
+        const source = options.animated ? "animated.png" : `source.${format}`;
+        return { outcome: "answered", files: { image: media(source) }, costUsd: 0.01 };
       },
     }),
   };

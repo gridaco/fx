@@ -141,6 +141,48 @@ async function direct(python) {
   }
 }
 
+async function webpExport() {
+  const state = directory("webp");
+  const fx = client(state);
+  const request = {
+    capability: "image.generate", route: "image-b@acme",
+    inputs: { prompt: "A folded kite" }, export: { format: "webp", quality: 85 },
+  };
+  const estimate = await fx.calls.estimate(request);
+  assert.equal(estimate.status, "estimated", JSON.stringify(estimate));
+  assert.equal(estimate.forecast.highUsd, 0.01);
+  const started = await fx.calls.start(request, approve(1));
+  assert.equal(started.status, "ok", JSON.stringify(started));
+  const offline = client(state, { offline: true });
+  const observed = await offline.calls.status(requestId(1));
+  assert.deepEqual(observed.outputs, started.outputs);
+  const ref = observed.outputs.image;
+  const artifact = ref.target.artifact;
+  assert.deepEqual([artifact.kind, artifact.name], ["image/webp", "image.webp"]);
+  const resolved = await offline.calls.resolveFile(requestId(1), ref);
+  assert.equal(resolved.status, "ok", JSON.stringify(resolved));
+  const bytes = readFileSync(resolved.localPath);
+  assert.equal(bytes.toString("ascii", 8, 12), "WEBP");
+  assert.equal(artifact.size, bytes.length);
+  assert.equal(artifact.digest, createHash("sha256").update(bytes).digest("hex"));
+  const changed = { ...request, export: { format: "webp" } };
+  const conflict = await fx.calls.start(changed, approve(1));
+  assert.equal(conflict.status, "refused", JSON.stringify(conflict));
+  assert.deepEqual(methodNames(state), ["send"]);
+  assert.ok(!("export" in trace(state)[0].request) && !("quality" in trace(state)[0].request));
+  const invalid = directory("animated-png");
+  const apng = client(invalid, { animated: true });
+  const failed = await apng.calls.start(request, approve(1));
+  for (const outcome of [failed, await apng.calls.status(requestId(1)), await apng.calls.collect(requestId(1))]) {
+    assert.equal(outcome.status, "failed", JSON.stringify(outcome));
+    assert.equal(outcome.error.code, "export_failed");
+    assert.equal(outcome.dispatch, "dispatched");
+    assert.equal(outcome.chargedUsd, 0.01);
+  }
+  assert.deepEqual(methodNames(invalid), ["send"]);
+  console.log("SDK local WebP → one PNG request · verified offline output · settings bound to request ID");
+}
+
 async function applicationResolution(python, grida) {
   const request = { ...video, inputs: { ...video.inputs, resolution: "64x48" } };
   const route = {
@@ -220,6 +262,18 @@ async function invalidRequests() {
   assert.deepEqual(wire.hit().map(({ call }) => call), [wrongInput]);
   const duplicate = await client(state, { routes: [routes[0], ...routes] }).calls.start(video, approve(3));
   assert.equal(duplicate.status, "refused", JSON.stringify(duplicate));
+  const webp = { format: "webp" };
+  for (const [index, request] of [
+    { ...video, export: webp },
+    { ...gif, export: webp },
+    ...[null, { ...webp, quality: 101 }, { ...webp, quality: null }, { format: "jpeg" }].map(
+      (settings) => ({ ...gif, inputs: { prompt: "A kite" }, export: settings }),
+    ),
+  ].entries()) {
+    const denied = await fx.calls.start(request, approve(4 + index));
+    assert.equal(denied.status, "refused", JSON.stringify(denied));
+    assert.equal(denied.dispatch, "not_dispatched");
+  }
   assert.deepEqual(trace(state), []);
 
   const racing = directory("admission-race");
@@ -463,6 +517,7 @@ if (process.argv[2] === "interrupt") {
 } else {
   const [, , python, grida] = process.argv;
   await direct(python);
+  await webpExport();
   await applicationResolution(python, grida);
   await invalidRequests();
   await scopedBindings(python);

@@ -65,7 +65,7 @@ use grida_fx_core::Error;
 use grida_fx_core::docs::project::Project;
 use grida_fx_core::money::Usd;
 use grida_fx_runtime::folder::{
-    holds_stand_in, keyed_path, step_file_path, step_folder, takes_of_id,
+    holds_stand_in, keyed_path, output_file_path, step_file_path, step_folder, takes_of_id,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
@@ -151,7 +151,7 @@ pub fn run(args: &InspectArgs) -> Result<u8, Error> {
             step.files = placed_port_files(&folder, "selected", value);
         }
     }
-    let verification = args.verify.then(|| verify(&view, &folder));
+    let verification = args.verify.then(|| verify(&view, &folder, &events));
     let receipt = args
         .register
         .then(|| {
@@ -634,35 +634,51 @@ impl Verification {
     }
 }
 
-/// Re-checks every placed file of every succeeded step against its recorded digest.
-fn verify(view: &RunView, folder: &Path) -> Verification {
+/// Verify both placements independently. A copy or a replaced hard link under
+/// `outputs/` can differ from the step even when its original file is intact.
+fn verify(view: &RunView, folder: &Path, events: &[Value]) -> Verification {
     let mut verification = Verification {
         files: 0,
         problems: Vec::new(),
     };
+    let root = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+    let mut check = |id: &str, path: &str, expected: &str| {
+        verification.files += 1;
+        let actual = grida_fx_viewer::open_confined_file(&root, path)
+            .and_then(|(mut file, _)| grida_fx_runtime::store::hash_reader(&mut file));
+        match actual {
+            Err(_) => verification
+                .problems
+                .push(format!("{id}: {path} is missing")),
+            Ok((digest, _)) if digest != expected => verification
+                .problems
+                .push(format!("{id}: {path} differs from its recorded digest")),
+            Ok(_) => {}
+        }
+    };
     for step in &view.steps {
         for file in &step.files {
-            verification.files += 1;
-            let at = file
-                .path
-                .split('/')
-                .fold(folder.to_path_buf(), |path, part| path.join(part));
-            let bytes = if at.is_file() {
-                std::fs::read(&at).ok()
-            } else {
-                None
-            };
-            match bytes {
-                None => verification
-                    .problems
-                    .push(format!("{}: {} is missing", step.id, file.path)),
-                Some(bytes) if grida_fx_core::value::file_digest(&bytes) != file.digest => {
-                    verification.problems.push(format!(
-                        "{}: {} differs from its recorded digest",
-                        step.id, file.path
-                    ));
-                }
-                Some(_) => {}
+            check(&step.id, &file.path, &file.digest);
+        }
+    }
+    let boundary = events.iter().rev().find(|event| {
+        matches!(
+            event_name(event),
+            Some("run_started" | "run_finished" | "run_paused" | "run_cancelled")
+        )
+    });
+    if let Some(outputs) = boundary.and_then(|event| event["outputs"].as_object()) {
+        for (name, value) in outputs {
+            let mut files = Vec::new();
+            encoded_files(value, None, &mut files);
+            for (index, file) in files.into_iter().enumerate() {
+                let label = value.get("file").is_none().then(|| {
+                    file.key
+                        .as_deref()
+                        .map_or_else(|| index.to_string(), keyed_path)
+                });
+                let path = output_file_path(name, label.as_deref(), &file.kind);
+                check(&format!("output {name}"), &path, &file.digest);
             }
         }
     }
@@ -1456,7 +1472,7 @@ mod tests {
             .unwrap();
         }
         let view = RunView::new(&json!({"workflow": {"id": "case"}}), &events);
-        let verification = verify(&view, folder.path());
+        let verification = verify(&view, folder.path(), &events);
         assert_eq!(verification.files, 3);
         assert_eq!(
             verification.problems,

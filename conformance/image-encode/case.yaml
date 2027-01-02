@@ -1,0 +1,38 @@
+# A PNG-only route, one synthetic request. A downstream file step keeps the WebP
+# kind and digest. A one-shot quality change reuses the PNG. No export stays PNG.
+steps:
+- argv: [call, image.generate, --prompt, A folded kite, --background, transparent, --export-format, webp, --dry-run]
+  mentions:
+  - "forecast  $0.02 to $0.02"
+  - "export    image/png -> image/webp (local, lossless)"
+  absent: [runs, requests.txt]
+- argv: [call, image.generate, --prompt, A folded kite, --output-format, gif, --export-format, webp, --dry-run]
+  status: 2
+  mentions: ["--export-format webp requires PNG output"]
+  absent: [runs, requests.txt]
+- argv: [plan, kite, --check]
+  mentions:
+  - "3 steps   1 provider calls   $0.02"
+  - "fx/image.encode@1 converts image/png to image/webp locally"
+- argv: [run, kite, --run, runs/one, --no-view, --stand-in, "stand_in.py#answer", --deliver, image=kite.webp]
+  mentions:
+  - "result    ok   booked $0.00"
+  - "delivered kite.webp"
+- argv: [inspect, runs/one, --verify]
+  save: inspect.txt
+- argv: [project, runs/one]
+  json: true
+  save: project.json
+- argv: [call, image.generate, --prompt, A folded kite, --background, transparent, --stand-in, "stand_in.py#answer", --export-format, webp, --export-quality, "80", --json]
+  mentions:
+  - '"media_kind": "image/webp"'
+  - '"quality": 80'
+  - '/outputs/image.webp"'
+  - '"charged_usd": 0'
+- argv: [call, image.generate, --prompt, A folded kite, --background, transparent, --stand-in, "stand_in.py#answer", --json]
+  mentions:
+  - '"media_kind": "image/png"'
+  - '/outputs/image.png"'
+  never_mentions: ['"export":']
+- read: requests.txt
+  save: requests.txt

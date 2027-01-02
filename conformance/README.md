@@ -33,8 +33,8 @@ uv run --project python python conformance/run.py --command target/debug/grida-f
   A stand-in case whose stand-in is Python (`run --stand-in <file>.py#<function>`) needs it
   too, even without a `nodes/` folder: its stand-in is served by the same Python host, as are a
   project adapter's (`adapter-py`) while planning and in a live run. Only the
-  cases with no Python node module or stand-in, and that run no built-in local type (whose bodies
-  are Python's, [protocol.md](../spec/protocol.md) §1), run without it.
+  cases with no Python node module or stand-in, and that run no Python-backed built-in
+  ([protocol.md](../spec/protocol.md) §1), run without it.
 - **TypeScript node bodies.** The cases named `*-ts`, and `mixed-hosts`, use node types,
   builders, stand-ins and project adapters written in TypeScript, which the engine runs in the TypeScript node
   host of `@grida/fx` on Node 24 or later. Their `in/package.json` depends on `@grida/fx`, and
@@ -297,6 +297,7 @@ alone.
 | `group-regenerate` | a group with `regenerate: {max, until}`: nested take ids (`build.draw#2.1`) and `maybe` states |
 | `identity-once` | two steps with one step identity in one run: the second waits for the first, then the result cache answers it (one `miss`, one `hit`); two paid steps with one identity are priced as one call |
 | `judge-regenerate` | a judge's `on_reject: {regenerate: {max: 3, then: fail}}`, priced as up to three calls |
+| `image-encode` | a transparent PNG encoded locally as WebP and consumed by another step, verified placements, one-shot lossy export and default PNG with one generation |
 | `linear` | a file input's digest in a local step's identity, a pending value that leaves an identity null, and workflow outputs |
 | `local-identity` | an unversioned project type's `<path>#<attr>@source:<digest>` identity over its module, its project imports and its declared resources; a versioned type's `<path>#<attr>@<version>` never moves |
 | `local-identity-ts` | `local-identity` for TypeScript: the closure its imports give, resolved as Node resolves them (a transitive import, a `#` subpath import, a declared source package linked into `node_modules` from the project's workspace, labelled by its name) moves the identity when edited; a type-only import and an installed dependency never do; a versioned type never moves |

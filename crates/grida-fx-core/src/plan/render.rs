@@ -19,8 +19,8 @@
 //! - The ceiling warning appears when a ceiling exists and the estimate's high end exceeds it.
 //!   [`render_unbilled`] omits it for stand-in and recovery-only runs (the ceiling itself is
 //!   still shown).
-//! - `note` lines are the plan's warnings, then its capped-route notes ([`Plan::capped_notes`])
-//!   for runs that can reserve budget. `refused` lines are the plan's problems, in order.
+//! - `note` lines are the plan's warnings, any local image export, then capped-route notes
+//!   ([`Plan::capped_notes`]) for runs that can reserve budget. `refused` lines are the plan's problems.
 //!
 //! Amounts are shown with two decimals the way Python's `f"${x:.2f}"` shows a
 //! float: the amount as the nearest double, correctly rounded (Rust's `{:.2}` rounds the same
@@ -58,6 +58,9 @@ pub fn render_unbilled(plan: &Plan, planner: &Planner) -> String {
 fn render_as(plan: &Plan, planner: &Planner, billed: bool) -> String {
     let phases = plan.phases();
     let mut warnings = plan.warnings(planner);
+    if plan.live().any(|instance| instance.ty.is_image_encode()) {
+        warnings.push("fx/image.encode@1 converts image/png to image/webp locally".to_owned());
+    }
     if billed {
         warnings.extend(plan.capped_notes());
     }

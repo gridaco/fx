@@ -1,0 +1,4 @@
+fx: project/v1
+route_tables: [routes.yaml]
+routes:
+  image.generate: img-a@acme

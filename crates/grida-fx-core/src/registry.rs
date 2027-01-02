@@ -172,6 +172,11 @@ pub struct ResolvedType {
 }
 
 impl ResolvedType {
+    /// The engine's local still-image encoder.
+    pub fn is_image_encode(&self) -> bool {
+        matches!(&self.origin, TypeOrigin::Builtin { name, major: 1 } if name == "image.encode")
+    }
+
     /// A workflow-authored waiting step, owned by the scheduler.
     pub fn is_await(&self) -> bool {
         matches!(&self.origin, TypeOrigin::Builtin { name, major: 1 } if name == "await")

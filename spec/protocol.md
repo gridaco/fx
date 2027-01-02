@@ -185,7 +185,7 @@ A param with neither `default` nor `x-fx-optional` is required, and a step that 
 
 **Validation.** The engine validates every spec it receives against these rules and refuses an invalid one while planning. An SDK SHOULD refuse it when it is declared.
 
-**Engine types.** The body-less built-ins belong to the engine: the paid capability types (`fx/image.generate@1`, …), `fx/select@1`, and [`fx/await@1`](waiting.md). A host never describes them, and the engine never sends `run` for them.
+**Engine types.** The engine runs the paid capability types (`fx/image.generate@1`, …), [`fx/image.encode@1`](image-encode.md), `fx/select@1` and [`fx/await@1`](waiting.md). A host never describes them, and the engine never sends `run` for them.
 
 An engine-native output can declare `value` or `value?` when its concrete type depends on the workflow. It carries one FX value, which can itself be JSON, a typed file, a list, a keyed collection or an object containing typed values. The optional form may be absent. The node catalog, plan and viewer use this notation for the `selected` output of `fx/await@1`. Host ports use the file families above.
 
