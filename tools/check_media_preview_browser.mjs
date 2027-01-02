@@ -26,7 +26,7 @@ assert(!options.command || options.run, "--command requires --run");
 let viewer;
 async function hostRun(path) {
   const environment = { ...process.env, GRIDA_FX_DISABLE_DOTENV: "1", GRIDA_FX_NETWORK: "off" };
-  for (const key of ["GG_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "FAL_KEY", "TRIPO_API_KEY", "ELEVENLABS_API_KEY"]) delete environment[key];
+  for (const key of ["GG_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "FAL_KEY", "TRIPO_API_KEY", "MESHY_API_KEY", "ELEVENLABS_API_KEY"]) delete environment[key];
   const command = resolve(options.command ?? process.env.GRIDA_FX_BIN ?? resolve(root, "target/debug/grida-fx"));
   let output = "", failure;
   viewer = spawn(command, ["view", "--run", resolve(path), "--port", "0", "--no-open"], { cwd: dirname(resolve(path)), env: environment, stdio: ["ignore", "pipe", "pipe"] });

@@ -334,7 +334,7 @@ fn integrated_doctor_without_a_target() {
     let lines: Vec<&str> = text.lines().collect();
     // engine, python, node, a key per provider, a program per installed provider, a route per
     // built-in route, then current viewer defaults.
-    assert_eq!(lines.len(), 3 + 6 + 2 + 29 + 1, "{text}");
+    assert_eq!(lines.len(), 3 + 7 + 2 + 31 + 1, "{text}");
     assert_eq!(
         lines[0],
         format!("engine    grida-fx {}", env!("CARGO_PKG_VERSION"))
@@ -348,18 +348,19 @@ fn integrated_doctor_without_a_target() {
         "{text}"
     );
     assert_eq!(
-        lines[3..9],
+        lines[3..10],
         [
             "key       GG_API_KEY missing",
             "key       OPENAI_API_KEY missing",
             "key       OPENROUTER_API_KEY missing",
             "key       FAL_KEY missing",
             "key       TRIPO_API_KEY missing",
+            "key       MESHY_API_KEY missing",
             "key       ELEVENLABS_API_KEY missing",
         ]
     );
     assert_eq!(
-        lines[9..11],
+        lines[10..12],
         [
             "program   codex not installed",
             "program   grok not installed"
@@ -369,7 +370,7 @@ fn integrated_doctor_without_a_target() {
         lines.last().unwrap(),
         &"viewer    display: workflow_inputs=true, workflow_outputs=true, notes=true (fx.yaml; omitted settings default to true)"
     );
-    let routes = &lines[11..lines.len() - 1];
+    let routes = &lines[12..lines.len() - 1];
     assert!(routes.iter().all(|l| l.starts_with("route     ")), "{text}");
     let codex = [
         "route     image.edit imagegen@codex not installed (codex)",
@@ -472,6 +473,7 @@ fn integrated_doctor_says_which_keys_are_present_and_never_their_values() {
             "key       OPENROUTER_API_KEY missing",
             "key       FAL_KEY present (environment)",
             "key       TRIPO_API_KEY missing",
+            "key       MESHY_API_KEY missing",
             "key       ELEVENLABS_API_KEY missing",
         ]
     );
@@ -533,7 +535,7 @@ fn integrated_doctor_lists_the_projects_routes() {
             ],
             "{argv:?}"
         );
-        assert_eq!(text.lines().filter(|l| l.starts_with("route ")).count(), 30);
+        assert_eq!(text.lines().filter(|l| l.starts_with("route ")).count(), 32);
     }
 }
 
@@ -1436,9 +1438,10 @@ fn integrated_doctor_lists_declared_providers_and_their_keys() {
     let lines: Vec<&str> = text.lines().collect();
     // The built-in key lines, unchanged, then one line per declaration, in its order.
     assert_eq!(lines[3], "key       GG_API_KEY missing", "{text}");
-    assert_eq!(lines[8], "key       ELEVENLABS_API_KEY missing", "{text}");
+    assert_eq!(lines[8], "key       MESHY_API_KEY missing", "{text}");
+    assert_eq!(lines[9], "key       ELEVENLABS_API_KEY missing", "{text}");
     assert_eq!(
-        lines[9..11],
+        lines[10..12],
         [
             "provider  acme api.acme.test ACME_API_KEY missing",
             "provider  local 127.0.0.1:8080 needs no key",

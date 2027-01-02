@@ -99,6 +99,7 @@ pub fn adapters(setup: &Setup) -> Adapters {
     crate::openrouter::register(&mut registered, setup);
     crate::fal::register(&mut registered, setup);
     crate::tripo::register(&mut registered, setup);
+    crate::meshy::register(&mut registered, setup);
     crate::elevenlabs::register(&mut registered, setup);
     crate::codex::register(&mut registered, setup);
     crate::grok::register(&mut registered, setup);

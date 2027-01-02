@@ -34,7 +34,7 @@ describe.skipIf(engine === null)("SDK discovery resume", () => {
         const env = {
           GRIDA_FX_BIN: engine ?? "", GRIDA_FX_DISABLE_DOTENV: "1", GRIDA_FX_NETWORK: "on",
           GG_API_KEY: undefined, OPENAI_API_KEY: undefined, FAL_KEY: undefined,
-          TRIPO_API_KEY: undefined, ELEVENLABS_API_KEY: undefined,
+          TRIPO_API_KEY: undefined, MESHY_API_KEY: undefined, ELEVENLABS_API_KEY: undefined,
           HTTP_PROXY: undefined, HTTPS_PROXY: undefined, ALL_PROXY: undefined,
           OPENROUTER_API_KEY: "synthetic-resume-key",
           OPENROUTER_BASE_URL: `http://127.0.0.1:${address.port}/v1`,

@@ -695,6 +695,33 @@ routes:
   contract:
     adapter: tripo-rig
     adapter_behavior: 1
+- capability: mesh.generate
+  route: latest@meshy
+  price:
+    low_usd: 0.4
+    high_usd: 2.5
+  features:
+  - image_input
+  - multiview
+  - pbr
+  - quad
+  - textured_mesh
+  concurrency: 1
+  contract:
+    adapter: meshy-mesh
+    adapter_behavior: 1
+- capability: mesh.rig
+  route: rig@meshy
+  price:
+    low_usd: 0.1
+    high_usd: 0.25
+  features:
+  - biped
+  - glb_input
+  concurrency: 1
+  contract:
+    adapter: meshy-rig
+    adapter_behavior: 1
 - capability: music.generate
   route: google/lyria-3-pro-preview@openrouter
   model_id: google/lyria-3-pro

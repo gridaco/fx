@@ -223,6 +223,16 @@ static BUILT_IN: LazyLock<Declarations> = LazyLock::new(|| {
             &[],
         ),
         built(
+            "meshy",
+            "Meshy",
+            "MESHY_API_KEY",
+            authorization,
+            bearer,
+            None,
+            "https://api.meshy.ai/openapi/v2",
+            &[],
+        ),
+        built(
             "elevenlabs",
             "ElevenLabs",
             "ELEVENLABS_API_KEY",
@@ -295,7 +305,7 @@ impl Declarations {
     }
 
     /// Every variable the declarations read: the keys' in order, then the base URLs'. The
-    /// built-in ones alone are spec/providers.md §1's eleven.
+    /// built-in ones alone are spec/providers.md §1's twelve.
     pub fn variables(&self) -> Vec<String> {
         let keys = self
             .all
@@ -487,11 +497,19 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_declarations_read_the_eleven_variables() {
+    fn the_built_in_declarations_read_the_allowlisted_variables() {
         let names: Vec<&str> = built_in().iter().map(|d| d.name.as_str()).collect();
         assert_eq!(
             names,
-            ["gg", "openai", "openrouter", "fal", "tripo", "elevenlabs"]
+            [
+                "gg",
+                "openai",
+                "openrouter",
+                "fal",
+                "tripo",
+                "meshy",
+                "elevenlabs"
+            ]
         );
         assert_eq!(
             Declarations::built_in().variables(),
@@ -501,6 +519,7 @@ mod tests {
                 "OPENROUTER_API_KEY",
                 "FAL_KEY",
                 "TRIPO_API_KEY",
+                "MESHY_API_KEY",
                 "ELEVENLABS_API_KEY",
                 "GG_BASE_URL",
                 "OPENAI_BASE_URL",
@@ -515,7 +534,9 @@ mod tests {
             .collect();
         assert_eq!(
             prefixes,
-            ["Bearer ", "Bearer ", "Bearer ", "Key ", "Bearer ", ""]
+            [
+                "Bearer ", "Bearer ", "Bearer ", "Key ", "Bearer ", "Bearer ", ""
+            ]
         );
         for declaration in built_in() {
             assert_eq!(
@@ -569,10 +590,10 @@ mod tests {
         assert_eq!(all.get("local"), Some(&declared[1]));
         assert_eq!(all.get("fal").map(|d| d.label.as_str()), Some("fal"));
         let variables = all.variables();
-        assert_eq!(variables[..6], Declarations::built_in().variables()[..6]);
-        assert_eq!(variables[6..8], ["ACME_API_KEY", "BARE_TOKEN"]);
+        assert_eq!(variables[..7], Declarations::built_in().variables()[..7]);
+        assert_eq!(variables[7..9], ["ACME_API_KEY", "BARE_TOKEN"]);
         assert_eq!(variables.last().map(String::as_str), Some("ACME_BASE_URL"));
-        assert_eq!(variables.len(), 11 + 3);
+        assert_eq!(variables.len(), 12 + 3);
     }
 
     #[test]

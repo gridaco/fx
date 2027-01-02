@@ -250,7 +250,7 @@ const fn named(
 
 /// The adapters FX ships, as spec/providers.md §2 lists them: each capability and provider's
 /// default, in its first table's order, then the adapters a route names, in its second's.
-pub const BUILT_IN_ADAPTERS: [BuiltInAdapter; 32] = [
+pub const BUILT_IN_ADAPTERS: [BuiltInAdapter; 34] = [
     served("image.generate", "openai", "fx-openai-image-v1", r#""1""#),
     served("image.edit", "openai", "fx-openai-image-v1", r#""1""#),
     served("image.generate", "openrouter", "openrouter-image", r#""1""#),
@@ -269,6 +269,8 @@ pub const BUILT_IN_ADAPTERS: [BuiltInAdapter; 32] = [
     served("background.remove", "fal", "fal-run-birefnet", "1"),
     served("mesh.generate", "tripo", "tripo-multiview", "1"),
     served("mesh.rig", "tripo", "tripo-rig", "1"),
+    served("mesh.generate", "meshy", "meshy-mesh", "1"),
+    served("mesh.rig", "meshy", "meshy-rig", "1"),
     served(
         "sound.generate",
         "elevenlabs",

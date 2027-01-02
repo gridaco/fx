@@ -456,6 +456,8 @@ BUILT_IN_ADAPTERS: dict[tuple[str, str, str], tuple[Any, bool]] = {
     ("background.remove", "fal", "fal-run-birefnet"): (1, True),
     ("mesh.generate", "tripo", "tripo-multiview"): (1, True),
     ("mesh.rig", "tripo", "tripo-rig"): (1, True),
+    ("mesh.generate", "meshy", "meshy-mesh"): (1, True),
+    ("mesh.rig", "meshy", "meshy-rig"): (1, True),
     ("sound.generate", "elevenlabs", "elevenlabs-sound-effect"): (1, True),
     ("speech.generate", "elevenlabs", "elevenlabs-speech"): (1, True),
     ("image.generate", "codex", "fx-codex-image-v1"): ("2", True),

@@ -2,7 +2,7 @@
 //!
 //! FX reads only the variables its provider declarations name
 //! ([`grida_fx_core::providers::Declarations`]): each provider's key and base-URL variable, the
-//! eleven of the built-in declarations and those the planning project declares. An
+//! built-in declarations and those the planning project declares. An
 //! [`Environment`] holds what it found. Values come from the process environment first; the
 //! planning project's `.env` file is read only for those names and only when the process does not
 //! set them; `GRIDA_FX_DISABLE_DOTENV=1` (in the process) turns the file off. A value is never
@@ -84,17 +84,19 @@ pub enum KeyName {
     OpenRouter,
     Fal,
     Tripo,
+    Meshy,
     ElevenLabs,
 }
 
 impl KeyName {
     /// In the built-in declarations' order.
-    pub const ALL: [KeyName; 6] = [
+    pub const ALL: [KeyName; 7] = [
         KeyName::GridaGateway,
         KeyName::OpenAi,
         KeyName::OpenRouter,
         KeyName::Fal,
         KeyName::Tripo,
+        KeyName::Meshy,
         KeyName::ElevenLabs,
     ];
 
@@ -115,6 +117,7 @@ impl KeyName {
             KeyName::OpenRouter => "openrouter",
             KeyName::Fal => "fal",
             KeyName::Tripo => "tripo",
+            KeyName::Meshy => "meshy",
             KeyName::ElevenLabs => "elevenlabs",
         }
     }
@@ -687,7 +690,7 @@ mod tests {
         assert_eq!(providers, declared);
         let variables = Declarations::built_in().variables();
         let keys: Vec<&str> = KeyName::ALL.iter().map(|k| k.variable()).collect();
-        assert_eq!(variables[..6], keys[..]);
+        assert_eq!(variables[..keys.len()], keys[..]);
     }
 
     #[test]
@@ -701,6 +704,7 @@ mod tests {
                 "OPENROUTER_API_KEY",
                 "FAL_KEY",
                 "TRIPO_API_KEY",
+                "MESHY_API_KEY",
                 "ELEVENLABS_API_KEY"
             ]
         );

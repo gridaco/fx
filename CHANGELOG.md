@@ -35,6 +35,8 @@ The [Linux arm64 build](https://github.com/gridaco/fx/actions/runs/53295301921/j
 ### Added
 
 - Save a plain-text response as a UTF-8 file with `fx/text.generate@1` in a workflow or `grida fx call text.generate` from the terminal. Both accept a project adapter or a stand-in.
+- Generate 3D meshes from an image or multiple views and rig GLB characters using Meshy.
+- Meshy quadruped rigging works with the workflow's default skeleton; unsupported biped skeletons are rejected before submission.
 
 ### Fixed
 

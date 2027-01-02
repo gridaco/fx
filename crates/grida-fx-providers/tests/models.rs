@@ -57,6 +57,18 @@ const IMAGE_PARAMETERS: &[&str] = &[
 /// Every exception, in one table (module doc).
 const EXCEPTIONS: &[Exception] = &[
     Exception {
+        routes: &["latest@meshy"],
+        capabilities: &["mesh.generate"],
+        checks: &["card"],
+        reason: "the pinned Grida Models catalog has no Meshy cards",
+    },
+    Exception {
+        routes: &["rig@meshy"],
+        capabilities: &["mesh.rig"],
+        checks: &["card"],
+        reason: "the pinned Grida Models catalog has no Meshy cards",
+    },
+    Exception {
         routes: &["imagegen@codex", "imagine@grok"],
         capabilities: IMAGES,
         checks: &["card"],

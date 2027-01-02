@@ -69,6 +69,7 @@ KEYS = (
     "OPENROUTER_API_KEY",
     "FAL_KEY",
     "TRIPO_API_KEY",
+    "MESHY_API_KEY",
     "ELEVENLABS_API_KEY",
 )
 REFUSED = "is a paid call; run with --live"

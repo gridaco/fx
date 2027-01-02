@@ -135,6 +135,7 @@ and ElevenLabs keys saved by `grida ai providers configure <provider>`.
 | OpenRouter | `OPENROUTER_API_KEY` | text, agent turns, images, music | [openrouter.ai](https://openrouter.ai/settings/keys) |
 | fal | `FAL_KEY` | images, video | [fal.ai](https://fal.ai/dashboard/keys) |
 | Tripo | `TRIPO_API_KEY` | 3D models and rigs | [platform.tripo3d.ai](https://platform.tripo3d.ai/api-keys) |
+| Meshy | `MESHY_API_KEY` | 3D models and rigs | [Meshy API keys](https://www.meshy.ai/settings/api-keys) |
 | ElevenLabs | `ELEVENLABS_API_KEY` | sound effects, speech | [elevenlabs.io](https://elevenlabs.io/app/settings/api-keys) |
 
 `OPENAI_BASE_URL`, `OPENROUTER_BASE_URL`, `FAL_BASE_URL`, `ELEVENLABS_BASE_URL` and `GG_BASE_URL`
@@ -150,9 +151,12 @@ in `fx.yaml` with the variables of its own key and address
 | `structured.generate`, `agent.turn` | ✓ | | OpenRouter |
 | `image.generate`, `image.edit` | ✓ | ✓ | OpenAI, OpenRouter, fal |
 | `video.generate` | ✓ | | fal |
-| `mesh.generate`, `mesh.rig` | ✓ | | Tripo |
+| `mesh.generate`, `mesh.rig` | ✓ | | Tripo, Meshy |
 | `music.generate` | | | OpenRouter |
 | `sound.generate`, `speech.generate` | | | ElevenLabs |
+
+Use `latest@meshy` for image or multiview mesh generation and `rig@meshy` to rig a GLB. Meshy
+rigging does not run a pre-check. Use a T- or A-pose humanoid facing +Z for biped rigging.
 
 The routes themselves, with their models and planning prices, are in FX's built-in route table:
 `grida fx nodes <type>` lists a capability's routes, and `grida fx doctor` says which ones a live

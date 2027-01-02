@@ -28,7 +28,7 @@
 //!   engine's checks before a send, the answer checks routes share, and every route's check of a
 //!   capability),
 //!   [`capabilities`] (spec/capabilities.md as data), [`routes`] (the built-in route table);
-//! - one module per provider: [`openai`], [`openrouter`], [`fal`], [`tripo`], [`elevenlabs`],
+//! - one module per provider: [`openai`], [`openrouter`], [`fal`], [`tripo`], [`meshy`], [`elevenlabs`],
 //!   [`codex`] (the user's own Codex, started as a process), [`grok`] (the user's own Grok Build,
 //!   spoken to over [`acp`]), each with `register(&mut Adapters, &Setup)`; and
 //!   [`openai_compatible`], the family that serves each provider the planning project declares
@@ -72,6 +72,7 @@ pub mod grok;
 pub mod installed;
 pub mod keys;
 pub mod live;
+pub mod meshy;
 pub mod openai;
 pub mod openai_compatible;
 pub mod openrouter;
