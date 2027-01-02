@@ -318,7 +318,7 @@ ordinary result files.
 - **`outputs/`** gets the workflow's declared outputs before `run_finished` or `run_paused`. The runner places every output available at that boundary. The terminal event records the output values, including plain values with no corresponding file. When there are files, `output_files` records each placement in write order with its declared output name, run-relative path and digest. This includes files nested inside objects whose plain JSON representation loses the file type.
 - `views/` is reserved for views, which are planned and not part of this version.
 
-`inspect --verify` checks each final named file in addition to the step files. When several placements use the same path, the last placement wins and the path counts once. For older events without `output_files`, inspection derives the paths from the typed file, list and collection values it can read. It never infers files from plain JSON. Copies delivered outside the run are independent.
+`inspect --verify` checks each final named file in addition to the step files. When several placements use the same path, the last placement wins and the path counts once. Where the operating system reports the spelling of the opened directory entry, this includes aliases on a case-insensitive volume. Distinct hard links still count individually. For older events without `output_files`, inspection derives the paths from the typed file, list and collection values it can read. It never infers files from plain JSON. Copies delivered outside the run are independent.
 
 **Display scopes and workflow interfaces.** New expanded graphs optionally record
 `scopes`, and each instance records `interface_bindings`, separate from flattened

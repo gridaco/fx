@@ -678,13 +678,35 @@ fn verify(view: &RunView, folder: &Path, events: &[Value]) -> Verification {
         // A later placement replaces an earlier one with the same name (store.md §8).
         let mut placements = IndexMap::new();
         for file in files {
-            placements.insert(file.path, (file.output, file.digest));
+            placements.insert(output_location(&root, &file.path), file);
         }
-        for (path, (name, digest)) in placements {
-            check(&format!("output {name}"), &path, &digest);
+        for file in placements.into_values() {
+            check(&format!("output {}", file.output), &file.path, &file.digest);
         }
     }
     verification
+}
+
+/// Use the spelling of the opened directory entry when available. Lowercasing would
+/// merge distinct files on case-sensitive volumes, and an inode would merge
+/// independent hard links. This key is never logged or used to open a file.
+fn output_location(root: &Path, path: &str) -> PathBuf {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Ok((file, _)) = grida_fx_viewer::open_confined_file(root, path) {
+        #[cfg(target_os = "macos")]
+        if let Ok(actual) = rustix::fs::getpath(file) {
+            use std::os::unix::ffi::OsStringExt;
+            return std::ffi::OsString::from_vec(actual.into_bytes()).into();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            if let Ok(actual) = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())) {
+                return actual;
+            }
+        }
+    }
+    root.join(path)
 }
 
 /// Earlier engines recorded only typed values. Plain JSON may contain arbitrary
@@ -1472,6 +1494,38 @@ mod tests {
         assert!(
             found.split('/').all(|segment| segment.len() <= 255),
             "{found}"
+        );
+    }
+
+    #[test]
+    fn verify_distinguishes_directory_entries_from_hard_links_and_case_aliases() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        std::fs::create_dir(root.join("outputs")).unwrap();
+        let first = root.join("outputs/First.txt");
+        let last = root.join("outputs/first.txt");
+        std::fs::write(&first, b"one").unwrap();
+        let alias = last.exists();
+        std::fs::write(&last, b"two").unwrap();
+        std::fs::hard_link(&last, root.join("outputs/copy.txt")).unwrap();
+        let one = grida_fx_core::value::file_digest(b"one");
+        let two = grida_fx_core::value::file_digest(b"two");
+        let events = vec![event(
+            "run_finished",
+            json!({"output_files": [
+                {"output":"First", "path":"outputs/First.txt", "digest":one},
+                {"output":"first", "path":"outputs/first.txt", "digest":two},
+                {"output":"copy", "path":"outputs/copy.txt", "digest":two}
+            ]}),
+        )];
+        let view = RunView::new(&json!({"workflow": {"id": "case"}}), &events);
+        let result = verify(&view, root, &events);
+        assert!(result.problems.is_empty(), "{result:?}");
+        assert_eq!(result.files, if alias { 2 } else { 3 });
+        std::fs::remove_file(root.join("outputs/copy.txt")).unwrap();
+        assert_eq!(
+            verify(&view, root, &events).problems,
+            ["output copy: outputs/copy.txt is missing"]
         );
     }
 
