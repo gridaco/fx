@@ -128,7 +128,13 @@ Go to Actions → release → Run workflow and select the branch or tag to check
 The run builds and checks all four targets and skips both package publication and the GitHub
 Release. Its artifacts (`wheel-<target>`, `npm-<target>` and `npm-sdk`) are the exact files a
 release would publish, so you can download and inspect them. The `release-downloads`
-artifact contains the standalone archives and checksums. Do this before the first tag.
+artifact contains the standalone archives and checksums. Do this before the first tag
+and whenever the release toolchain changes.
+
+The release workflow pins Rust, cargo-zigbuild and Zig. Review them together when
+updating the compiler. For example, Rust 1.101 passes `-mfix-cortex-a53-843419`
+when linking on Linux arm64. The pinned cargo-zigbuild handles that option before it
+reaches Zig. Ordinary CI tracks stable Rust and does not exercise this linker.
 
 A new engine package needs a manual first upload, since npm configures a trusted publisher only
 on a package that exists. Take its tarball from a **successful** dry run of the same source and
