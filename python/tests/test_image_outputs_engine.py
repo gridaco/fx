@@ -87,6 +87,10 @@ def test_webp_pixels_and_receipt(project, mode) -> None:
         assert image.size == len(data) and image.digest == hashlib.sha256(data).hexdigest()
         assert (run.run_dir / "outputs/image.webp").read_bytes() == data
         assert (run.run_dir / "files/encode/image.webp").read_bytes() == data
+        terminal = json.loads((run.run_dir / "events.jsonl").read_text().splitlines()[-1])
+        assert terminal["output_files"] == [
+            {"output": "image", "path": "outputs/image.webp", "digest": image.digest}
+        ]
         facts = run.steps["encode"].facts
         assert facts["source_digest"] == hashlib.sha256(source.read_bytes()).hexdigest()
         assert facts["format"] == "webp" and facts["lossless"] is (quality is None)

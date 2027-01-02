@@ -118,6 +118,14 @@ impl RecoveryStatus {
     }
 }
 
+/// A named output file in placement order, including those inside plain objects.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OutputFile {
+    pub output: String,
+    pub path: String,
+    pub digest: String,
+}
+
 /// One event's own fields (module doc). Names and members follow fx-run-events-v1.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -306,6 +314,7 @@ pub enum Event {
         charged_usd: Usd,
         failed: Vec<String>,
         outputs: IndexMap<String, Value>,
+        output_files: Vec<OutputFile>,
     },
     RunCancelled {
         reason: String,
@@ -314,6 +323,7 @@ pub enum Event {
     RunPaused {
         charged_usd: Usd,
         outputs: IndexMap<String, Value>,
+        output_files: Vec<OutputFile>,
     },
 }
 
@@ -742,6 +752,7 @@ impl Event {
                 charged_usd,
                 failed,
                 outputs,
+                output_files,
             } => {
                 fields.put("ok", Value::Bool(*ok));
                 fields.put("incomplete", Value::Bool(*incomplete));
@@ -754,7 +765,7 @@ impl Event {
                     "failed",
                     Value::Array(failed.iter().map(|id| Value::from(id.as_str())).collect()),
                 );
-                fields.put("outputs", object_of(outputs));
+                fields.terminal_outputs(outputs, output_files);
             }
             Event::RunCancelled {
                 reason,
@@ -766,9 +777,10 @@ impl Event {
             Event::RunPaused {
                 charged_usd,
                 outputs,
+                output_files,
             } => {
                 fields.money("charged_usd", *charged_usd);
-                fields.put("outputs", object_of(outputs));
+                fields.terminal_outputs(outputs, output_files);
             }
         }
         fields.0
@@ -780,6 +792,13 @@ impl Event {
 struct Fields(Map<String, Value>);
 
 impl Fields {
+    fn terminal_outputs(&mut self, outputs: &IndexMap<String, Value>, files: &[OutputFile]) {
+        self.put("outputs", object_of(outputs));
+        if !files.is_empty() {
+            self.put("output_files", serde_json::json!(files));
+        }
+    }
+
     fn display(&mut self, display: &NodeDisplay) {
         self.text("uses", &display.uses);
         self.put("reads", serde_json::json!(display.reads));

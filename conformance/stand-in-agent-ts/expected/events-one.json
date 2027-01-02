@@ -409,6 +409,18 @@
   "incomplete": false,
   "kind": "fx-run-events-v1",
   "ok": false,
+  "output_files": [
+   {
+    "digest": "a6fd5695b908b09a71d90e802881c5a50a401d7fd591133dc306b101ba8b3748",
+    "output": "answer",
+    "path": "outputs/answer.json"
+   },
+   {
+    "digest": "3914b1e09451ed93ec4e75ffc228837cb660f6d92b3a384ef97fc63e5c4f3584",
+    "output": "estimate",
+    "path": "outputs/estimate.json"
+   }
+  ],
   "outputs": {
    "answer": {
     "file": {

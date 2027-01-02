@@ -64,6 +64,7 @@ use crate::verbs::{event_name, read_log, read_plan, text, workflow_id};
 use grida_fx_core::Error;
 use grida_fx_core::docs::project::Project;
 use grida_fx_core::money::Usd;
+use grida_fx_runtime::events::OutputFile;
 use grida_fx_runtime::folder::{
     holds_stand_in, keyed_path, output_file_path, step_file_path, step_folder, takes_of_id,
 };
@@ -667,7 +668,40 @@ fn verify(view: &RunView, folder: &Path, events: &[Value]) -> Verification {
             Some("run_started" | "run_finished" | "run_paused" | "run_cancelled")
         )
     });
-    if let Some(outputs) = boundary.and_then(|event| event["outputs"].as_object()) {
+    if let Some(event) = boundary {
+        let Some(files) = terminal_files(event) else {
+            verification
+                .problems
+                .push("invalid output file record".into());
+            return verification;
+        };
+        // A later placement replaces an earlier one with the same name (store.md §8).
+        let mut placements = IndexMap::new();
+        for file in files {
+            placements.insert(file.path, (file.output, file.digest));
+        }
+        for (path, (name, digest)) in placements {
+            check(&format!("output {name}"), &path, &digest);
+        }
+    }
+    verification
+}
+
+/// Earlier engines recorded only typed values. Plain JSON may contain arbitrary
+/// user data, so never interpret digest-like members of a `value` as files.
+fn terminal_files(event: &Value) -> Option<Vec<OutputFile>> {
+    if let Some(record) = event.get("output_files") {
+        let files: Vec<OutputFile> = serde_json::from_value(record.clone()).ok()?;
+        return (!files.is_empty()
+            && files.iter().all(|file| {
+                !file.output.is_empty()
+                    && file.path.starts_with("outputs/")
+                    && grida_fx_core::value::is_digest(&file.digest)
+            }))
+        .then_some(files);
+    }
+    let mut placed = Vec::new();
+    if let Some(outputs) = event["outputs"].as_object() {
         for (name, value) in outputs {
             let mut files = Vec::new();
             encoded_files(value, None, &mut files);
@@ -677,12 +711,15 @@ fn verify(view: &RunView, folder: &Path, events: &[Value]) -> Verification {
                         .as_deref()
                         .map_or_else(|| index.to_string(), keyed_path)
                 });
-                let path = output_file_path(name, label.as_deref(), &file.kind);
-                check(&format!("output {name}"), &path, &file.digest);
+                placed.push(OutputFile {
+                    output: name.clone(),
+                    path: output_file_path(name, label.as_deref(), &file.kind),
+                    digest: file.digest,
+                });
             }
         }
     }
-    verification
+    Some(placed)
 }
 
 /// The text form (module doc).
@@ -1436,6 +1473,35 @@ mod tests {
             found.split('/').all(|segment| segment.len() <= 255),
             "{found}"
         );
+    }
+
+    #[test]
+    fn verify_reads_legacy_typed_outputs_and_ignores_plain_digest_markers() {
+        let folder = tempfile::tempdir().unwrap();
+        let digest = grida_fx_core::value::file_digest(b"ok");
+        let file = json!({"file": {"digest": digest, "kind": "text/plain", "size": 2}});
+        let terminal = event(
+            "run_paused",
+            json!({"outputs": {
+                "typed": {"list": [file]},
+                "plain": {"value": {"file": digest}}
+            }}),
+        );
+        let mut events = vec![terminal];
+        let view = RunView::new(&json!({"workflow": {"id": "case"}}), &events);
+        let result = verify(&view, folder.path(), &events);
+        assert_eq!(result.files, 1);
+        assert_eq!(
+            result.problems,
+            ["output typed: outputs/typed/0.txt is missing"]
+        );
+        events[0]["output_files"] = json!([{"output":"a", "path":"plan.json", "digest":digest}]);
+        assert_eq!(
+            verify(&view, folder.path(), &events).problems,
+            ["invalid output file record"]
+        );
+        events.push(event("run_started", json!({})));
+        assert_eq!(verify(&view, folder.path(), &events).files, 0);
     }
 
     #[test]

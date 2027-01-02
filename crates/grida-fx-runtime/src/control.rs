@@ -1483,6 +1483,7 @@ mod tests {
             .emit_terminal(&Event::RunPaused {
                 charged_usd: Usd::ZERO,
                 outputs: Default::default(),
+                output_files: Vec::new(),
             })
             .unwrap();
         server.complete(&control.terminal().unwrap()).unwrap();

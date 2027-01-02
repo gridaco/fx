@@ -123,6 +123,13 @@
   "incomplete": false,
   "kind": "fx-run-events-v1",
   "ok": true,
+  "output_files": [
+   {
+    "digest": "61551ab637dc15d883ebc2aae4ab25077f5c02697409d08f5941b6d485caa76f",
+    "output": "image",
+    "path": "outputs/image.png"
+   }
+  ],
   "outputs": {
    "image": {
     "file": {

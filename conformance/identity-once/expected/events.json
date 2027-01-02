@@ -136,6 +136,18 @@
   "incomplete": false,
   "kind": "fx-run-events-v1",
   "ok": true,
+  "output_files": [
+   {
+    "digest": "dee3f65ef9dae331d4077c6d0d9e1d11574ab8c13f6b9e759df10affe54f8f42",
+    "output": "first",
+    "path": "outputs/first.txt"
+   },
+   {
+    "digest": "dee3f65ef9dae331d4077c6d0d9e1d11574ab8c13f6b9e759df10affe54f8f42",
+    "output": "second",
+    "path": "outputs/second.txt"
+   }
+  ],
   "outputs": {
    "first": {
     "file": {

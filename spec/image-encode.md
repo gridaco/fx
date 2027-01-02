@@ -28,7 +28,8 @@ the output bytes for the same settings requires a new type identity
 participate in the usual step identity. A successful result records the source
 digest in the read set and records `source_digest`, `format`, `lossless` and,
 when supplied, `quality` as node facts. The file record supplies kind, size and
-digest. [Run placement](store.md#8-run-folders) supplies the paths. A failed
+digest. The terminal event records named [output paths](store.md#8-run-folders)
+and their digests in `output_files`. A failed
 or cancelled encode publishes no successful encoding record. A retained PNG
 can be encoded again without generation.
 

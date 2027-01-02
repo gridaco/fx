@@ -35,6 +35,13 @@
    "failed": [],
    "incomplete": false,
    "ok": true,
+   "output_files": [
+    {
+     "digest": "665d0696dfd4b0eb449c39e4cff6f681bb455ebb5415aed61d99e47750f0aeab",
+     "output": "image",
+     "path": "outputs/image.webp"
+    }
+   ],
    "outputs": {
     "image": {
      "file": {

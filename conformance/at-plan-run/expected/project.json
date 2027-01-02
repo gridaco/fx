@@ -32,6 +32,13 @@
    "failed": [],
    "incomplete": false,
    "ok": true,
+   "output_files": [
+    {
+     "digest": "725c101b40c3c87832a0b5d1b7e1b2a26b54a5e2f308ce4ae76f1b9bc932c95d",
+     "output": "all",
+     "path": "outputs/all.txt"
+    }
+   ],
    "outputs": {
     "all": {
      "file": {

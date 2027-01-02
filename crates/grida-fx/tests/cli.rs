@@ -4944,6 +4944,69 @@ fn integrated_webp_plans_one_generation_and_refuses_incompatible_requests() {
 }
 
 #[test]
+fn integrated_verify_checks_nested_files_and_the_last_placement_of_each_key() {
+    let Some(python) = python_host() else {
+        eprintln!("skipped: no Python with the grida package");
+        return;
+    };
+    let project = conformance_project("run-local");
+    let cwd = project.path();
+    std::fs::write(
+        cwd.join("workflows/bundle.yaml"),
+        r#"fx: workflow/v1
+id: bundle
+title: Nested files and repeated keys
+steps:
+  first:
+    uses: ./nodes/local.py#index
+    with: {word: ab}
+  second:
+    uses: ./nodes/local.py#index
+    with: {word: cd}
+  line:
+    uses: ./nodes/local.py#say
+    with: {word: hello}
+outputs:
+  bundle:
+    text: ${{ steps.line.outputs.text }}
+  merged:
+    - ${{ steps.first.outputs.entries }}
+    - ${{ steps.second.outputs.entries }}
+"#,
+    )
+    .unwrap();
+    let run = grida_fx_with_python(
+        cwd,
+        &python,
+        &[
+            "run",
+            "bundle",
+            "--routes",
+            "routes.yaml",
+            "--run",
+            "runs/one",
+            "--no-view",
+        ],
+    );
+    assert_eq!(status(&run), 0, "{}{}", stdout(&run), stderr(&run));
+    let verify = || grida_fx(cwd, &["inspect", "runs/one", "--verify"]);
+    let intact = verify();
+    assert_eq!(status(&intact), 0, "{}", stdout(&intact));
+    assert!(stdout(&intact).contains("verified  8 files"));
+    let outputs = cwd.join("runs/one/outputs");
+    let final_key = outputs.join("merged/first.txt");
+    assert_eq!(std::fs::read(&final_key).unwrap(), b"c");
+    std::fs::remove_file(outputs.join("bundle/0.txt")).unwrap();
+    std::fs::remove_file(&final_key).unwrap();
+    std::fs::write(final_key, "a").unwrap();
+    let changed = verify();
+    assert_eq!(status(&changed), 1);
+    assert!(stdout(&changed).contains("outputs/bundle/0.txt is missing"));
+    assert!(stdout(&changed).contains("outputs/merged/first.txt differs from its recorded digest"));
+    assert!(!stdout(&changed).contains("outputs/merged/last.txt"));
+}
+
+#[test]
 fn integrated_webp_reuses_png_and_verifies_both_placements() {
     let Some(python) = python_host() else {
         eprintln!("skipped: no Python with the grida package");
