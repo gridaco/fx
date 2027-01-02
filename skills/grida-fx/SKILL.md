@@ -87,6 +87,15 @@ the project for `tsc` and to pin the host; without one, `grida fx` hosts them
 with its own, but `python -m grida.fx` needs the project's. Installed viewers
 carry their own web client.
 
+## Export a PNG still as WebP
+
+On FX 0.17 or later, use `fx/image.encode@1` with `image` set to the PNG file and
+`format: webp`. For one-shot image generation, add `--export-format webp`.
+The engine encodes locally with no Python dependency. Omit quality for lossless
+color or use `quality: 85` (`--export-quality 85`) for lossy color. Both keep alpha.
+Keep the generation settings fixed and omit `--fresh` to reuse a cached PNG.
+Check the named file with `grida fx inspect RUN --verify`.
+
 ## Set up a project
 
 For a first setup, or when a live run fails for a missing key, read
