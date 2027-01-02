@@ -10,7 +10,7 @@
 # `outputs/entries/first.txt` and `last.txt`, `outputs/marks.json`; and each step's files under
 # `files/`: a port of several files as a folder (`files/parts/parts/1.txt`,
 # `files/entries/entries/last.txt`), a port of one file by its name (`files/report/report.json`).
-# `inspect --verify` summarises the run and rehashes the 7 files its steps placed under `files/`.
+# `inspect --verify` rehashes 7 step files and the 7 named output placements.
 steps:
 - argv:
   - run

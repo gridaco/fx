@@ -15,7 +15,7 @@ pub mod service;
 mod values;
 mod waiting;
 
-pub use read::{Artifact, Node, RunDocument};
+pub use read::{Artifact, Node, RunDocument, open_confined_file};
 
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;

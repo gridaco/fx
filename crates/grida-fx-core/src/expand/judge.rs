@@ -76,6 +76,7 @@ fn output_kinds(instance: &Instance) -> Option<PendingKind> {
             kinds
         }
         "fx/image.decompose@1" => IndexMap::from([("layers", PendingFileKind::List("image/png"))]),
+        "fx/image.encode@1" => IndexMap::from([("image", PendingFileKind::One("image/webp"))]),
         _ if instance.ty.is_select() => {
             let Val::List(candidates) = instance.with.get("first_of")? else {
                 return None;
@@ -93,7 +94,11 @@ fn output_kinds(instance: &Instance) -> Option<PendingKind> {
                 .all(|candidate| candidate == Some(kind))
                 .then_some(PendingKind::Selection(kind));
         }
-        _ => return None,
+        _ => {
+            return Some(PendingKind::DeclaredOutputs(
+                instance.ty.spec.outputs.clone(),
+            ));
+        }
     };
     Some(PendingKind::Outputs(kinds))
 }

@@ -75,6 +75,63 @@
    "failed": [],
    "incomplete": false,
    "ok": true,
+   "output_files": [
+    {
+     "digest": "aa877fb15ca5e9b80bcab3dc3a758a96d4c8889bc19eb828f848ab720d99a7d7",
+     "output": "said",
+     "path": "outputs/said.txt"
+    },
+    {
+     "digest": "64539c5ef4a1962c983d42828570fe4ae3195a5bafeb6daf82c899901478fef9",
+     "output": "report",
+     "path": "outputs/report.json"
+    },
+    {
+     "digest": "8254c329a92850f6d539dd376f4816ee2764517da5e0235514af433164480d7a",
+     "output": "parts",
+     "path": "outputs/parts/0.txt"
+    },
+    {
+     "digest": "de7d1b721a1e0632b7cf04edf5032c8ecffa9f9a08492152b926f1a5a7e765d7",
+     "output": "parts",
+     "path": "outputs/parts/1.txt"
+    },
+    {
+     "digest": "8254c329a92850f6d539dd376f4816ee2764517da5e0235514af433164480d7a",
+     "output": "entries",
+     "path": "outputs/entries/first.txt"
+    },
+    {
+     "digest": "3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea",
+     "output": "entries",
+     "path": "outputs/entries/last.txt"
+    },
+    {
+     "digest": "0715998f9508d354360501325c736090efd830a37abb8c1b0e4944f37a216087",
+     "output": "marks",
+     "path": "outputs/marks.json"
+    },
+    {
+     "digest": "043a718774c572bd8a25adbeb1bfcd5c0256ae11cecf9f9c3f925d0e52beaf89",
+     "output": "order",
+     "path": "outputs/order/sun.txt"
+    },
+    {
+     "digest": "e3b98a4da31a127d4bde6e43033f66ba274cab0eb7eb1c70ec41402bf6273dd8",
+     "output": "order",
+     "path": "outputs/order/10.txt"
+    },
+    {
+     "digest": "0bfe935e70c321c7ca3afc75ce0d0ca2f98b5422e008bb31c00c6d7f1f1c0ad6",
+     "output": "order",
+     "path": "outputs/order/2.txt"
+    },
+    {
+     "digest": "592156ccd9525b7a75fa71ae42410a17aec6e97bbb227a2d0107b026755daa8b",
+     "output": "keys",
+     "path": "outputs/keys.txt"
+    }
+   ],
    "outputs": {
     "entries": {
      "collection": [

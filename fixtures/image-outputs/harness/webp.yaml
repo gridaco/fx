@@ -1,0 +1,17 @@
+fx: workflow/v1
+id: webp
+title: A WebP from a PNG-only request
+inputs:
+  quality: {type: integer, default: 85}
+steps:
+  draw:
+    uses: fx/image.generate@1
+    with: {prompt: Draw a kite}
+  encode:
+    uses: fx/image.encode@1
+    with:
+      image: ${{ steps.draw.outputs.image }}
+      format: webp
+      quality: ${{ inputs.quality }}
+outputs:
+  image: ${{ steps.encode.outputs.image }}

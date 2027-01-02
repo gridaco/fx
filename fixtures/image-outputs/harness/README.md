@@ -6,6 +6,8 @@ the SVG from a literal. The fixtures use the imaginary provider `acme`.
 
 - `generate.yaml` selects the format with the `format` input. For SVG, the prompt
   `with preview` returns both files, and `only preview` exercises a failed attempt.
+- `webp.yaml` generates a PNG and encodes it locally. Run twice with different
+  `--quality` values to reuse the generation and inspect the two WebP artifacts.
 - `decompose.yaml` takes a source image and returns the layers in the order the stand-in lists
   them in `data.layers`. The `instructions` input selects the two-layer default, `three`,
   `singleton`, or `unaligned`.

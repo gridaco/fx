@@ -42,7 +42,7 @@ binary: the command and the SDK use it first.
 
 Some steps run on Python: Python nodes, and the built-in local types such as `image.resize`, in
 a TypeScript project too. Those projects also need `pip install grida`, or `GRIDA_FX_PYTHON`
-pointing at a Python that has it. A project whose steps are all paid built-ins, `select` and
+pointing at a Python that has it. A project whose steps are all paid built-ins, `select`, `image.encode` and
 TypeScript nodes needs only this package (and Node 24 or later for those nodes). See
 [Getting started](https://github.com/gridaco/fx/blob/main/docs/guide/01-getting-started.md#when-fx-needs-python).
 
@@ -155,6 +155,29 @@ Use `fx.calls.estimate(request)` for an optional advisory forecast, or
 binding supplies `{ route: routeEntry, adapter: motionJobs }`. For an animated
 GIF, choose an image route declaring `gif_output` and pass
 `inputs: { prompt, output_format: "gif" }`.
+
+For WebP, use a PNG-capable image route and add `export` alongside `inputs`.
+Omit `quality` for lossless color, or pass an integer from 0 to 100 for lossy
+color. The engine preserves alpha and performs the conversion locally.
+
+```ts
+const image = await fx.calls.start({
+  capability: "image.generate",
+  route: "image-b@acme",
+  inputs: { prompt: "A folded kite" },
+  export: { format: "webp", quality: 85 },
+}, { requestId, maxUsd });
+if (image.status === "ok" && image.capability === "image.generate") {
+  const file = await fx.calls.resolveFile(requestId, image.outputs.image);
+  if (file.status === "ok" && file.localPath) await deliver(file.localPath);
+}
+```
+
+Substitute a route your application provides. A new approved request ID asks for
+fresh work. If the local export fails after generation, `fx.calls.collect(requestId)`
+can retry it using the retained PNG. To compare several qualities from one
+generation, use a workflow with
+[`fx/image.encode@1`](https://github.com/gridaco/fx/blob/main/docs/guide/03-nodes.md#export-a-still-png-as-webp).
 
 After a restart, construct a client for the same state directory and authority
 and call `fx.calls.status(requestId)`. To recover a retained job, reattach the

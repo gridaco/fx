@@ -15,6 +15,11 @@ with the tagged commit date for the lightweight `v0.4.0` tag.
 ### Added
 
 - Use the left and right arrows in the viewer to inspect consecutive steps and takes in the current workflow ([#131](https://github.com/gridaco/fx/issues/131)).
+- Export a still PNG as WebP with `fx/image.encode@1`, `grida fx call image.generate --export-format webp` or a Node `Fx.calls` request. Encoding runs locally, preserves alpha and can reuse a cached generation when you change quality. [#197](https://github.com/gridaco/fx/issues/197)
+
+### Fixed
+
+- `grida fx inspect RUN --verify` now detects missing or changed files in `outputs/` as well as `files/`. The count includes both placements.
 
 ## [0.16.0] - 2026-12-20
 

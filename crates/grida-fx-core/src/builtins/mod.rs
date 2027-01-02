@@ -1,4 +1,4 @@
-//! The built-in node types (`fx/<name>@<major>`), embedded as data: `catalog.json`, the 41
+//! The built-in node types (`fx/<name>@<major>`), embedded as data: `catalog.json`, the 42
 //! standard types.
 //!
 //! `catalog.json` is `{"kind": "fx-std-catalog-v1", "types": [...]}`; each type has `uses`,
@@ -6,12 +6,14 @@
 //! `capability`, `calls`, `resources`, `tools`, `retry`, and `body` (`capability`, `python`,
 //! `engine` or `none`), in declaration order. A built-in's identity is
 //! `fx/<name>@<major>.<version>` (identity.md §6). The engine owns the capability types and
-//! the native `select` and `await` types (protocol.md §4 "Engine types"); the Python host runs the `python` bodies.
+//! the native `select`, `await` and `image.encode` types (protocol.md §4 "Engine types").
+//! The Python host runs the `python` bodies.
 //!
 //! The catalog is read once, with FX's JSON reader (one number type), and every spec is
 //! validated with its capability and its engine-native output notation when applicable. `nodes`
-//! kinds are 14 paid, 5 judge, 22 free.
+//! kinds are 14 paid, 5 judge, 23 free.
 
+pub mod image_encode;
 pub mod waiting;
 
 use crate::spec::{BodyKind, NodeSpec};
@@ -154,7 +156,7 @@ mod tests {
 
     #[test]
     fn the_catalog_parses() {
-        assert_eq!(builtins().len(), 41);
+        assert_eq!(builtins().len(), 42);
         for builtin in builtins() {
             let wire = builtin.spec.to_type_spec();
             let restored = NodeSpec::read_type_spec(
@@ -184,6 +186,11 @@ mod tests {
         assert_eq!(text.spec.outputs["text"].notation(), "text/plain");
         assert!(builtin("nope", 1).is_none());
         assert_eq!(builtin("select", 1).unwrap().body, BodyKind::Engine);
+        let encode = builtin("image.encode", 1).unwrap();
+        assert_eq!(encode.body, BodyKind::Engine);
+        assert_eq!(encode.spec.outputs["image"].notation(), "image/webp");
+        assert_eq!(encode.spec.inputs["image"].notation(), "image/png");
+        assert!(encode.spec.is_optional_param("quality"));
         let review = &builtin("await", 1).unwrap().spec;
         assert_eq!(review.outputs["selected"].notation(), "value?");
         assert_eq!(review.to_type_spec().outputs["selected"], "value?");

@@ -133,6 +133,14 @@ inspect and respond while the execution call is pending. `inspect_requests` /
 already running local project viewer. The URL is null when no verified viewer
 is available. Neither inspection nor registration starts a server.
 
+## Local image export
+
+Python and JavaScript workflows can use [`fx/image.encode@1`](image-encode.md)
+and read or deliver its `image/webp` file through the ordinary run APIs.
+The Node `Fx.calls` image request also accepts `export: {format: "webp", quality?}`
+beside `inputs`. Its successful `outputs.image` identifies the encoded file.
+The earlier `HostedCalls` PNG protocol is unchanged.
+
 ## Hosted direct calls
 
 The Node SDK exports `Fx` from `@grida/fx`. Construct it with
@@ -167,8 +175,9 @@ applies to each operation.
   delivery independently of FX.
 
 See the [engine protocol](call.md#6-hosted-direct-calls) for result states,
-allowances and evidence of dispatch. Python applications use one-step
-workflows for this job with the regular run, recovery and file APIs. The
+allowances and evidence of dispatch. Each new direct request ID starts fresh.
+Use a workflow to compare multiple qualities from the same cached generation.
+Python applications use workflows with the regular run, recovery and file APIs. The
 same root host context also supports [authored workflows](#launcher-attached-cli-and-workflows).
 
 ## Launcher-attached CLI and workflows

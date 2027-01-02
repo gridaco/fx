@@ -58,6 +58,43 @@
    "failed": [],
    "incomplete": false,
    "ok": true,
+   "output_files": [
+    {
+     "digest": "5fc52bfd42c5fae17522e562b18415ff6ddaa1274cc4323ff48fae02fc483187",
+     "output": "framed",
+     "path": "outputs/framed.txt"
+    },
+    {
+     "digest": "37b128c59f1f5097f73f82691cb519f1f568667faab5ced1b4ab979d36837eae",
+     "output": "sizes",
+     "path": "outputs/sizes/0.txt"
+    },
+    {
+     "digest": "88b891e932f400e3446e84207cf0e1996a23e0f66052b8f6145bafb5386422c9",
+     "output": "sizes",
+     "path": "outputs/sizes/1.txt"
+    },
+    {
+     "digest": "7bf6a81a623ec8fda319dec729d90a5f356b73dc9837547c4fd60b7d1455b247",
+     "output": "sizes",
+     "path": "outputs/sizes/2.txt"
+    },
+    {
+     "digest": "c9733c648631ea67dacb0bbe6adf804c76ed83c71e0dd76a2380e0d435ed3854",
+     "output": "sizes",
+     "path": "outputs/sizes/3.txt"
+    },
+    {
+     "digest": "47b2b4d9da6b7df5cc6404892a479101c8061c02bc1ff24b49cf8ac84839a688",
+     "output": "sizes",
+     "path": "outputs/sizes/4.txt"
+    },
+    {
+     "digest": "83e09ab8ae528ea118725b37c986165a5ef5ccc25d232763922e77a7b6bbca99",
+     "output": "tally",
+     "path": "outputs/tally.txt"
+    }
+   ],
    "outputs": {
     "framed": {
      "file": {

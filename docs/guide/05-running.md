@@ -74,11 +74,13 @@ Answering needs no sign-in or credential setup. [Workflow contract](../../spec/w
 
 Use `grida fx call image.generate` for a single prompt. See
 [Generate an image from Claude Code with a single command](call.md#generate-an-image-from-claude-code-with-a-single-command) for a dry run,
-a live call and how to save the PNG. A GIF-capable route also accepts
+a live call and how to save the PNG. Add [`--export-format webp`](call.md#save-the-image-as-webp)
+for local conversion. A GIF-capable route also accepts
 `--output-format gif`. Use `grida fx call video.generate` for a
 [text-to-video clip](call.md#generate-a-video-from-codex-or-the-terminal).
 Node applications can [start a hosted call](../../spec/sdk.md#hosted-direct-calls).
-From [Python](#from-python), use a one-step workflow and read its output.
+From [Python](#from-python), use a workflow and read its output.
+Add [`fx/image.encode@1`](03-nodes.md#export-a-still-png-as-webp) for WebP.
 
 ## Generate one text file
 
@@ -470,7 +472,11 @@ runs/concept-gallery/2026-10-02-1/
 - **`files/` has one folder per take:** `files/<step>/` holds take 1, and any other take has a
   folder of its own, its take numbers after `#` (`files/draw#2/`, `files/entity__ada__.draw#1.3/`
   for a take inside a regenerating group). Every take a run made is there, and
-  `inspect --verify` checks each one.
+  `inspect --verify` checks each one. It also checks the named files in `outputs/`
+  against the latest recorded outputs, including files nested inside objects.
+  If two keys write the same path, FX checks the final file there once. Separate
+  paths count individually even when they share bytes. Copies delivered outside
+  the run are independent.
 - **`events.jsonl` is the source of truth** (an `fx-run-events-v1` log); `inspect` and `project`
   are built from it. `plan.json` is the same `fx-graph-v1` document `grida fx expand` prints, and
   names the takes file `reroll` and `pick` write.
@@ -507,7 +513,7 @@ not run again, even under `retry="engine"`.
 
 - **`grida fx inspect <run>`:** the run's state and a count of its steps' states, what it spent,
   and each failure. Given a workflow id instead of a folder, it reads that workflow's newest run.
-  `--verify` rehashes every file its steps placed and exits 1 if one differs from its record;
+  `--verify` rehashes step files and named outputs and exits 1 for a missing or changed file.
   `--json` prints the same summary as JSON, each step with its files. Recorded call failures
   show the call key, attempt and any safe provider detail, even when a later retry succeeded.
   In JSON, they are in `run.call_attempt_failures`. A started step whose paid

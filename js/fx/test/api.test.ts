@@ -399,6 +399,41 @@ describe.skipIf(engine === null)("the SDK, driving the engine", () => {
     SLOW,
   );
 
+  test.skipIf(process.platform === "win32")(
+    "changes WebP quality locally while retaining one generation",
+    async () => {
+      const fixture = temporaryFolder("webp");
+      try {
+        cpSync(join(repoRoot, "fixtures", "image-outputs", "harness"), fixture.path, { recursive: true });
+        let calls = 0;
+        const standIn: StandIn = (call) => {
+          expect(call.request).toEqual({ prompt: "Draw a kite", background: "auto" });
+          calls++;
+          return { files: { image: png(17, 19) } };
+        };
+        const digests = new Set<string>();
+        for (const quality of [55, 90]) {
+          const result = await run("webp.yaml", {
+            cwd: fixture.path, env, standIn, runDir: "runs/q" + quality,
+            inputs: { quality }, deliver: { image: quality + ".webp" },
+          });
+          expect(result.ok).toBe(true);
+          const file = result.outputs.image as RunFile;
+          expect(file.kind).toBe("image/webp");
+          const bytes = readFileSync(join(fixture.path, quality + ".webp"));
+          expect(bytes.toString("ascii", 8, 12)).toBe("WEBP");
+          expect(await file.read()).toEqual(bytes);
+          digests.add(file.digest);
+        }
+        expect(digests.size).toBe(2);
+        expect(calls).toBe(1);
+      } finally {
+        fixture.cleanup();
+      }
+    },
+    SLOW,
+  );
+
   for (const pricing of ["omitted", "cap"] as const) {
     test.skipIf(process.platform === "win32")(
       `strict forecast coverage permits a free stand-in with ${pricing} pricing`,

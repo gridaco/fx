@@ -211,6 +211,7 @@ fn every_event() -> Vec<Event> {
             awaiting: vec!["a".repeat(64)],
             charged_usd: Usd(40_000),
             failed: vec!["a#1".into()],
+            output_files: Vec::new(),
             outputs: IndexMap::from([
                 ("bad".to_string(), json!({"value": {"failed": "a#1"}})),
                 ("none".to_string(), json!({"none": true})),
@@ -224,6 +225,7 @@ fn every_event() -> Vec<Event> {
             charged_usd: Usd::ZERO,
             failed: vec![],
             outputs: IndexMap::new(),
+            output_files: Vec::new(),
         },
         Event::RunCancelled {
             reason: "interrupted".into(),

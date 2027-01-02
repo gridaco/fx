@@ -32,6 +32,23 @@
    "failed": [],
    "incomplete": false,
    "ok": true,
+   "output_files": [
+    {
+     "digest": "eae347437decfbbb52b80fa9552b7f0fdde2e2d236341a5e3dfec5d069fd2d68",
+     "output": "line_1",
+     "path": "outputs/line_1.txt"
+    },
+    {
+     "digest": "bc1425a6ff4c4cee6cd98dfcb7787e571b52941e93ffc08c925174d92858dc0b",
+     "output": "line_2",
+     "path": "outputs/line_2.txt"
+    },
+    {
+     "digest": "31a981cb67032ed697d29cf0cc8960b5e09522a0a940bf841646b81d819993f0",
+     "output": "line_3",
+     "path": "outputs/line_3.txt"
+    }
+   ],
    "outputs": {
     "line_1": {
      "file": {

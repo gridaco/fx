@@ -733,6 +733,37 @@
    "body": "none"
   },
   {
+   "uses": "fx/image.encode@1",
+   "name": "image.encode",
+   "major": 1,
+   "version": 1,
+   "description": "Encode a still PNG as WebP locally. Omit quality for lossless color or set 0 to 100 for lossy color. Alpha is always lossless.",
+   "inputs": {
+    "image": "image/png"
+   },
+   "params": {
+    "format": {
+     "enum": ["webp"]
+    },
+    "quality": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 100,
+     "x-fx-optional": true
+    }
+   },
+   "outputs": {
+    "image": "image/webp"
+   },
+   "judge": false,
+   "capability": null,
+   "calls": {},
+   "resources": [],
+   "tools": [],
+   "retry": "service",
+   "body": "engine"
+  },
+  {
    "uses": "fx/image.resize@1",
    "name": "image.resize",
    "major": 1,

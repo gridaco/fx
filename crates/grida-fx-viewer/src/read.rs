@@ -6,7 +6,7 @@
 
 use grida_fx_core::value::{is_digest, parse_json};
 use grida_fx_runtime::folder::{
-    attempt_preview_path, capped, keyed_path, named, step_file_path, step_folder, takes_of_id,
+    attempt_preview_path, keyed_path, output_file_path, step_file_path, step_folder, takes_of_id,
 };
 use grida_fx_runtime::store::records::FileEntry;
 use indexmap::IndexMap;
@@ -258,7 +258,7 @@ pub(crate) fn confined_file(root: &Path, relative: &str) -> io::Result<PathBuf> 
 /// Opens a regular file without following links in either the root or relative path.
 /// The returned handle owns validation and reads; the path is only a point-in-time label.
 #[cfg(unix)]
-pub(crate) fn open_confined_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
+pub fn open_confined_file(root: &Path, relative: &str) -> io::Result<(File, PathBuf)> {
     use rustix::fs::{Mode, OFlags, open, openat};
 
     if !root.is_absolute() {
@@ -306,7 +306,7 @@ pub(crate) fn open_confined_file(root: &Path, relative: &str) -> io::Result<(Fil
 }
 
 #[cfg(not(unix))]
-pub(crate) fn open_confined_file(_root: &Path, _relative: &str) -> io::Result<(File, PathBuf)> {
+pub fn open_confined_file(_root: &Path, _relative: &str) -> io::Result<(File, PathBuf)> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "confined file opening is unavailable",
@@ -1315,17 +1315,11 @@ fn collect_object(
                     (!one).then_some(label.as_str()),
                     &artifact.kind,
                 )),
-                Some(Placement::Outputs) => {
-                    let name = if value.get("file").is_some() {
-                        port.clone()
-                    } else {
-                        format!("{port}/{label}")
-                    };
-                    Some(capped(
-                        &format!("outputs/{}", named(&name, &artifact.kind)),
-                        &artifact.kind,
-                    ))
-                }
+                Some(Placement::Outputs) => Some(output_file_path(
+                    port,
+                    value.get("file").is_none().then_some(label.as_str()),
+                    &artifact.kind,
+                )),
                 Some(Placement::Value(root)) => {
                     let relative = format!("values/{}", artifact.digest);
                     // A failed input snapshot is nonfatal and may retain metadata only.

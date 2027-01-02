@@ -684,6 +684,11 @@ impl Expander<'_> {
                 "an at: plan step makes no paid call",
             );
         }
+        if resolved.is_image_encode()
+            && let Err(message) = crate::builtins::image_encode::validate(&with)
+        {
+            self.problem(&format!("{where_}.with"), message);
+        }
         if resolved.is_await() {
             if declared.at_plan {
                 self.problem(
@@ -887,7 +892,7 @@ impl Expander<'_> {
                 continue;
             };
             match instance.uses.as_str() {
-                "fx/image.generate@2" | "fx/image.decompose@1" => {
+                "fx/image.generate@2" | "fx/image.decompose@1" | "fx/image.encode@1" => {
                     if let Some(result) = self.env.results.get(id) {
                         outputs.extend(result.outputs.values());
                     }

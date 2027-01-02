@@ -18,7 +18,16 @@
     "operation_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
     "artifact": {"$ref": "#/$defs/optional_text"},
     "output": {"$ref": "#/$defs/optional_text"},
-    "media_kind": {"enum": ["image/png", "image/gif", "image/svg+xml", "video/mp4", "text/plain"]},
+    "media_kind": {"enum": ["image/png", "image/webp", "image/gif", "image/svg+xml", "video/mp4", "text/plain"]},
+    "export": {
+      "type": "object",
+      "required": ["format"],
+      "properties": {
+        "format": {"const": "webp"},
+        "quality": {"type": "integer", "minimum": 0, "maximum": 100}
+      },
+      "additionalProperties": false
+    },
     "data": {
       "type": "object",
       "required": ["facts"],

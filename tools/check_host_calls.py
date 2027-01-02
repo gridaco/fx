@@ -121,6 +121,23 @@ def cli_check(command: list[str], directory: Path, env: dict[str, str], python: 
     assert result["status"] == "ok", result
     assert (png / "lantern.png").read_bytes() == (directory / "source.png").read_bytes()
 
+    before = provider_trace(png)
+    result = call(
+        png,
+        (
+            "image.generate",
+            "--prompt",
+            "A lantern",
+            "--export-format",
+            "webp",
+            "--out",
+            "lantern.webp",
+        ),
+    )
+    assert result["status"] == "ok" and result["media_kind"] == "image/webp", result
+    assert result["charged_usd"] == 0 and provider_trace(png) == before
+    assert (png / "lantern.webp").read_bytes()[8:12] == b"WEBP"
+
     # Exact pixel dimensions use the ordinary GG route and its installed forecast.
     # Use a fresh directory with no provider declaration or credential.
     gg = directory.parent / "estimate-gg"

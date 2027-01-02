@@ -197,16 +197,16 @@ fn integrated_nodes_lists_every_built_in() {
     assert_eq!(status(&output), 0, "{}", stderr(&output));
     let text = stdout(&output);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 41, "{text}");
+    assert_eq!(lines.len(), 42, "{text}");
     assert_eq!(lines[0], format!("{:34} free", "fx/annotations.filter@1"));
-    assert_eq!(lines[40], format!("{:34} judge", "fx/vision.review@1"));
+    assert_eq!(lines[41], format!("{:34} judge", "fx/vision.review@1"));
     let kinds = |kind: &str| {
         lines
             .iter()
             .filter(|l| l.ends_with(&format!(" {kind}")))
             .count()
     };
-    assert_eq!((kinds("paid"), kinds("judge"), kinds("free")), (14, 5, 22));
+    assert_eq!((kinds("paid"), kinds("judge"), kinds("free")), (14, 5, 23));
     let mut sorted = lines.clone();
     sorted.sort();
     assert_eq!(sorted, lines, "sorted by name");
@@ -2461,6 +2461,8 @@ fn hand_made_run(project: &Path, relative: &str) -> (PathBuf, String) {
     std::fs::create_dir_all(folder.join("files/draw")).unwrap();
     let bytes = b"PNG take 1";
     std::fs::write(folder.join("files/draw/image.png"), bytes).unwrap();
+    std::fs::create_dir_all(folder.join("outputs")).unwrap();
+    std::fs::write(folder.join("outputs/image.png"), bytes).unwrap();
     let digest = digest_of(bytes);
     std::fs::write(
         folder.join("plan.json"),
@@ -2640,7 +2642,7 @@ fn integrated_inspect_of_a_hand_written_run() {
     };
     let output = inspect(&["--verify"]);
     assert_eq!(status(&output), 0, "{}", stderr(&output));
-    assert!(stdout(&output).ends_with("verified  1 files\n"));
+    assert!(stdout(&output).ends_with("verified  2 files\n"));
     let output = grida_fx(project.path(), &["inspect", "case", "--json"]);
     assert_eq!(status(&output), 0, "{}", stderr(&output));
     let document = parse(&stdout(&output));
@@ -4200,7 +4202,7 @@ fn integrated_run_replays_a_recorded_call_and_delivers_it() {
     let output = grida_fx(project.path(), &["inspect", "runs/one", "--verify"]);
     assert_eq!(status(&output), 0, "{}", stderr(&output));
     assert!(
-        stdout(&output).ends_with("verified  1 files\n"),
+        stdout(&output).ends_with("verified  2 files\n"),
         "{}",
         stdout(&output)
     );
@@ -4888,6 +4890,195 @@ def retarget_parent(call):
     return counted(call)
 "#;
     std::fs::write(cwd.join("call_fixture.py"), synthesize + answerers).unwrap();
+}
+
+#[test]
+fn integrated_webp_plans_one_generation_and_refuses_incompatible_requests() {
+    let directory = tempfile::tempdir().unwrap();
+    let cwd = directory.path();
+    let plan = |options: &[&str]| {
+        let mut args = image_call_args("Draw a kite", &["--route", "imagegen@codex", "--dry-run"]);
+        args.extend_from_slice(options);
+        grida_fx(cwd, &args)
+    };
+    let png = call_result(&plan(&[]), 0, "planned");
+    assert!(png.get("export").is_none());
+    let webp = call_result(&plan(&["--export-format", "webp"]), 0, "planned");
+    assert_eq!(webp["export"], json!({"format":"webp"}));
+    assert_eq!(webp["forecast"], png["forecast"]);
+    for option in ["gif", "svg"] {
+        let output = plan(&["--export-format", "webp", "--output-format", option]);
+        let error = call_result(&output, 2, "error");
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("requires PNG")
+        );
+    }
+    for args in [
+        &["--export-format", "jpeg"][..],
+        &["--export-quality", "80"],
+        &["--export-format", "webp", "--export-quality", "101"],
+        &["--export-format", "webp", "--export-quality", "1.5"],
+        &["--output-format", "webp"],
+    ] {
+        assert_eq!(status(&plan(args)), 2);
+    }
+    for capability in ["text.generate", "video.generate"] {
+        let output = grida_fx(
+            cwd,
+            &[
+                "call",
+                capability,
+                "--prompt",
+                "kite",
+                "--export-format",
+                "webp",
+            ],
+        );
+        assert_eq!(status(&output), 2);
+        assert!(stderr(&output).contains("only available for image.generate"));
+    }
+    assert!(!cwd.join("runs").exists() && !cwd.join(".fx").exists());
+}
+
+#[test]
+fn integrated_verify_checks_nested_files_and_the_last_placement_of_each_key() {
+    let Some(python) = python_host() else {
+        eprintln!("skipped: no Python with the grida package");
+        return;
+    };
+    let project = conformance_project("run-local");
+    let cwd = project.path();
+    std::fs::write(
+        cwd.join("workflows/bundle.yaml"),
+        r#"fx: workflow/v1
+id: bundle
+title: Nested files and repeated keys
+steps:
+  first:
+    uses: ./nodes/local.py#index
+    with: {word: ab}
+  second:
+    uses: ./nodes/local.py#index
+    with: {word: cd}
+  line:
+    uses: ./nodes/local.py#say
+    with: {word: hello}
+outputs:
+  bundle:
+    text: ${{ steps.line.outputs.text }}
+  merged:
+    - ${{ steps.first.outputs.entries }}
+    - ${{ steps.second.outputs.entries }}
+"#,
+    )
+    .unwrap();
+    let run = grida_fx_with_python(
+        cwd,
+        &python,
+        &[
+            "run",
+            "bundle",
+            "--routes",
+            "routes.yaml",
+            "--run",
+            "runs/one",
+            "--no-view",
+        ],
+    );
+    assert_eq!(status(&run), 0, "{}{}", stdout(&run), stderr(&run));
+    let verify = || grida_fx(cwd, &["inspect", "runs/one", "--verify"]);
+    let intact = verify();
+    assert_eq!(status(&intact), 0, "{}", stdout(&intact));
+    assert!(stdout(&intact).contains("verified  8 files"));
+    let outputs = cwd.join("runs/one/outputs");
+    let final_key = outputs.join("merged/first.txt");
+    assert_eq!(std::fs::read(&final_key).unwrap(), b"c");
+    std::fs::remove_file(outputs.join("bundle/0.txt")).unwrap();
+    std::fs::remove_file(&final_key).unwrap();
+    std::fs::write(final_key, "a").unwrap();
+    let changed = verify();
+    assert_eq!(status(&changed), 1);
+    assert!(stdout(&changed).contains("outputs/bundle/0.txt is missing"));
+    assert!(stdout(&changed).contains("outputs/merged/first.txt differs from its recorded digest"));
+    assert!(!stdout(&changed).contains("outputs/merged/last.txt"));
+}
+
+#[test]
+fn integrated_webp_reuses_png_and_verifies_both_placements() {
+    let Some(python) = python_host() else {
+        eprintln!("skipped: no Python with the grida package");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let cwd = directory.path();
+    install_call_stand_in(cwd);
+    let call = |options: &[&str]| {
+        let mut args = image_call_args(
+            "Draw a kite",
+            &[
+                "--route",
+                "imagegen@codex",
+                "--stand-in",
+                "call_fixture.py#counted",
+            ],
+        );
+        args.extend_from_slice(options);
+        call_result(&grida_fx_with_python(cwd, &python, &args), 0, "ok")
+    };
+    let webp = call(&["--export-format", "webp", "--out", "kite.webp"]);
+    assert_eq!(webp["media_kind"], "image/webp");
+    assert_eq!(webp["cache"], "miss");
+    let run = webp["run"].as_str().unwrap();
+    let folder = cwd.join(run);
+    let artifact = folder.join("outputs/image.webp");
+    assert_eq!(cwd.join(webp["artifact"].as_str().unwrap()), artifact);
+    let bytes = std::fs::read(&artifact).unwrap();
+    assert_eq!(&bytes[8..16], b"WEBPVP8L");
+    assert_eq!(std::fs::read(cwd.join("kite.webp")).unwrap(), bytes);
+    let png = call(&[]);
+    assert_eq!(png["media_kind"], "image/png");
+    assert_eq!(png["cache"], "step");
+    assert_eq!(
+        std::fs::read(cwd.join(png["artifact"].as_str().unwrap())).unwrap(),
+        std::fs::read(folder.join("files/generate/image.png")).unwrap()
+    );
+    let lossy = call(&["--export-format", "webp", "--export-quality", "0"]);
+    assert_eq!(lossy["export"], json!({"format":"webp", "quality":0}));
+    assert_eq!(lossy["cache"], "step");
+    assert_ne!(
+        std::fs::read(cwd.join(lossy["artifact"].as_str().unwrap())).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("count.txt"))
+            .unwrap()
+            .trim(),
+        "1"
+    );
+    let asked = parse(&std::fs::read_to_string(cwd.join("asked.json")).unwrap());
+    for field in ["output_format", "export", "quality"] {
+        assert!(asked[0]["request"].get(field).is_none());
+    }
+
+    let verify = || grida_fx(cwd, &["inspect", run, "--verify", "--json"]);
+    std::fs::remove_file(cwd.join("kite.webp")).unwrap();
+    assert_eq!(status(&verify()), 0);
+    std::fs::remove_file(&artifact).unwrap();
+    assert_eq!(status(&verify()), 1);
+    std::fs::write(artifact, b"replacement").unwrap();
+    assert_eq!(
+        std::fs::read(folder.join("files/encode/image.webp")).unwrap(),
+        bytes
+    );
+    let changed = verify();
+    assert_eq!(status(&changed), 1);
+    assert_eq!(
+        parse(&stdout(&changed))["verification"]["problems"],
+        json!(["output image: outputs/image.webp differs from its recorded digest"])
+    );
 }
 
 #[test]

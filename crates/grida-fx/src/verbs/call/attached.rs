@@ -107,6 +107,7 @@ pub(super) fn execute(
             capability,
             route: Some(&selector),
             inputs,
+            export: report.export,
         },
         &mut host_node,
         BoundRoutes {
@@ -183,11 +184,14 @@ pub(super) fn execute(
     let destinations: BTreeMap<String, PathBuf> = destination
         .map(|delivery| BTreeMap::from([(capability.output().to_owned(), delivery.requested)]))
         .unwrap_or_default();
-    let recovery = json!({
+    let mut recovery = json!({
         "capability":name,"route":selector,"inputs":inputs,"fresh_id":fresh,
         "route_entry":host::route_entry(route),"binding":session.binding_facts(route),
         "destinations":destinations,
     });
+    if let Some(export) = report.export {
+        recovery["export"] = json!(export);
+    }
     session.prepare_scope()?;
     let run = session.runs_dir().join(&approval.id);
     let label = format!("hosted call {}", approval.id);
@@ -346,6 +350,11 @@ pub(crate) fn recover(receipt: &Receipt, collect_only: bool) -> Result<u8, Error
             capability,
             route: Some(selector),
             inputs,
+            export: stored
+                .get("export")
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|_| invalid())?,
         },
     )?;
     planner.fresh_id = fresh.map(str::to_owned);

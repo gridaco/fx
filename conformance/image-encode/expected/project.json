@@ -1,0 +1,72 @@
+{
+ "instances": {
+  "copy#1": {
+   "cache": "miss",
+   "facts": {
+    "cost_usd": null
+   },
+   "path": "copy",
+   "state": "succeeded"
+  },
+  "draw#1": {
+   "cache": "miss",
+   "facts": {
+    "cost_usd": 0
+   },
+   "path": "draw",
+   "state": "succeeded"
+  },
+  "encode#1": {
+   "cache": "miss",
+   "facts": {
+    "cost_usd": null,
+    "format": "webp",
+    "lossless": true,
+    "source_digest": "599c55c72c8d207f61d3516c3f84386a31e89c654a9f2c2acaf1927cd0b8007e"
+   },
+   "path": "encode",
+   "state": "succeeded"
+  }
+ },
+ "run": {
+  "run_finished": {
+   "charged_usd": 0,
+   "event": "run_finished",
+   "failed": [],
+   "incomplete": false,
+   "ok": true,
+   "output_files": [
+    {
+     "digest": "665d0696dfd4b0eb449c39e4cff6f681bb455ebb5415aed61d99e47750f0aeab",
+     "output": "image",
+     "path": "outputs/image.webp"
+    }
+   ],
+   "outputs": {
+    "image": {
+     "file": {
+      "digest": "665d0696dfd4b0eb449c39e4cff6f681bb455ebb5415aed61d99e47750f0aeab",
+      "kind": "image/webp",
+      "name": "copy/file",
+      "size": 200
+     }
+    }
+   },
+   "plan": "4ee45847999e44446ec7fb27dd8c4e8bd8f883b81e5704a0db94005bd03e88a0",
+   "stopped": null
+  },
+  "run_started": {
+   "ceiling_usd": null,
+   "charged_usd": 0,
+   "estimate": {
+    "high_usd": 0.02,
+    "low_usd": 0.02
+   },
+   "event": "run_started",
+   "plan": "4ee45847999e44446ec7fb27dd8c4e8bd8f883b81e5704a0db94005bd03e88a0",
+   "resumed": false,
+   "stand_in": true,
+   "workflow": "kite"
+  }
+ }
+}

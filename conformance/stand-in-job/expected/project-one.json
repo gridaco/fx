@@ -37,6 +37,18 @@
    "failed": [],
    "incomplete": false,
    "ok": true,
+   "output_files": [
+    {
+     "digest": "dc6118be05f87450cb663b9d42c66cb16d0e5fe2f5114c918c972db38fda589d",
+     "output": "clip",
+     "path": "outputs/clip.mp4"
+    },
+    {
+     "digest": "d52ea15ab28b6a8dbc5a7623dd23c044eaa0f6460322c22030cc6b976e365637",
+     "output": "model",
+     "path": "outputs/model.glb"
+    }
+   ],
    "outputs": {
     "clip": {
      "file": {

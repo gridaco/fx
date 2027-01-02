@@ -207,7 +207,7 @@ pub(crate) fn run_params_for_node(
         JobBody::Std { builtin } => RunBody::Builtin {
             builtin: builtin.clone(),
         },
-        JobBody::Capability { .. } | JobBody::Select | JobBody::None => {
+        JobBody::Capability { .. } | JobBody::Select | JobBody::ImageEncode | JobBody::None => {
             return Err(format!("{} has no body a node host runs", job.uses));
         }
     };

@@ -64,8 +64,9 @@ use crate::verbs::{event_name, read_log, read_plan, text, workflow_id};
 use grida_fx_core::Error;
 use grida_fx_core::docs::project::Project;
 use grida_fx_core::money::Usd;
+use grida_fx_runtime::events::OutputFile;
 use grida_fx_runtime::folder::{
-    holds_stand_in, keyed_path, step_file_path, step_folder, takes_of_id,
+    holds_stand_in, keyed_path, output_file_path, step_file_path, step_folder, takes_of_id,
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
@@ -151,7 +152,7 @@ pub fn run(args: &InspectArgs) -> Result<u8, Error> {
             step.files = placed_port_files(&folder, "selected", value);
         }
     }
-    let verification = args.verify.then(|| verify(&view, &folder));
+    let verification = args.verify.then(|| verify(&view, &folder, &events));
     let receipt = args
         .register
         .then(|| {
@@ -634,39 +635,113 @@ impl Verification {
     }
 }
 
-/// Re-checks every placed file of every succeeded step against its recorded digest.
-fn verify(view: &RunView, folder: &Path) -> Verification {
+/// Verify both placements independently. A copy or a replaced hard link under
+/// `outputs/` can differ from the step even when its original file is intact.
+fn verify(view: &RunView, folder: &Path, events: &[Value]) -> Verification {
     let mut verification = Verification {
         files: 0,
         problems: Vec::new(),
     };
+    let root = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+    let mut check = |id: &str, path: &str, expected: &str| {
+        verification.files += 1;
+        let actual = grida_fx_viewer::open_confined_file(&root, path)
+            .and_then(|(mut file, _)| grida_fx_runtime::store::hash_reader(&mut file));
+        match actual {
+            Err(_) => verification
+                .problems
+                .push(format!("{id}: {path} is missing")),
+            Ok((digest, _)) if digest != expected => verification
+                .problems
+                .push(format!("{id}: {path} differs from its recorded digest")),
+            Ok(_) => {}
+        }
+    };
     for step in &view.steps {
         for file in &step.files {
-            verification.files += 1;
-            let at = file
-                .path
-                .split('/')
-                .fold(folder.to_path_buf(), |path, part| path.join(part));
-            let bytes = if at.is_file() {
-                std::fs::read(&at).ok()
-            } else {
-                None
-            };
-            match bytes {
-                None => verification
-                    .problems
-                    .push(format!("{}: {} is missing", step.id, file.path)),
-                Some(bytes) if grida_fx_core::value::file_digest(&bytes) != file.digest => {
-                    verification.problems.push(format!(
-                        "{}: {} differs from its recorded digest",
-                        step.id, file.path
-                    ));
-                }
-                Some(_) => {}
-            }
+            check(&step.id, &file.path, &file.digest);
+        }
+    }
+    let boundary = events.iter().rev().find(|event| {
+        matches!(
+            event_name(event),
+            Some("run_started" | "run_finished" | "run_paused" | "run_cancelled")
+        )
+    });
+    if let Some(event) = boundary {
+        let Some(files) = terminal_files(event) else {
+            verification
+                .problems
+                .push("invalid output file record".into());
+            return verification;
+        };
+        // A later placement replaces an earlier one with the same name (store.md §8).
+        let mut placements = IndexMap::new();
+        for file in files {
+            placements.insert(output_location(&root, &file.path), file);
+        }
+        for file in placements.into_values() {
+            check(&format!("output {}", file.output), &file.path, &file.digest);
         }
     }
     verification
+}
+
+/// Use the spelling of the opened directory entry when available. Lowercasing would
+/// merge distinct files on case-sensitive volumes, and an inode would merge
+/// independent hard links. This key is never logged or used to open a file.
+fn output_location(root: &Path, path: &str) -> PathBuf {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Ok((file, _)) = grida_fx_viewer::open_confined_file(root, path) {
+        #[cfg(target_os = "macos")]
+        if let Ok(actual) = rustix::fs::getpath(file) {
+            use std::os::unix::ffi::OsStringExt;
+            return std::ffi::OsString::from_vec(actual.into_bytes()).into();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            if let Ok(actual) = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())) {
+                return actual;
+            }
+        }
+    }
+    root.join(path)
+}
+
+/// Earlier engines recorded only typed values. Plain JSON may contain arbitrary
+/// user data, so never interpret digest-like members of a `value` as files.
+fn terminal_files(event: &Value) -> Option<Vec<OutputFile>> {
+    if let Some(record) = event.get("output_files") {
+        let files: Vec<OutputFile> = serde_json::from_value(record.clone()).ok()?;
+        return (!files.is_empty()
+            && files.iter().all(|file| {
+                !file.output.is_empty()
+                    && file.path.starts_with("outputs/")
+                    && grida_fx_core::value::is_digest(&file.digest)
+            }))
+        .then_some(files);
+    }
+    let mut placed = Vec::new();
+    if let Some(outputs) = event["outputs"].as_object() {
+        for (name, value) in outputs {
+            let mut files = Vec::new();
+            encoded_files(value, None, &mut files);
+            for (index, file) in files.into_iter().enumerate() {
+                let label = value.get("file").is_none().then(|| {
+                    file.key
+                        .as_deref()
+                        .map_or_else(|| index.to_string(), keyed_path)
+                });
+                placed.push(OutputFile {
+                    output: name.clone(),
+                    path: output_file_path(name, label.as_deref(), &file.kind),
+                    digest: file.digest,
+                });
+            }
+        }
+    }
+    Some(placed)
 }
 
 /// The text form (module doc).
@@ -1423,6 +1498,67 @@ mod tests {
     }
 
     #[test]
+    fn verify_distinguishes_directory_entries_from_hard_links_and_case_aliases() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        std::fs::create_dir(root.join("outputs")).unwrap();
+        let first = root.join("outputs/First.txt");
+        let last = root.join("outputs/first.txt");
+        std::fs::write(&first, b"one").unwrap();
+        let alias = last.exists();
+        std::fs::write(&last, b"two").unwrap();
+        std::fs::hard_link(&last, root.join("outputs/copy.txt")).unwrap();
+        let one = grida_fx_core::value::file_digest(b"one");
+        let two = grida_fx_core::value::file_digest(b"two");
+        let events = vec![event(
+            "run_finished",
+            json!({"output_files": [
+                {"output":"First", "path":"outputs/First.txt", "digest":one},
+                {"output":"first", "path":"outputs/first.txt", "digest":two},
+                {"output":"copy", "path":"outputs/copy.txt", "digest":two}
+            ]}),
+        )];
+        let view = RunView::new(&json!({"workflow": {"id": "case"}}), &events);
+        let result = verify(&view, root, &events);
+        assert!(result.problems.is_empty(), "{result:?}");
+        assert_eq!(result.files, if alias { 2 } else { 3 });
+        std::fs::remove_file(root.join("outputs/copy.txt")).unwrap();
+        assert_eq!(
+            verify(&view, root, &events).problems,
+            ["output copy: outputs/copy.txt is missing"]
+        );
+    }
+
+    #[test]
+    fn verify_reads_legacy_typed_outputs_and_ignores_plain_digest_markers() {
+        let folder = tempfile::tempdir().unwrap();
+        let digest = grida_fx_core::value::file_digest(b"ok");
+        let file = json!({"file": {"digest": digest, "kind": "text/plain", "size": 2}});
+        let terminal = event(
+            "run_paused",
+            json!({"outputs": {
+                "typed": {"list": [file]},
+                "plain": {"value": {"file": digest}}
+            }}),
+        );
+        let mut events = vec![terminal];
+        let view = RunView::new(&json!({"workflow": {"id": "case"}}), &events);
+        let result = verify(&view, folder.path(), &events);
+        assert_eq!(result.files, 1);
+        assert_eq!(
+            result.problems,
+            ["output typed: outputs/typed/0.txt is missing"]
+        );
+        events[0]["output_files"] = json!([{"output":"a", "path":"plan.json", "digest":digest}]);
+        assert_eq!(
+            verify(&view, folder.path(), &events).problems,
+            ["invalid output file record"]
+        );
+        events.push(event("run_started", json!({})));
+        assert_eq!(verify(&view, folder.path(), &events).files, 0);
+    }
+
+    #[test]
     fn verify_finds_missing_and_changed_files() {
         let folder = tempfile::tempdir().unwrap();
         let good = b"ok".to_vec();
@@ -1456,7 +1592,7 @@ mod tests {
             .unwrap();
         }
         let view = RunView::new(&json!({"workflow": {"id": "case"}}), &events);
-        let verification = verify(&view, folder.path());
+        let verification = verify(&view, folder.path(), &events);
         assert_eq!(verification.files, 3);
         assert_eq!(
             verification.problems,

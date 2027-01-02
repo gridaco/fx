@@ -79,6 +79,14 @@ export async function makeAsset(directory: string, authority: string, signal: Ab
   void fx.calls.estimate({ ...request, capability: "image.generate" });
   // @ts-expect-error GIF is the output format of an image request.
   void fx.calls.estimate({ ...request, inputs: { ...request.inputs, output_format: "gif" } });
+  // @ts-expect-error A local WebP export requires an image request.
+  void fx.calls.estimate({ ...request, export: { format: "webp" } });
+  // @ts-expect-error An animated GIF cannot be exported as a WebP still.
+  void fx.calls.estimate({ capability: "image.generate", route: "image-a@acme", inputs: { prompt: "A kite", output_format: "gif" }, export: { format: "webp" } });
+  void fx.calls.estimate({
+    capability: "image.generate", route: "image-a@acme",
+    inputs: { prompt: "A kite" }, export: { format: "webp", quality: 85 },
+  });
   const started = await fx.calls.start(request, { requestId, maxUsd: 0.2, signal });
   if (started.status === "ok" && started.capability === "video.generate") {
     expectType<number>(started.data.facts.duration_seconds);

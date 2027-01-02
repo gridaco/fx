@@ -13,6 +13,7 @@ DELAYS = [70, 130]
 def make(directory: Path) -> None:
     first, second = [Image.new("RGB", SIZE, color) for color in COLORS]
     first.save(directory / "source.png")
+    first.save(directory / "animated.png", save_all=True, append_images=[second])
     first.save(
         directory / "source.gif", save_all=True, append_images=[second], duration=DELAYS, loop=0
     )

@@ -1,4 +1,4 @@
 case  ·  one
 state     succeeded   6 steps: 6 succeeded
 booked    $0.00
-verified  7 files
+verified  14 files

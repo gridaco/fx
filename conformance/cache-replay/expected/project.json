@@ -16,6 +16,13 @@
    "failed": [],
    "incomplete": false,
    "ok": true,
+   "output_files": [
+    {
+     "digest": "f3945de0c1182a1b279816f51ef2e79938d04957c7bfde94cd4bf2eb4c2170b4",
+     "output": "image",
+     "path": "outputs/image.png"
+    }
+   ],
    "outputs": {
     "image": {
      "file": {

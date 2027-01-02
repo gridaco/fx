@@ -138,6 +138,12 @@ can also supply a PNG preview. Use `fx/image.decompose@1` with a raster input on
 decomposition route for an ordered list of PNGs at `outputs.layers`.
 [Image formats and layers](https://github.com/gridaco/fx/blob/main/docs/guide/13-providers.md#image-formats-and-layers)
 
+To export a still PNG as WebP, add `fx/image.encode@1` with
+`image: ${{ steps.draw.outputs.image }}` and `format: webp`. Read `outputs.image` on that step.
+Omit `quality` for lossless color. Any integer from 0 to 100 selects lossy color. Both preserve
+alpha. This local step needs no Python, route or approval. A change to quality alone lets FX
+reuse a cached generation. [Export a still PNG as WebP](https://github.com/gridaco/fx/blob/main/docs/guide/03-nodes.md#export-a-still-png-as-webp)
+
 Custom nodes declare `inputs`, `params`, `outputs` and any `resources`, `tools` or maximum `calls`
 they use. Read declared data through `ctx`, return declared outputs, and route paid work through
 FX's managed capability methods. Source changes affect identity by default. For a versioned node or
@@ -201,7 +207,7 @@ For `observe` and `project`, pass that folder. Read it from `run.folder` in
 | Preview one text call without a workflow | `grida fx call text.generate --prompt TEXT --dry-run`. Select a route served by a project adapter. Use `--system TEXT` for instructions and `--out FILE` on execution to copy the UTF-8 response. [Generate one text file](https://github.com/gridaco/fx/blob/main/docs/guide/05-running.md#generate-one-text-file). |
 | Run local work or admit paid calls | `grida fx run TARGET`. After approval, add `--live --max-usd N` for dollar-billed work. `--yes-up-to N` adds an approval gate for later phases. |
 | Run with simulated provider answers | `grida fx run TARGET --stand-in FILE#FUNCTION`. A stand-in runs offline, uses a separate cache, and conflicts with `--live` and `--yes-up-to`. |
-| Inspect a result and verify files | `grida fx inspect RUN --verify --json`. Use `grida fx observe FOLDER --snapshot` or `grida fx observe FOLDER --after CURSOR` to read the selected attempt's state and events. |
+| Inspect a result and verify files | `grida fx inspect RUN --verify --json` checks step files and named file outputs inside the run. Use `grida fx observe FOLDER --snapshot` or `grida fx observe FOLDER --after CURSOR` to read the selected attempt's state and events. |
 | Supply external input during a run | An `fx/await@1` step declares `with.schema` and can add a human-readable `message`. List requests using `grida fx inspect RUN --requests --json` and submit `grida fx respond RUN REQUEST_ID --json JSON`. Use the exact folder or `WORKFLOW_ID/NAME`. Read the value from `outputs.answer`. An optional candidate map also yields `outputs.selected`. Continue a parked run with `grida fx resume RUN` after submitting the input. With `--wait-for-answers` the attached runner continues automatically. [Waiting steps](https://github.com/gridaco/fx/blob/main/spec/waiting.md). |
 | Check or cancel one exact invocation | `grida fx inspect RUN --control --json`, then `grida fx cancel RUN --invocation ID --wait --json`. Use an exact attempt folder to pin the selected attempt. Local completion and provider completion are separate. See [run control](https://github.com/gridaco/fx/blob/main/docs/guide/08-run-control.md). |
 | Pause at a step boundary and continue later | `grida fx pause RUN --wait --json` lets active steps finish and records a durable pause. `grida fx resume RUN` continues that exact attempt from saved context. For live work, supply the usual spending authorization. |
@@ -249,6 +255,8 @@ before using `grida fx jobs --forget KEY`. See
 - Use `grida fx call image.generate --prompt TEXT`,
   `grida fx call video.generate --prompt TEXT` or `grida fx call text.generate --prompt TEXT`
   to generate a single file without a workflow. Use `--output-format gif` with a GIF-capable image route.
+  For a PNG route, add `--export-format webp` to encode locally and optionally
+  `--export-quality 85` for lossy color. `--out` alone never converts a file.
   Preview with `--dry-run` and use `--live`, an authorized ceiling where required,
   and `--out FILE` to execute and deliver. See the
   [media guide](https://github.com/gridaco/fx/blob/main/docs/guide/call.md).

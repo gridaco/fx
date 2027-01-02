@@ -32,6 +32,6 @@ order it sees them (`keys.txt`).
 
 - A local run of every output shape from TypeScript bodies, with node facts (`letters`,
   `words`) and a judge's verdict (`check`).
-- `inspect --verify` rehashes the 11 files the steps placed.
+- `inspect --verify` rehashes the 11 step files and the 11 named outputs.
 - The same plan run into `runs/two` is answered by the result cache: every instance in
   `project-two.json` is a `hit`, and its outputs are the same bytes.

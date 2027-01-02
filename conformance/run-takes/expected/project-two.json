@@ -24,6 +24,13 @@
    "failed": [],
    "incomplete": false,
    "ok": true,
+   "output_files": [
+    {
+     "digest": "7eceee0e493e064990a34612e7bb6ecd7af2e3e41a760eda4ed6ac2b89ea969c",
+     "output": "out",
+     "path": "outputs/out.txt"
+    }
+   ],
    "outputs": {
     "out": {
      "file": {

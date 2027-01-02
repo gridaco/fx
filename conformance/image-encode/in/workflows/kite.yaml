@@ -1,0 +1,18 @@
+fx: workflow/v1
+id: kite
+title: A local lossless WebP from a generated PNG
+steps:
+  draw:
+    uses: fx/image.generate@1
+    with: {prompt: A folded kite, background: transparent}
+  encode:
+    uses: fx/image.encode@1
+    with:
+      image: ${{ steps.draw.outputs.image }}
+      format: webp
+  copy:
+    uses: fx/files.copy@1
+    with:
+      file: ${{ steps.encode.outputs.image }}
+outputs:
+  image: ${{ steps.copy.outputs.file }}

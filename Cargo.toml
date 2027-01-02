@@ -27,7 +27,8 @@ jsonschema = { version = "0.58", default-features = false }
 regex = "1"
 png = "0.18"
 gif = "0.14"
-image-webp = "0.2"
+# The encoder is part of fx/image.encode@1's byte identity (spec/image-encode.md).
+image-webp = "=0.2.5"
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "process", "io-util", "sync", "time", "macros", "signal", "net"] }

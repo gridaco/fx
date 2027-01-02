@@ -11,6 +11,7 @@
 //!    missing, null or failed: succeeded with output `value` and fact `chosen` (its index); none:
 //!    skipped, `no candidate exists`.
 //! 3. **A paid built-in** (`JobBody::Capability`): `capability_node::run`; no host.
+//!    **A local image encode** uses the same adoption, result and cache paths without a host.
 //! 4. **No body** (`JobBody::None`): failed, `<uses> has no implementation yet`.
 //! 5. **A body** (a project type, or a built-in of `grida.fx.std`): input and param files that are
 //!    not in the store yet are adopted (`Store::adopt`); an empty work dir
@@ -75,6 +76,7 @@
 
 pub mod accept;
 pub mod capability_node;
+mod image_encode;
 pub mod requests;
 pub mod stage;
 mod workspace;
@@ -113,6 +115,8 @@ pub enum JobBody {
     Capability { capability: String },
     /// `fx/select@1`.
     Select,
+    /// `fx/image.encode@1`.
+    ImageEncode,
     /// A built-in with no body.
     None,
 }
@@ -125,9 +129,11 @@ impl JobBody {
     pub fn language(&self) -> Language {
         match self {
             JobBody::Project { path, .. } => Language::of_module(path).unwrap_or(Language::Python),
-            JobBody::Std { .. } | JobBody::Capability { .. } | JobBody::Select | JobBody::None => {
-                Language::Python
-            }
+            JobBody::Std { .. }
+            | JobBody::Capability { .. }
+            | JobBody::Select
+            | JobBody::ImageEncode
+            | JobBody::None => Language::Python,
         }
     }
 }
@@ -205,6 +211,7 @@ impl InstanceJob {
                 None => return Err(format!("{} is a paid type with no capability", ty.uses)),
             },
             (BodyKind::Engine, _) if ty.is_select() => JobBody::Select,
+            (BodyKind::Engine, _) if ty.is_image_encode() => JobBody::ImageEncode,
             (BodyKind::Engine, _) => {
                 return Err(format!("{} runs in the workflow scheduler", ty.uses));
             }
@@ -365,6 +372,7 @@ pub async fn execute(services: Arc<Services>, job: Arc<InstanceJob>, cancel: Can
     }
     let mut attempt = match &job.body {
         JobBody::Select => Attempt::ran(select(&job)),
+        JobBody::ImageEncode => image_encode::run(&store, &job, &cancel).await,
         JobBody::None => Attempt::ran(failed(&format!("{} has no implementation yet", job.uses))),
         JobBody::Capability { .. } => paid_builtin(&services, &job, &cancel).await,
         JobBody::Project { .. } | JobBody::Std { .. } => host_run(&services, &job, &cancel).await,

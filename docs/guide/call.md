@@ -137,6 +137,34 @@ replay a cached image. Add `--fresh` to the live command for another generation,
 or `--json` to read the output path in a script. For a metered image route, set a
 ceiling with `--max-usd` or the project's `budget.max_usd`. [One-shot call reference](../../spec/call.md)
 
+#### Save the image as WebP
+
+Add `--export-format webp` for a lossless WebP. The route generates its usual
+PNG and FX encodes it locally. The filename only chooses where the copy goes.
+
+```sh
+grida fx call image.generate --route imagegen@codex --prompt "A brass compass icon" \
+  --background transparent --export-format webp --dry-run
+# After approval
+grida fx call image.generate --route imagegen@codex --prompt "A brass compass icon" \
+  --background transparent --export-format webp --out compass.webp --live
+```
+
+To try lossy color compression, repeat the same request with a quality from
+0 to 100. This command can use the cached PNG and has no permission to generate again.
+
+```sh
+grida fx call image.generate --route imagegen@codex --prompt "A brass compass icon" \
+  --background transparent --export-format webp --export-quality 85 --out compass-85.webp
+```
+
+Both modes preserve alpha. If encoding fails, the run still holds the PNG
+under `files/generate/image.png`. Pass that file to the
+[local export workflow](03-nodes.md#export-a-still-png-as-webp) to retry,
+including after a `--fresh` generation. Repeating `--fresh` requests new work.
+
+#### Request an animated GIF
+
 For an animated GIF, choose a configured route that declares `gif_output` and
 add `--output-format gif --out compass.gif` to the live image call. You can preview
 the same request with `--output-format gif --dry-run`.

@@ -8,6 +8,7 @@ use super::{
 };
 use crate::engine;
 use grida_fx_core::Error;
+use grida_fx_core::builtins::image_encode::ImageExport;
 use grida_fx_core::host::NoHost;
 use grida_fx_core::money::{Units, Usd};
 use grida_fx_core::project::{
@@ -76,6 +77,18 @@ struct Call {
     route: String,
     // Validate the object in the operation so a malformed input can close admission for its ID.
     inputs: Value,
+    #[serde(
+        default,
+        deserialize_with = "present_export",
+        skip_serializing_if = "Option::is_none"
+    )]
+    export: Option<Box<Value>>,
+}
+
+// Preserve an explicitly null export for validation. Only omission requests
+// the unchanged generation and its existing request identity.
+fn present_export<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Box<Value>>, D::Error> {
+    Box::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -717,6 +730,24 @@ fn execution(
     approval: Option<(&str, Usd)>,
     reply: &mut Reply,
 ) -> Result<Option<Execution>, Error> {
+    let export = if let Some(value) = call.export.as_deref() {
+        match serde_json::from_value::<ImageExport>(value.clone()) {
+            Ok(export @ ImageExport::Webp { quality })
+                if capability == GenerationCapability::Image
+                    && inputs.get("output_format").is_none_or(|v| v == "png")
+                    && !value.get("quality").is_some_and(Value::is_null)
+                    && quality.is_none_or(|q| q <= 100) =>
+            {
+                Some(export)
+            }
+            _ => {
+                reply.refuse("invalid_input", "WebP export requires PNG generation and an optional integer quality from 0 to 100");
+                return Ok(None);
+            }
+        }
+    } else {
+        None
+    };
     let runtime = engine::runtime()?;
     let binding = selected.identity();
     let route_entry = route_entry(selected.route());
@@ -735,6 +766,7 @@ fn execution(
         capability,
         route: Some(&call.route),
         inputs,
+        export,
     };
     let Ok(mut planner) = make_host_call_planner(
         cwd,
@@ -1056,7 +1088,25 @@ fn observe(
     } else if let Some((hold, key)) = call_hold {
         let store = Store::open(&cwd.join(STORE));
         let job = store.load_job(key)?;
-        if store.load_call(key).is_some()
+        let saved = store.load_call(key).is_some();
+        if saved
+            && terminal.is_some_and(|last| {
+                last["event"] == "run_finished"
+                    && events.iter().rev().any(|event| {
+                        event["invocation_id"] == last["invocation_id"]
+                            && event["event"] == "node_failed"
+                            && event["id"] == "encode#1"
+                    })
+            })
+        {
+            reply.report.failure(
+                "failed",
+                Some("export_failed"),
+                "The PNG was generated. FX could not encode it as a WebP still.",
+                Value::Null,
+            );
+            reply.dispatch = Some("dispatched");
+        } else if saved
             || job
                 .as_ref()
                 .is_some_and(|job| job.state != JobState::Unavailable && job.handle.is_some())
@@ -1180,7 +1230,7 @@ fn collect(
     reply: &mut Reply,
 ) -> Result<(), Error> {
     let events = observe(cwd, id, record, reply)?;
-    if reply.report.status != "recoverable" {
+    if reply.report.status != "recoverable" && reply.report.error["code"] != "export_failed" {
         return Ok(());
     }
     let Disposition::Admitted {

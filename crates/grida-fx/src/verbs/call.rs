@@ -1,4 +1,4 @@
-//! Engine-owned one-step workflows for the one-shot command (spec/call.md).
+//! Engine-owned inline workflows for the one-shot command (spec/call.md).
 
 #[cfg(unix)]
 mod attached;
@@ -21,6 +21,7 @@ use super::run::{INTERRUPTED, StandInSource, start_engine};
 use crate::cli::CallArgs;
 use crate::print::{labelled, print_json, print_line, shown_path};
 use grida_fx_core::Error;
+use grida_fx_core::builtins::image_encode::ImageExport;
 use grida_fx_core::host::NodeHost;
 use grida_fx_core::money::Usd;
 use grida_fx_core::plan::{Estimate, output::forecast_document};
@@ -67,6 +68,25 @@ fn execute(args: &CallArgs, report: &mut Report) -> Result<u8, Error> {
     let capability = GenerationCapability::from_name(&args.capability)
         .ok_or_else(|| Error::usage("unsupported one-shot capability"))?;
     let inputs = call_inputs(args, capability)?;
+    if args.export_format.is_some() {
+        if capability != GenerationCapability::Image {
+            return Err(Error::usage(
+                "--export-format is only available for image.generate",
+            ));
+        }
+        if args
+            .output_format
+            .as_deref()
+            .is_some_and(|format| format != "png")
+        {
+            return Err(Error::usage(
+                "--export-format webp requires PNG output. Omit --output-format or set it to png",
+            ));
+        }
+        report.export = Some(ImageExport::Webp {
+            quality: args.export_quality,
+        });
+    }
     let cwd = working_directory()?;
     let max_usd = args
         .max_usd
@@ -109,6 +129,7 @@ fn execute(args: &CallArgs, report: &mut Report) -> Result<u8, Error> {
         capability,
         route: args.route.as_deref(),
         inputs: &inputs,
+        export: report.export,
     };
     let mut planner = make_call_planner(&request, call, &mut host)?;
     if args.route.is_none()
@@ -457,6 +478,7 @@ struct Report {
     output: Option<String>,
     operation: Option<String>,
     media_kind: Option<String>,
+    export: Option<ImageExport>,
     data: Option<Value>,
     charged: Option<Usd>,
     ceiling: Option<Usd>,
@@ -484,7 +506,9 @@ impl Report {
                         .as_bool()
                         .map(|cached| if cached { "call" } else { "miss" })
                 }
-                Some("node_finished") if event["cache"] == "hit" => self.cache = Some("step"),
+                Some("node_finished") if event["id"] == "generate#1" && event["cache"] == "hit" => {
+                    self.cache = Some("step")
+                }
                 Some("node_failed") => self.failure(
                     "failed",
                     super::text(event, "code"),
@@ -523,6 +547,9 @@ impl Report {
         if let Some(kind) = &self.media_kind {
             document["media_kind"] = Value::from(kind.as_str());
         }
+        if let Some(export) = self.export {
+            document["export"] = json!(export);
+        }
         if let Some(data) = &self.data {
             document["data"] = data.clone();
         }
@@ -554,6 +581,13 @@ impl Report {
             if let Some(ceiling) = self.ceiling {
                 print_line(&labelled("ceiling", &ceiling.dollars_2()));
             }
+        }
+        if let Some(ImageExport::Webp { quality }) = self.export {
+            let mode = quality.map_or_else(|| "lossless".to_owned(), |q| format!("quality {q}"));
+            print_line(&labelled(
+                "export",
+                &format!("image/png -> image/webp (local, {mode})"),
+            ));
         }
         if let Some(error) = self.error["message"].as_str() {
             print_line(&labelled(self.status, error));

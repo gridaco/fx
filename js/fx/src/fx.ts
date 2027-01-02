@@ -44,10 +44,22 @@ export interface HostedVideoInputs extends TextInputs {
   readonly aspect_ratio?: string;
 }
 
+type ImageInputs = HostedImageInputs & OtherInputs<HostedVideoInputs, HostedImageInputs>;
+
 /** Standard inputs for a direct, text-initiated request. FX validates them against the route. */
 export type HostedCapabilityRequest = { readonly route: HostedRouteSelector } & (
-  | { readonly capability: "image.generate"; readonly inputs: HostedImageInputs & OtherInputs<HostedVideoInputs, HostedImageInputs> }
-  | { readonly capability: "video.generate"; readonly inputs: HostedVideoInputs & OtherInputs<HostedImageInputs, HostedVideoInputs> }
+  | { readonly capability: "image.generate"; readonly inputs: ImageInputs; readonly export?: never }
+  | {
+      readonly capability: "image.generate";
+      readonly inputs: ImageInputs & { readonly output_format?: "png" };
+      /** Locally encode a PNG. Omit quality for lossless WebP, or set 0–100 for lossy color. */
+      readonly export?: { readonly format: "webp"; readonly quality?: number };
+    }
+  | {
+      readonly capability: "video.generate";
+      readonly inputs: HostedVideoInputs & OtherInputs<HostedImageInputs, HostedVideoInputs>;
+      readonly export?: never;
+    }
 );
 
 type OtherInputs<Other, Own> = { readonly [Key in Exclude<keyof Other, keyof Own>]?: never };
@@ -143,7 +155,7 @@ export type HostedCapabilityEstimate =
     };
 
 type ArtifactTarget = Extract<ViewerProtocol.FileTarget, { kind: "artifact" }>;
-type ImageMediaKind = "image/png" | "image/svg+xml" | "image/gif";
+type ImageMediaKind = "image/png" | "image/svg+xml" | "image/gif" | "image/webp";
 
 /** Portable output reference bound to its original hosted request ID. */
 export interface HostedArtifactReference<Kind extends string = string> {
@@ -556,7 +568,7 @@ function readResult(reply: Record<string, unknown>, done: Exit, directory: strin
       isPlainObject(reply.outputs) && reply.error === null) {
     const success = { ...observation, status, run, invocationId, attempt, route, ceilingUsd, error: null } as const;
     if (selected === "image.generate" && reply.data === null &&
-        outputReference(reply.outputs.image, id, ["image/png", "image/svg+xml", "image/gif"] as const)) {
+        outputReference(reply.outputs.image, id, ["image/png", "image/svg+xml", "image/gif", "image/webp"] as const)) {
       return { ...success, capability: selected, outputs: { image: reply.outputs.image }, data: null };
     }
     if (selected === "video.generate" && isPlainObject(reply.data) && outputReference(reply.outputs.video, id, ["video/mp4"] as const)) {

@@ -609,6 +609,7 @@ pub struct GenerationCall<'a> {
     pub capability: GenerationCapability,
     pub route: Option<&'a str>,
     pub inputs: &'a serde_json::Map<String, Value>,
+    pub export: Option<crate::builtins::image_encode::ImageExport>,
 }
 
 impl ImageCall<'_> {
@@ -636,6 +637,7 @@ pub fn make_image_call_planner(
             capability: GenerationCapability::Image,
             route: call.route,
             inputs: &call.inputs(),
+            export: None,
         },
         host,
     )
@@ -692,6 +694,7 @@ pub fn make_host_image_call_planner(
             capability: GenerationCapability::Image,
             route: call.route,
             inputs: &call.inputs(),
+            export: None,
         },
     )
 }
@@ -806,6 +809,23 @@ fn call_planner(
         "steps": { "generate": step },
         "outputs": { output: format!("${{{{ steps.generate.outputs.{output} }}}}") }
     });
+    if let Some(export) = call.export {
+        if call.capability != GenerationCapability::Image
+            || call
+                .inputs
+                .get("output_format")
+                .and_then(Value::as_str)
+                .is_some_and(|v| v != "png")
+        {
+            return Err(Error::input(
+                "WebP export requires image.generate with PNG output",
+            ));
+        }
+        let mut settings = json!(export);
+        settings["image"] = json!("${{ steps.generate.outputs.image }}");
+        document["steps"]["encode"] = json!({"uses":"fx/image.encode@1", "with":settings});
+        document["outputs"]["image"] = json!("${{ steps.encode.outputs.image }}");
+    }
     if let Some(options) = provider_options {
         // Table values are JSON data, so provider-specific options can contain nested
         // objects, arrays and expression-like strings.
@@ -1099,6 +1119,7 @@ mod tests {
                 capability: GenerationCapability::Video,
                 route: Some("motion-b@acme"),
                 inputs: inputs.as_object().unwrap(),
+                export: None,
             },
         )
         .unwrap();

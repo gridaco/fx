@@ -468,9 +468,15 @@ pub struct CallArgs {
     /// the requested image size, auto or WxH
     #[arg(long, value_name = "SIZE")]
     pub size: Option<String>,
-    /// the requested image format (defaults to PNG)
+    /// the image format requested from the provider (defaults to PNG)
     #[arg(long, value_parser = ["png", "svg", "gif"])]
     pub output_format: Option<String>,
+    /// locally encode a generated PNG as lossless WebP, or set --export-quality
+    #[arg(long, value_parser = ["webp"])]
+    pub export_format: Option<String>,
+    /// use lossy WebP color at this quality, preserving alpha
+    #[arg(long, requires = "export_format", value_name = "0..100", value_parser = clap::value_parser!(u8).range(0..=100))]
+    pub export_quality: Option<u8>,
     /// the requested video duration in seconds
     #[arg(long, value_name = "SECONDS", allow_negative_numbers = true)]
     pub duration: Option<f64>,

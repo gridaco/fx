@@ -1692,6 +1692,7 @@ impl Scheduler<'_> {
                 incomplete = true;
             }
         }
+        let mut output_files = Vec::new();
         for (name, value) in &expansion.outputs {
             for (relative, digest) in crate::folder::output_files(name, value) {
                 if let Err(sentence) =
@@ -1704,6 +1705,11 @@ impl Scheduler<'_> {
                     stopped.get_or_insert(sentence);
                     incomplete = true;
                 }
+                output_files.push(crate::events::OutputFile {
+                    output: name.clone(),
+                    path: relative,
+                    digest,
+                });
             }
         }
         let ok = self.failed.is_empty() && !incomplete;
@@ -1719,6 +1725,7 @@ impl Scheduler<'_> {
             Event::RunPaused {
                 charged_usd: charged,
                 outputs: recorded_outputs,
+                output_files,
             }
         } else {
             Event::RunFinished {
@@ -1733,6 +1740,7 @@ impl Scheduler<'_> {
                 charged_usd: charged,
                 failed: self.failed.iter().map(|(id, _)| id.clone()).collect(),
                 outputs: recorded_outputs,
+                output_files,
             }
         };
         self.emit_terminal(&terminal)?;
@@ -1775,6 +1783,7 @@ impl Scheduler<'_> {
             charged_usd: self.ledger.charged(),
             failed: self.failed.iter().map(|(id, _)| id.clone()).collect(),
             outputs: IndexMap::new(),
+            output_files: Vec::new(),
         });
         RunError::Fatal(fault)
     }

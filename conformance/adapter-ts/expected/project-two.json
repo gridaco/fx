@@ -31,6 +31,18 @@
    ],
    "incomplete": false,
    "ok": false,
+   "output_files": [
+    {
+     "digest": "1dd26913e134546692bf31f8c6b02be08050911c31b2bd23e19c11b891e92a67",
+     "output": "name",
+     "path": "outputs/name.json"
+    },
+    {
+     "digest": "550c7de4cf0a72bb15e8ae1cc81737adf3f21a423b9827b2e74227bea628a1ec",
+     "output": "slowly",
+     "path": "outputs/slowly.json"
+    }
+   ],
    "outputs": {
     "name": {
      "file": {

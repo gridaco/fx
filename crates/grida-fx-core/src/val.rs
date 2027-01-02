@@ -156,6 +156,10 @@ pub struct Pending {
 pub(crate) enum PendingKind {
     Text,
     Outputs(IndexMap<&'static str, PendingFileKind>),
+    // A declared port may be less specific than the actual file (e.g. "image").
+    // Consumers that need a particular format can rule out incompatible declarations.
+    DeclaredOutputs(IndexMap<String, crate::spec::Port>),
+    Declared(crate::spec::Port),
     Selection(PendingFileKind),
     File(PendingFileKind),
 }
@@ -205,6 +209,9 @@ impl Pending {
     pub(crate) fn output_member(&self, name: &str) -> Option<PendingKind> {
         match &self.kind {
             Some(PendingKind::Outputs(fields)) => fields.get(name).copied().map(PendingKind::File),
+            Some(PendingKind::DeclaredOutputs(fields)) => {
+                fields.get(name).cloned().map(PendingKind::Declared)
+            }
             Some(PendingKind::Selection(kind)) => Some(PendingKind::File(*kind)),
             _ => None,
         }

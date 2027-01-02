@@ -337,6 +337,16 @@ async function direct(grida) {
     assert.deepEqual(readFileSync(resolve(cwd, reused.output)), video);
     assert.deepEqual(trace(state).map(({ method }) => method), ["send", "submit", "collect"]);
 
+    const webp = JSON.parse(succeeded(await launch(grida, cwd, [
+      "call", "image.generate", "--prompt", "A copper compass", "--export-format", "webp",
+      "--export-quality", "85", "--out", "compass.webp", "--live", "--max-usd", "0", "--json",
+    ], session.env)).stdout);
+    assert.equal(webp.media_kind, "image/webp", JSON.stringify(webp));
+    assert.deepEqual(webp.export, { format: "webp", quality: 85 });
+    assert.equal(webp.charged_usd, 0);
+    assert.equal(readFileSync(join(cwd, "compass.webp")).toString("ascii", 8, 12), "WEBP");
+    assert.deepEqual(trace(state).map(({ method }) => method), ["send", "submit", "collect"]);
+
     const short = JSON.parse(refused(await launch(grida, cwd, [...same, "--fresh", "--max-usd", "0"], session.env)).stdout);
     assert.equal(short.error.code, "budget_required");
     assert.equal(submissions(state).length, 1);

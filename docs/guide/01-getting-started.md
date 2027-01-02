@@ -57,13 +57,13 @@ subscription, images can come from [your own Codex](12-codex.md) or
 ### When FX needs Python
 
 The engine itself runs the paid built-in types (`image.generate`, `structured.generate`, …),
-`fx/select@1` and every file fact. Your own nodes, builders and
+`fx/select@1`, [`fx/image.encode@1`](03-nodes.md#export-a-still-png-as-webp) and every file fact. Your own nodes, builders and
 [adapters](15-community-providers.md#your-own-adapter) run in their language: TypeScript ones on Node
 ([below](#when-fx-needs-node)), Python ones on Python. Python runs:
 - your own Python nodes and builders, which import `from grida.fx import node, Ctx`;
 - your own Python adapters, which import `from grida.fx import adapter`: planning loads each one
   a project declares, and a live call on a route its provider serves runs in it;
-- the built-in local types, whatever language your own nodes are in: `image.resize`,
+- these local types, whatever language your own nodes are in: `image.resize`,
   `image.crop`, `image.pad`, `image.mirror_repeat`, `image.check_alpha`, `image.check_size`,
   `json.merge`, `files.copy` and `package`.
 
@@ -73,7 +73,7 @@ the `.venv` of the workflow's project, else the `.venv` of the project you run f
 that runs the SDK when you run through it ([Running](05-running.md#from-python)), else `python3`
 on `PATH`. An older Python is refused before FX starts it (macOS's own `/usr/bin/python3` is
 3.9): run `uv sync` or `pip install grida` in the project, or set `GRIDA_FX_PYTHON`. A project
-whose steps are all paid built-ins, `select` and nodes of your own in TypeScript needs no Python,
+whose steps are all paid built-ins, `select`, `image.encode` and nodes of your own in TypeScript needs no Python,
 unless it declares a Python adapter of its own.
 The first workflow below uses `image.check_alpha`, so it needs Python.
 
