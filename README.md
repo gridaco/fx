@@ -12,8 +12,9 @@ A build system for generated assets.
 
 - **Priced before it spends.** The whole run is priced up front, and a live run reserves each call
   against its ceiling before making it.
-- **Generate one asset.** Use `grida fx call` for text files, still images, animated GIFs on
-  compatible routes, or text-to-video clips. The Node.js [`Fx` client](js/fx/README.md#hosted-direct-calls)
+- **Generate one asset.** Use `grida fx call` for text files, still images with optional WebP
+  export, animated GIFs on compatible routes, or text-to-video clips.
+  The Node.js [`Fx` client](js/fx/README.md#hosted-direct-calls)
   also starts direct media calls and recovers retained jobs by request ID.
 - **Fund workflows from your app.** [Attach a Node.js host session](js/fx/README.md#launcher-attached-cli-and-workflows)
   to supply routes, approve spending, and deliver verified files for ordinary CLI commands.
@@ -35,17 +36,20 @@ npm install @grida/fx    # the TypeScript SDK, for workflows and hosted media ge
 specific FX release independently, see [Standalone downloads](docs/guide/17-standalone-downloads.md).
 For other installation options, see [Ways to run FX](CONTRIBUTING.md#ways-to-run-fx).
 
-## Preview a text request
+## Preview a WebP export
 
-FX 0.16.0 can save a plain-text response as a UTF-8 file. In a project with a
-`text.generate` route served by a project adapter, preview the request without spending.
+The route produces a PNG. FX converts it to WebP locally, keeping the original and
+preserving transparency. Preview both steps without generating an image.
 
 ```sh
-grida fx call text.generate --prompt "Write one sentence about a lantern." --dry-run
+grida fx call image.generate --route imagegen@codex \
+  --prompt "A ceramic vase" --export-format webp --dry-run
 ```
 
-See [Generate one text file](docs/guide/05-running.md#generate-one-text-file) for
-delivering the response to a file and testing the call offline with a stand-in.
+Omit quality for lossless color or add `--export-quality 85` for lossy color.
+See [Save the image as WebP](docs/guide/call.md#save-the-image-as-webp) or
+[convert an existing PNG offline](docs/guide/03-nodes.md#export-a-still-png-as-webp).
+For plain text, see [Generate one text file](docs/guide/05-running.md#generate-one-text-file).
 
 ## Preview a video
 
